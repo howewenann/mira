@@ -21,6 +21,7 @@ from textual.widgets._collapsible import CollapsibleTitle
 
 from ui.shared.rubric import format_elapsed
 from ui.shared.terminal.spinners import SPINNER_FRAMES
+from ui.textual.widgets.transcript_preview import TranscriptPreview
 
 
 CATEGORY_COLORS = {
@@ -103,6 +104,14 @@ class ActivityDetail(Collapsible):
             if not self.source.is_attached:
                 await self.query_one(self.Contents).mount(self.source)
             self.refresh_title()
+
+    @on(Collapsible.Collapsed)
+    def reset_previews(self, event: Collapsible.Collapsed) -> None:
+        if event.collapsible is self:
+            for preview in self.query(TranscriptPreview):
+                preview.expanded = False
+                # Hidden contents defer projection until their next reveal.
+                preview._project()
 
     @on(CollapsibleTitle.Toggle)
     def preserve_disclosure_anchor(self, event: CollapsibleTitle.Toggle) -> None:

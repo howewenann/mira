@@ -687,6 +687,89 @@ def mcp_activity_snapshot(
 
 
 class TextualAppTests(unittest.IsolatedAsyncioTestCase):
+    async def test_activity_collapse_resets_previews_in_chat_and_inspector(self) -> None:
+        from mira.api import LiveInspection
+        from ui.textual.widgets.transcript_preview import TranscriptPreview
+
+        content = "FIRST\n" + "\n".join(f"Reference line {index}" for index in range(40)) + "\nLAST"
+        app = make_app()
+        async with app.run_test(size=(110, 44)) as pilot:
+            chat = app.query_one(ChatLog)
+            chat.begin_turn("preview-reset")
+            chat.reasoning_delta(content)
+            chat.tool_call("read_file", {}, call_id="read")
+            chat.tool_result("read_file", content, call_id="read")
+            chat.finish_turn()
+
+            inspection = LiveInspection(id="preview-reset", title="Preview reset", status="DONE", events=[
+                InspectionEvent("user", text="Read the reference"),
+                InspectionEvent("reasoning", text=content),
+                InspectionEvent("tool_call", name="read_file", call_id="read", args={}),
+                InspectionEvent("tool_result", name="read_file", call_id="read", text=content),
+            ])
+            inspector = app.query_one(Inspector)
+            inspector._inspection = lambda _: inspection
+            self.assertTrue(inspector.open(inspection.id))
+            await pilot.pause()
+
+            for viewport in (chat, inspector.query_one(ChatLog)):
+                with self.subTest(viewport=viewport.id):
+                    if viewport is not chat:
+                        await app._open_inspector_tab(viewport)
+                    turn = viewport.query_one(ActivityTurn)
+                    turn.summary.action_toggle()
+                    await pilot.pause()
+                    for detail in turn.query(ActivityDetail):
+                        with self.subTest(category=detail.category):
+                            source = detail.source
+                            self.assertFalse(source.is_attached)
+                            viewport.scroll_to_widget(detail._title, animate=False, immediate=True)
+                            await pilot.pause()
+                            self.assertTrue(await pilot.click(detail._title))
+                            await pilot.pause()
+                            preview = source if isinstance(source, TranscriptPreview) else source.output
+                            bounded = preview.body.content.copy()
+                            complete = preview.content.copy()
+                            widgets = tuple(detail.walk_children())
+                            options = (preview.tail, preview.limit)
+                            self.assertLess(len(bounded.plain), len(complete.plain))
+
+                            viewport.scroll_to_widget(preview.more, animate=False, immediate=True)
+                            await pilot.pause()
+                            self.assertTrue(await pilot.click(preview.more))
+                            await pilot.pause()
+                            self.assertTrue(preview.expanded)
+                            self.assertEqual(str(preview.more.label), "Show less")
+                            self.assertEqual(preview.body.content, complete)
+
+                            viewport.scroll_to_widget(detail._title, animate=False, immediate=True)
+                            await pilot.pause()
+                            projection = preview._projection
+                            with (
+                                patch.object(preview.body, "update", wraps=preview.body.update) as update,
+                                patch.object(detail, "reveal_title") as reveal_title,
+                            ):
+                                self.assertTrue(await pilot.click(detail._title))
+                                await pilot.pause()
+                                self.assertTrue(detail.collapsed)
+                                self.assertFalse(preview.expanded)
+                                self.assertIs(preview._projection, projection)
+                                update.assert_not_called()
+                                reveal_title.assert_not_called()
+
+                            self.assertTrue(await pilot.click(detail._title))
+                            await pilot.pause()
+                            self.assertFalse(detail.collapsed)
+                            self.assertFalse(preview.expanded)
+                            self.assertEqual(str(preview.more.label), f"Show full {preview.label}")
+                            self.assertEqual(preview.body.content, bounded)
+                            self.assertEqual(preview.content, complete)
+                            self.assertEqual(preview.content.plain, content)
+                            self.assertEqual((preview.tail, preview.limit), options)
+                            self.assertIs(detail.source, source)
+                            self.assertTrue(source.is_attached)
+                            self.assertEqual(tuple(detail.walk_children()), widgets)
+
     async def test_immediately_cancelled_waiting_workers_do_not_leak_coroutines(self) -> None:
         import gc
         import warnings
