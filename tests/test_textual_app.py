@@ -2465,6 +2465,60 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("turn", label.lower())
         self.assertLessEqual(max(len(line) for line in label.splitlines()[:-1]), 34)
 
+    def test_history_creation_timestamp_uses_legacy_fallback_and_local_timezone(self) -> None:
+        from datetime import datetime
+
+        created = "2025-06-03T09:15:00-07:00"
+        updated = "2026-10-04T18:30:00+00:00"
+        expected = datetime.fromisoformat(created).astimezone().strftime("%b %d %H:%M")
+        self.assertEqual(session_label({"created_at": created, "updated_at": updated}).splitlines()[-1], expected)
+        for invalid in (None, "", "invalid", 123):
+            with self.subTest(created_at=invalid):
+                record = {"created_at": invalid, "updated_at": updated}
+                self.assertEqual(session_label(record).splitlines()[-1],
+                                 datetime.fromisoformat(updated).astimezone().strftime("%b %d %H:%M"))
+        self.assertEqual(session_label({}).splitlines()[-1], "unknown time")
+
+    async def test_history_activity_reorders_rows_without_changing_creation_time_or_rename_time(self) -> None:
+        records = [
+            {"id": "current", "created_at": "2020-01-02T03:04:00+00:00", "updated_at": "2023-01-01T00:00:00+00:00"},
+            {"id": "newer", "created_at": "2024-01-01T00:00:00+00:00", "updated_at": "2024-01-01T00:00:00+00:00"},
+            {"id": "pinned", "created_at": "2019-01-01T00:00:00+00:00", "updated_at": "2019-01-01T00:00:00+00:00", "pinned": True},
+        ]
+        app = make_app()
+        async with app.run_test(size=(110, 40)) as pilot:
+            history = app.query_one(SessionHistory)
+            history.refresh_sessions(records, current_id="current")
+            await pilot.pause()
+            self.assertEqual([row.session_id for row in history.query(SessionItem)], ["pinned", "newer", "current"])
+            row = next(row for row in history.query(SessionItem) if row.session_id == "current")
+            before = renderable_plain(row.query_one(".session-label", Static)).splitlines()[-1]
+
+            records[0]["updated_at"] = "2026-11-30T12:00:00+00:00"
+            records[0]["events"] = [{"type": "user", "text": "latest activity"}]
+            expected_records = deepcopy(records)
+            history.refresh_sessions(records, current_id="current")
+            await pilot.pause()
+            self.assertEqual([row.session_id for row in history.query(SessionItem)], ["pinned", "current", "newer"])
+            row = next(row for row in history.query(SessionItem) if row.session_id == "current")
+            label = renderable_plain(row.query_one(".session-label", Static))
+            self.assertIn("latest activity", label)
+            self.assertEqual(label.splitlines()[-1], before)
+            row.begin_rename()
+            await pilot.pause()
+            self.assertEqual(renderable_plain(row.query_one(".session-rename-timestamp", Static)), before)
+            self.assertEqual(records, expected_records)
+
+            legacy = {"id": "legacy", "created_at": "invalid", "updated_at": records[0]["updated_at"]}
+            history.refresh_sessions([legacy])
+            await pilot.pause()
+            row = history.query_one(SessionItem)
+            expected = session_label(legacy).splitlines()[-1]
+            self.assertEqual(renderable_plain(row.query_one(".session-label", Static)).splitlines()[-1], expected)
+            row.begin_rename()
+            await pilot.pause()
+            self.assertEqual(renderable_plain(row.query_one(".session-rename-timestamp", Static)), expected)
+
     def test_history_styles_keep_original_sidebar_and_add_only_compact_controls(self) -> None:
         styles = Path("ui/textual/styles/mira.tcss").read_text(encoding="utf-8")
 
@@ -2826,13 +2880,12 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                     active_label.render_line(row).text.rstrip() for row in range(3)
                 ]
                 self.assertEqual(
-                    active_lines[:2],
-                    session_label(current, width=active_label.region.width, pad_preview=True).splitlines()[:2],
+                    active_lines,
+                    session_label(current, width=active_label.region.width, pad_preview=True).splitlines(),
                 )
-                self.assertTrue(active_lines[2].startswith("Sep 08"))
                 lines = renderable_plain(label).splitlines()
                 self.assertEqual(len(lines), 3)
-                self.assertTrue(lines[2].startswith("Sep 08"))
+                self.assertEqual(lines[2], session_label(other).splitlines()[-1])
                 self.assertTrue(all(len(line) <= label.region.width for line in lines[:2]))
                 self.assertEqual(pin.label.plain, "[!]")
                 self.assertEqual(menu.label.plain, "...")
@@ -6837,8 +6890,61 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 "reload the full runtime including MCP",
             )
 
-    def test_help_commands_exclude_registered_prompt_commands(self) -> None:
-        """The Commands section should remain limited to native slash commands."""
+    async def test_help_includes_public_registered_commands_without_discovery_or_execution(self) -> None:
+        from mira.api import CommandInfo
+
+        app = make_app()
+        catalog = (
+            CommandInfo("/prompt__review", "/prompt__review <file>", "Review source"),
+            CommandInfo("/skill__review", "/skill__review [request]", "Pin review instructions", kind="skill"),
+            CommandInfo("/workflow__review", "/workflow__review file=<str>", "Run review", kind="workflow"),
+        )
+        with patch.object(app.application, "commands", return_value=catalog) as commands:
+            async with app.run_test(size=(140, 44)) as pilot:
+                app._run_turn = AsyncMock()
+                prompt = app.query_one(PromptBox)
+                await app.submit_prompt(PromptBox.Submitted(prompt, "/help"))
+                await pilot.pause()
+                blocks = list(app.query_one(ChatLog).query(".command"))
+                self.assertEqual(len(blocks), 1)
+                output = renderable_plain(blocks[0])
+                for entry in catalog:
+                    self.assertIn(entry.usage, output)
+                    self.assertIn(entry.description, output)
+                self.assertIn("/continue", output)
+                self.assertIn("/quit", output)
+                self.assertNotIn("/workflow-demo", output)
+                app._run_turn.assert_not_awaited()
+                commands.assert_any_call()
+
+    async def test_incomplete_restoration_names_continue_and_waits_for_explicit_command(self) -> None:
+        app = make_app()
+        async with app.run_test(size=(110, 40)) as pilot:
+            session = app.core_session
+            session.recovery = {"incomplete": True}
+            with (
+                patch.object(session, "resume_pending", new=AsyncMock()) as resume,
+                patch.object(session, "continue_incomplete", new=AsyncMock()) as continuation,
+            ):
+                await app._recover_open_session()
+                await pilot.pause()
+                output = "\n".join(renderable_plain(child) for child in app.query_one(ChatLog).children)
+                self.assertIn("External side effects may already have occurred", output)
+                self.assertIn("Resolve the underlying issue", output)
+                self.assertIn("type /continue", output)
+                resume.assert_not_awaited()
+                continuation.assert_not_awaited()
+                prompt = app.query_one(PromptBox)
+                await app.submit_prompt(PromptBox.Submitted(prompt, "/continue"))
+                await wait_until(lambda: continuation.await_count == 1 and app.turn_worker is None)
+                session.recovery = None
+                await app.submit_prompt(PromptBox.Submitted(prompt, "/continue"))
+                await pilot.pause()
+                continuation.assert_awaited_once()
+                resume.assert_not_awaited()
+
+    def test_help_does_not_discover_a_private_prompt_registry(self) -> None:
+        """Help takes detached public metadata, never a private prompt registry."""
         output = StringIO()
         renderer = SimpleNamespace(
             console=Console(file=output, force_terminal=False, width=120),

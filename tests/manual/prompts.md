@@ -2227,6 +2227,22 @@ Use a disposable workspace with your usual model and MCP configuration.
 
 The Phase 3 transcript checks below supplement this ownership verification.
 
+## History creation time and command discovery
+
+1. In a disposable workspace, note a History row's timestamp, send another
+   message, and reopen its rename editor. Expected: the row moves according to
+   recent activity but both timestamp displays keep its original local creation
+   time; pinned chats stay ahead of unpinned chats. Renaming preserves its usual
+   custom-title and latest-prompt fallback behaviour.
+2. Type `/cont` and `/qui`, then inspect `/help`. Expected: `/continue` and the
+   `/quit` alias are discoverable, with exact-token insertion and no trailing
+   space. Help retains one grouped command panel and lists discovered prompts,
+   skills (including optional request text) and Workflow argument syntax.
+3. Reopen deliberately interrupted work in a disposable session. Expected: the
+   warning names `/continue`, asks you to resolve the underlying issue and review
+   possible side effects, and opening alone never retries that work. Use the
+   explicit command only when ready to resume it.
+
 ## Native inline transcript
 
 Use Textual 8.2.8 in a disposable workspace with your usual model configuration.

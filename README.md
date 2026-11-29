@@ -109,6 +109,8 @@ the agent stacks, middleware behavior, and upstream integrations.
 Type `/` to autocomplete commands and `@` to autocomplete local files, tools,
 subagents, and MCP resources. Sessions save chat and execution state
 automatically; start with `--resume` to reopen the latest one.
+See the [command reference](docs/advanced.md#slash-commands-and-frontend-availability)
+for argument syntax and frontend differences.
 
 Use the left rail for History, File Explorer, and General settings. File previews
 and Inspector open as tabs; their `›` / `‹` actions move them into or out of the

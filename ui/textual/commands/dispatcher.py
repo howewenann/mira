@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import Iterable
 from typing import Any
 
 from rich.console import Group
@@ -12,6 +13,7 @@ from rich.text import Text
 
 from ui.textual.commands.help import COMMAND_HELP_SECTIONS
 
+from mira.api import CommandInfo
 from mira.settings import PLAN_DISABLED_TOOLS
 from ui.textual.runtime_report import resources_table, tools_table
 
@@ -24,6 +26,8 @@ async def handle_command(
     session: dict[str, Any],
     model_name: str,
     mode: dict[str, Any] | None = None,
+    *,
+    commands: Iterable[CommandInfo] = (),
 ) -> bool:
     """Handle slash commands and return whether the input was consumed."""
     if not text.startswith("/"):
@@ -36,7 +40,7 @@ async def handle_command(
         return True
 
     if text == "/help":
-        print_help(renderer)
+        print_help(renderer, commands=commands)
         return True
 
     if text == "/mira":
@@ -212,9 +216,9 @@ async def handle_command(
     return True
 
 
-def print_help(renderer: Any) -> None:
+def print_help(renderer: Any, *, commands: Iterable[CommandInfo] = ()) -> None:
     """Print the compact interactive reference as one output block."""
-    write_renderable(renderer, help_report())
+    write_renderable(renderer, help_report(commands=commands))
 
 
 def session_summary_text(session: dict[str, Any], mode: dict[str, Any]) -> str:
@@ -277,10 +281,13 @@ def usage_notes_table() -> Table:
             "argument use name=value for every argument."
         ),
     )
+    table.add_row("Skill requests", escape("The optional [request] is ordinary free-form text after the skill command."))
+    table.add_row("Workflow inputs", "Use name=value inputs; quote string values containing spaces.")
+    table.add_row("Discovery", "Help lists discovered commands; /prompts refreshes lazy MCP prompt discovery.")
     return table
 
 
-def help_report() -> Group:
+def help_report(*, commands: Iterable[CommandInfo] = ()) -> Group:
     """Build all help sections in their user-facing order."""
     return Group(
         key_bindings_table(),
@@ -289,19 +296,28 @@ def help_report() -> Group:
         Text(""),
         usage_notes_table(),
         Text(""),
-        help_table(),
+        help_table(commands=commands),
     )
 
 
-def help_table() -> Table:
+def help_table(*, commands: Iterable[CommandInfo] = ()) -> Table:
     """Build one Rich help table grouped by command purpose."""
     table = Table(title="Commands", title_style="bold cyan", expand=True)
     table.add_column("Command", style="cyan", no_wrap=True)
     table.add_column("Description")
-    for section, commands in COMMAND_HELP_SECTIONS:
+    for section, entries in COMMAND_HELP_SECTIONS:
         table.add_row(Text(section, style=HELP_SECTION_STYLE), "")
-        for index, (command, description) in enumerate(commands):
-            table.add_row(escape(command), escape(description), end_section=index == len(commands) - 1)
+        for index, (command, description) in enumerate(entries):
+            table.add_row(escape(command), escape(description), end_section=index == len(entries) - 1)
+    registered = tuple(commands)
+    for kind, section in (("prompt", "Registered prompts"), ("skill", "Skill commands"),
+                          ("workflow", "Registered workflows")):
+        entries = [command for command in registered if command.kind == kind]
+        if entries:
+            table.add_row(Text(section, style=HELP_SECTION_STYLE), "")
+            for index, command in enumerate(entries):
+                table.add_row(escape(command.usage), escape(command.description),
+                              end_section=index == len(entries) - 1)
     return table
 
 

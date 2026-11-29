@@ -304,6 +304,68 @@ approval, Plan, programmatic tool calling (PTC), and Rubric access are distinct
 policies. Review the proposed call before approving it; cancelling a review
 returns to the same question, while Alt+Q cancels the outer turn.
 
+## Slash commands and frontend availability
+
+The interactive Textual app (`mira`) supports the following native commands.
+`/help` and `/` completion share their names, descriptions and usage metadata;
+selecting a completion inserts only the command token, without a trailing space.
+`/quit` is an alias of `/exit`. Required arguments use `<...>`; optional arguments
+use `[...]`.
+
+| Purpose | Commands and behaviour |
+| --- | --- |
+| General | `/help` shows keys, completion, usage and commands; `/mira` adds a fresh splash; `/session` shows the current conversation; `/exit` or `/quit` exits. |
+| Inspection | `/context-report` shows context usage; `/runtime` shows the active connection and launch options; `/tools`, `/memories`, `/skills` and `/subagents` list effective resources; `/issues` shows configuration/resource problems; `/prompts` lists local/MCP prompts; `/mcp` opens server status and controls. |
+| Workflows and modes | `/workflows` lists registered Workflow commands and inputs; `/plan [prompt]` enters persistent read-only Plan mode and optionally sends a request; `/act` returns to Act without implementing a Plan. |
+| Plans | `/plan-show` reopens the retained Plan; `/plan-resume` runs an incomplete retained Plan in Act; `/plan-clear` removes it without deleting history. |
+| Goals | `/goal <prompt>` creates an Objective + Success Criteria Goal; `/goal-show`, `/goal-resume` and `/goal-clear` reopen, resume or remove the retained Goal. |
+| Configuration | `/settings` opens General settings; `/models` opens model management; `/reload` rereads configuration/resources and rebuilds agents; `/reload-runtime` also restarts MCP. |
+| Recovery and context | `/continue` explicitly resumes an interrupted operation after reviewing possible repeated side effects; `/compact` summarizes older context now. |
+| Chat and history | `/new-chat` starts another saved chat; `/clear` clears only the display; `/clear-chat` clears the current saved transcript; `/clear-all-chats` deletes saved chats/compaction archives and leaves the active chat empty. |
+| Local cleanup | `/clear-uploads` deletes the current chat's uploads; `/clear-all-uploads` deletes workspace uploads; `/clear-errors` deletes workspace error reports; `/clear-prompts` clears input history. These and the saved-chat clearing commands ask for confirmation. |
+
+Registered commands use the existing public catalog in both completion and
+`/help`. Help lists already discovered entries without contacting servers;
+`/prompts` refreshes lazy MCP prompt discovery. Available names depend on the
+workspace and connected servers:
+
+| Family | Usage |
+| --- | --- |
+| Local prompt | `/prompt__<path-components> <required-argument> ...` |
+| MCP prompt | `/mcp__<server>__<prompt> <required-argument> ...` |
+| Skill | `/skill__<qualified-name> [request]`; the request is free-form text. |
+| Workflow | `/workflow__<name> required=<value> [optional=<value>]`; follow the discovered input types. |
+
+Prompts with only required arguments take positional values. If a prompt has
+any optional arguments, **all** supplied values use `name=value`; help and
+completion show that form, for example
+`/mcp__github__review repo=<repo> pr=<pr> [focus=<focus>]`. Quote values with spaces.
+Prompt/workflow argument validation and execution are unchanged.
+
+The one-shot CLI (`mira -p ...` or `mira -f ...`) accepts task text, not Textual's
+native slash-command language. Use `mira --help` for CLI options, including
+`--resume/-r`, `--session/-s`, `--workspace/-w`, `--direct/-d`, `--trace/-t`,
+`--rubric` and `--rubric-file`. ACP transport uses `--acp` and optional
+`--listen HOST:PORT`; see the [ACP guide](../protocols/acp/README.md).
+Its existing local/MCP prompt expansion remains
+available. Explicit skill pinning and Workflow slash launching are currently
+Textual capabilities, not one-shot CLI features. Do not pass `-p /continue` to
+retry saved work: reopen it in Textual with `mira --session SESSION_ID`, then
+type `/continue` after reviewing the side effects.
+
+ACP stdio and HTTP accept text prompts and protocol mode/configuration requests;
+they do not advertise or dispatch the Textual slash-command catalog. Python API
+consumers choose their own command language and explicitly call public operations
+such as `prepare_input`, `run_workflow` or `continue_incomplete`. The developer
+`examples/mira_api/full_frontend.py` loop has its own `/sessions`, `/runtime`,
+`/context`, `/compact`, `/workflows`, `/workflow__...`, `/inspections`, `/inspect ID`,
+`/resume-pending`, `/continue-incomplete` and `/quit` conveniences; these are not
+additional MIRA Textual commands.
+
+`/workflow-demo` and `/workflow-demo-phase2` remain internal fixture demos and
+are intentionally absent from help/completion. `/model`, `/config` and `/plans`
+are unsupported names, not aliases.
+
 ## Plans, Goals, and sessions
 
 Use a **Plan** when you want to review an approach before implementation. Use a
@@ -349,7 +411,10 @@ paused attempt remains resumable.
 ### Resume sessions and compact context
 
 MIRA saves sessions under `.mira/_sessions/`. `/new-chat` creates a new saved
-chat without deleting the old one. Start MIRA with `--resume` to reopen the
+chat without deleting the old one. History rows, including inline rename, show
+the creation time in your local timezone; legacy records without a valid creation
+time use their last update time. Rows still sort by last activity, with pinned
+conversations first. Start MIRA with `--resume` to reopen the
 most recent session or `--session <id>` for a specific session:
 
 ```bash
@@ -358,8 +423,9 @@ mira --session SESSION_ID
 ```
 
 Pending approval or question interrupts are shown again on reopening. If work
-stopped without a checkpointed answer, use explicit `/continue` only after
-considering whether an external side effect already happened. `/compact`
+stopped without a checkpointed answer, resolve the underlying issue and review
+whether an external side effect already happened, then type `/continue` to resume
+the interrupted operation. Opening the session does not retry it automatically. `/compact`
 immediately applies the active DeepAgents summarization policy to older
 context; it does not erase the saved transcript. Use `/context-report` to
 inspect current context pressure. See [sessions](../ARCHITECTURE_DECISIONS.md#sessions-and-persistence),

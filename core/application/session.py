@@ -192,8 +192,10 @@ class MiraSession:
             if self.recovery["incomplete"]:
                 if not kwargs.get("continue_incomplete"):
                     raise RuntimeError(
-                        "The previous operation stopped before a checkpointed result. "
-                        "Its external side effects are uncertain; explicitly continue or start a new session."
+                        "The previous operation was interrupted before its result was checkpointed. "
+                        "External side effects may already have occurred. Resolve the underlying issue "
+                        "and review any possible side effects, then type /continue in the Textual app "
+                        "to resume the interrupted operation."
                     )
             if "recovery" not in kwargs:
                 raise RuntimeError("Answer the pending request before submitting another message.")

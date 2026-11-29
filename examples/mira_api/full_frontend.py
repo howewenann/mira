@@ -254,6 +254,7 @@ async def main() -> None:
             # continue to arrive through FullFrontend.emit() and request().
             print("Connected to MIRA's in-process Python API.")
             print("Type /quit, /sessions, /runtime, /context, /compact, /workflows, /inspections, or /inspect ID.")
+            print("Use /resume-pending for saved requests; /continue-incomplete explicitly retries unfinished work.")
             print(f"Session: {session.id}")
             print(f"Saved work: {session.snapshot(include_transcript=False).pending}")
             while True:

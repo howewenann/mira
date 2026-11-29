@@ -101,9 +101,7 @@ class SessionItem(ListItem):
                         yield Input(classes="session-rename-input")
                         yield Static("", classes="session-rename-spacer")
                         yield Static(
-                            timestamp_text(
-                                self.record.get("updated_at") or self.record.get("created_at")
-                            ),
+                            session_timestamp_text(self.record),
                             classes="session-rename-timestamp",
                         )
             with Vertical(classes="session-actions"):
@@ -239,7 +237,7 @@ def session_label(
     preview = preview_lines(session_display_title(record), width=width)
     if pad_preview:
         preview = [*preview[:2], *([""] * max(0, 2 - len(preview)))]
-    timestamp = timestamp_text(record.get("updated_at") or record.get("created_at"))
+    timestamp = session_timestamp_text(record)
     return "\n".join([*preview, timestamp])
 
 
@@ -280,6 +278,12 @@ def preview_lines(value: str, *, width: int = 34, max_lines: int = 2) -> list[st
 
     lines = wrap(text, width=width, max_lines=max_lines, placeholder="...")
     return lines or ["Untitled session"]
+
+
+def session_timestamp_text(record: dict[str, Any]) -> str:
+    """Display creation time, falling back only for legacy invalid/missing values."""
+    created = timestamp_text(record.get("created_at"))
+    return timestamp_text(record.get("updated_at")) if created == "unknown time" else created
 
 
 def timestamp_text(value: Any) -> str:

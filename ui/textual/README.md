@@ -25,6 +25,9 @@ MIRA starts with the left navigation rail and main Chat. The speech bubble
 toggles real saved chat history; the folder toggles the workspace file tree.
 The wrench opens Settings on General. History retains New, Rename, Pin/Unpin,
 Delete, and session switching. Its row menu opens to the right of that row.
+Normal and rename rows display creation time in your local timezone, falling
+back to update time only for legacy invalid/missing creation timestamps. Sorting
+still uses last activity, with pinned conversations first.
 
 Select a file to open a read-only preview tab. Markdown is rendered; other text
 uses a read-only editor. Binary files and files larger than 350 KB show a preview

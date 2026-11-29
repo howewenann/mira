@@ -64,8 +64,10 @@ class PromptSpec:
 
     @property
     def usage(self) -> str:
+        named = any(not item.required for item in self.arguments)
         placeholders = " ".join(
-            f"<{item.name}>" if item.required else f"[{item.name}]"
+            (f"{item.name}=<{item.name}>" if named else f"<{item.name}>")
+            if item.required else f"[{item.name}=<{item.name}>]"
             for item in self.arguments
         )
         return f"{self.command} {placeholders}".rstrip()

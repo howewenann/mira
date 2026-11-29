@@ -92,21 +92,21 @@ class AutocompleteModelTests(unittest.TestCase):
         self.assertEqual(native.kind, "native_command")
         self.assertEqual(native.insertion, "/goal")
         self.assertEqual(reusable.kind, "prompt_command")
-        self.assertEqual(reusable.display, "/prompt__review <file> [focus]")
+        self.assertEqual(reusable.display, "/prompt__review file=<file> [focus=<focus>]")
         self.assertEqual(reusable.insertion, "/prompt__review")
 
     def test_skill_commands_use_dynamic_registry_and_custom_tool_green(self) -> None:
         registry = (
-            CommandInfo("/skill__review", "/skill__review", "Review code.", kind="skill"),
-            CommandInfo("/skill__skill-creator", "/skill__skill-creator", "Create skills.", kind="skill"),
+            CommandInfo("/skill__review", "/skill__review [request]", "Review code.", kind="skill"),
+            CommandInfo("/skill__skill-creator", "/skill__skill-creator [request]", "Create skills.", kind="skill"),
         )
         review = next(item for item in command_items("review", None, registry))
         creator = next(item for item in command_items("creator", None, registry))
 
         self.assertEqual(review.kind, "skill_command")
-        self.assertEqual(review.display, "/skill__review")
+        self.assertEqual(review.display, "/skill__review [request]")
         self.assertEqual(review.insertion, "/skill__review")
-        self.assertEqual(creator.display, "/skill__skill-creator")
+        self.assertEqual(creator.display, "/skill__skill-creator [request]")
         rendered = _completion_row(review)
         self.assertTrue(rendered.plain.startswith("SKIL  "))
         self.assertIn("#78d5cf", str(rendered.spans[0].style))

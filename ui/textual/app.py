@@ -593,7 +593,10 @@ class MiraApp(App[None]):
             )
             return
 
-        if prepared is None and await handle_command(text, self, self.session, self.model_name, self.mode):
+        if prepared is None and await handle_command(
+            text, self, self.session, self.model_name, self.mode,
+            commands=self.application.commands() if text == "/help" else (),
+        ):
             if not self.busy:
                 self._set_ready_unless_error()
             if text in {"/exit", "/quit"}:
@@ -979,7 +982,12 @@ class MiraApp(App[None]):
         if pending == "none":
             return
         if pending == "incomplete":
-            self.system_message("The previous operation stopped before its result was checkpointed. External side effects may already have occurred. Review them before continuing.", kind="warning")
+            self.system_message(
+                "The previous operation was interrupted before its result was checkpointed. "
+                "External side effects may already have occurred. Resolve the underlying issue "
+                "and review any possible side effects, then type /continue to resume the interrupted operation.",
+                kind="warning",
+            )
             return
         await self._run_operation(self.core_session.resume_pending())
 

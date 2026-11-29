@@ -523,7 +523,7 @@ class SqliteSessionTests(unittest.IsolatedAsyncioTestCase):
                 state = await reopened.agent.aget_state({"configurable": {"thread_id": reopened.id}})
                 self.assertTrue(state.next)
                 self.assertEqual([m.content for m in state.values["messages"]], ["unfinished"])
-                with self.assertRaisesRegex(RuntimeError, "explicitly continue"):
+                with self.assertRaisesRegex(RuntimeError, "type /continue in the Textual app"):
                     await reopened.prompt("new request")
                 unchanged = await reopened.agent.aget_state({"configurable": {"thread_id": reopened.id}})
                 self.assertEqual(unchanged.config, state.config)

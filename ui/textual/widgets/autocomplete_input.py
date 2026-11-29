@@ -550,13 +550,13 @@ def skill_command_items(query: str, skill_registry: Any = None) -> list[Completi
     return [
         CompletionItem(
             kind="skill_command",
-            display=skill.command,
+            display=skill.usage,
             insertion=skill.command,
             description=skill.description,
             metadata=skill,
         )
         for skill in skill_registry
-        if folded in skill.command.casefold()
+        if folded in skill.usage.casefold()
     ]
 
 
@@ -571,7 +571,7 @@ def workflow_command_items(query: str, workflow_registry: Any = None) -> list[Co
             kind="workflow_command",
             display=spec.usage,
             insertion=spec.command,
-            description="Local workflow",
+            description=spec.description,
             metadata=spec,
         )
         for spec in specs

@@ -103,12 +103,9 @@ def prompts_table(specs: Sequence[CommandInfo]) -> Table:
         return table
 
     for spec in specs:
-        arguments = " ".join(
-            f"<{argument.name}>" if argument.required else f"[{argument.name}]"
-            for argument in spec.arguments
-        )
+        arguments = spec.usage.removeprefix(spec.command).strip()
         source = f"mcp:{spec.server}" if spec.source == "mcp" else "local"
-        table.add_row(spec.command, source, arguments or "-", spec.description or "-")
+        table.add_row(spec.command, source, Text(arguments or "-"), spec.description or "-")
     return table
 
 

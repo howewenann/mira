@@ -13,6 +13,7 @@ COMMAND_HELP_SECTIONS = (
             ("/mira", "display a fresh MIRA splash"),
             ("/session", "show conversation identity, mode, goals, plans, workspace, and turns"),
             ("/exit", "quit MIRA"),
+            ("/quit", "quit MIRA (alias of /exit)"),
         ),
     ),
     (
@@ -56,6 +57,7 @@ COMMAND_HELP_SECTIONS = (
     (
         "Chat & history",
         (
+            ("/continue", "resume an interrupted operation after reviewing possible repeated side effects"),
             ("/compact", "summarize older context now"),
             ("/new-chat", "start a fresh saved chat session in the TUI"),
             ("/clear", "clear the chat display"),

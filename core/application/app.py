@@ -309,9 +309,9 @@ class MiraApplication:
             result.extend(prompt_info(spec) for spec in self.mcp_manager.prompt_registry.specs.values())
         if kind in {None, "skill"}:
             for command, skill in SkillRegistry((self.resource_metadata or {}).get("skills", [])).commands.items():
-                result.append(CommandInfo(command, command, str(skill.get("description") or ""), kind="skill", name=str(skill.get("name") or "")))
+                result.append(CommandInfo(command, f"{command} [request]", str(skill.get("description") or ""), kind="skill", name=str(skill.get("name") or "")))
         if kind in {None, "workflow"}:
-            result.extend(CommandInfo(spec.command, spec.usage, kind="workflow", name=spec.name, arguments=deepcopy(spec.inputs))
+            result.extend(CommandInfo(spec.command, spec.usage, "run a registered local Workflow", kind="workflow", name=spec.name, arguments=deepcopy(spec.inputs))
                           for spec in self.workflow_registry.specs.values())
         return tuple(sorted(result, key=lambda item: item.command.casefold()))
 

@@ -1806,6 +1806,14 @@ inspection is split across `/runtime`, `/tools`, `/memories`, `/skills`, and
 `/subagents`; each command renders one focused section without rebuilding agents
 or making a model/network request. `/help` keeps every command in one table but
 groups related commands under visually distinct soft-blue section headers.
+Native help and completion consume the existing Textual command metadata,
+including the `/quit` alias and explicit `/continue` recovery command. Help
+also receives the same detached public prompt/skill/Workflow catalog used by
+completion; it never discovers servers or executes commands to list them.
+Dynamic usage comes from its owning registry, including named optional prompt
+arguments and free-form skill requests. Dispatch remains in its existing paths;
+an inventory regression compares both the dispatcher and app-owned commands with
+discovery, while keeping internal Workflow demos hidden.
 `/session` stays separate because it
 summarizes durable conversation state, including the current Goal or Plan.
 `/new-chat` and the sidebar

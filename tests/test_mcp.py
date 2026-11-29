@@ -612,7 +612,7 @@ class LocalPromptTests(unittest.IsolatedAsyncioTestCase):
             )
             registry.mcp[spec.command] = spec
 
-            self.assertEqual(spec.usage, "/mcp__github__review_pr <repo> <pr> [focus]")
+            self.assertEqual(spec.usage, "/mcp__github__review_pr repo=<repo> pr=<pr> [focus=<focus>]")
             with self.assertRaisesRegex(
                 ValueError,
                 r"^missing required prompt arguments: pr; usage: ",
