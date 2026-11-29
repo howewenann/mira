@@ -27,17 +27,18 @@ from ui.shared.terminal.colors import (
     TOOL_PREPARING_COLOR,
     TOOL_RUNNING_COLOR,
 )
+from ui.textual.widgets.transcript_preview import TranscriptPreview
 
 
 TOOL_ARGS_PREVIEW_CHARS = 112
 TOOL_ARGS_MAX_ROWS = 12
 
 
-def compact_tool_args(args: Any, limit: int = TOOL_ARGS_PREVIEW_CHARS) -> str:
+def compact_tool_args(args: Any, limit: int | None = TOOL_ARGS_PREVIEW_CHARS) -> str:
     """Return a compact single-line preview without limiting the full arguments."""
     rendered = _json_text(args, indent=None)
     compact = re.sub(r"\s+", " ", rendered).strip()
-    if len(compact) <= limit:
+    if limit is None or len(compact) <= limit:
         return compact
     return compact[: limit - 1].rstrip() + "\u2026"
 
@@ -203,19 +204,23 @@ class SubagentHistoryAnchor(Button):
 class ToolBubble(Vertical):
     """A MIRA transcript tool call with collapsible, complete arguments."""
 
-    def __init__(self, name: str, args: Any, *, draft: bool = False) -> None:
+    def __init__(self, name: str, args: Any, *, draft: bool = False, inline: bool = False) -> None:
         super().__init__(classes="message tool-call")
+        self.inline = inline
+        self.activity_state = "preparing" if draft else "running"
+        self.duration_ms: int | None = None
         self._call_text = Text()
         self._output_text = Text()
         self._status_text = Text()
         self.args_editor = ToolArgumentTextArea(pretty_tool_args(args))
-        self.args_collapsible = Collapsible(
+        self.args_collapsible = None if inline else Collapsible(
             self.args_editor,
             title=self._title(args, draft),  # type: ignore[arg-type]
             collapsed=True,
             classes="tool-args-collapsible",
         )
-        self.output = Static(classes="tool-output")
+        self.output = (TranscriptPreview(Text(), label="output", limit=240, classes="tool-output")
+                       if inline else Static(classes="tool-output"))
         self.status = Static(classes="tool-status")
         self.subagents_anchor = SubagentHistoryAnchor()
         self.output.styles.display = "none"
@@ -223,9 +228,10 @@ class ToolBubble(Vertical):
         self.update_call(name, args, draft=draft)
 
     def compose(self) -> ComposeResult:
-        yield self.args_collapsible
+        yield self.args_editor if self.args_collapsible is None else self.args_collapsible
         yield self.output
-        yield self.status
+        if not self.inline:
+            yield self.status
         yield self.subagents_anchor
 
     def on_click(self, event: Click) -> None:
@@ -248,8 +254,10 @@ class ToolBubble(Vertical):
     def update_call(self, name: str, args: Any, *, draft: bool) -> None:
         """Update a streamed or edited call while preserving expansion state."""
         self.border_title = escape(f"tool - {name}")
+        self.tool_name, self.arguments = name, args
         self._call_text = self._title(args, draft)
-        self.args_collapsible.title = self._call_text  # type: ignore[assignment]
+        if self.args_collapsible is not None:
+            self.args_collapsible.title = self._call_text  # type: ignore[assignment]
         self.args_editor.replace_text(pretty_tool_args(args))
 
     def update_details(self, output: Text, status: Text) -> None:

@@ -2225,4 +2225,68 @@ Use a disposable workspace with your usual model and MCP configuration.
    Expected: the snapshot reports pending work; opening alone executes nothing;
    continuation retains existing interaction/tool/inspection identities.
 
-The grouped-turn transcript layout remains a separate Phase 3 change.
+The Phase 3 transcript checks below supplement this ownership verification.
+
+## Native inline transcript
+
+Use Textual 8.2.8 in a disposable workspace with your usual model configuration.
+These are user-driven desktop checks; the automated runs are recorded separately
+in [phase3-native-validation.md](phase3-native-validation.md).
+
+1. Ask: `Read smoke.txt, explain the important parts, read another text file,
+   then give a final answer. Do not modify files.` Expected: one compact Activity
+   summary for the outer interaction, contiguous native keyline groups separated
+   by intermediate prose, and the existing final-answer Copy/Markdown controls.
+   Successful completion collapses history and leaves the final response visible.
+2. At terminal widths 60, 110 and 150, expand the summary and hover/click thinking
+   and tool headers. Tab through controls; use Enter/Space, then Up/Down between
+   activity titles. Expected: stable glyphs, visible text and approved category
+   colors, aligned clocks, native joins and no focus outline covering the summary.
+   Narrow previews/counts ellipsize without wrapping header rows.
+3. Ask for a long explanation of several source files and open thinking while
+   it streams. Expected: the latest ten wrapped thinking rows during streaming,
+   the first ten after completion, and Show full thinking / Show less retaining
+   the full content and bringing the header back into view after collapse.
+4. Read a file with hundreds of long lines using an explicit sufficient read
+   limit. Expand its tool detail and output. Expected: the read-only argument
+   editor keeps its bounded height, the output preview is bounded, and Show full
+   output exposes the complete native result, including its tail. Backend read
+   pagination remains independent of the frontend preview.
+5. Ask for several independent reads in parallel. While calls finish, scroll
+   upward and open a detail. Expected: one stable widget per native call ID,
+   chronological details, no replacement at completion and no forced return to
+   the transcript tail. Closing/reopening a detail retains its underlying widget.
+6. Ask for a slow read/analysis turn. Expected: the original yellow animated
+   working bubble during initial and subsequent silent model phases; it is
+   outside activity, does not alter counts, and disappears on resumed output,
+   cancellation and chat switching without leaving an empty history entry.
+7. In the disposable workspace request a write that requires approval. Press
+   Escape, edit the proposed arguments, then allow or reject it. Expected: the
+   waiting summary and inline arguments remain accessible while the original
+   PromptPanel owns the decision. Resume updates the same native tool widget.
+8. Generate a Plan and Goal; exercise review, revision, implementation, Close,
+   show and clear. Expected: the existing artifact controls remain reachable;
+   required review cannot disappear behind automatic summary collapse, and
+   implementing/revising retains Core's original interaction identities.
+9. Enable Rubric and request a task requiring correction. Inspect verifier and
+   grader, close/reopen their tabs, and return to Chat. Expected: the original
+   evaluation/correction widgets, complete inspection content and shared inline
+   presentation; inspection remains a transcript viewport rather than a generic
+   selected-details panel.
+10. Run a subagent and a registered Workflow, including a waiting node. Open
+    their existing Inspector/final-state actions. Expected: live status and
+    historical replay use the same transcript components; native trees, argument
+    editors, subagent anchors and docking/navigation keep their original roles.
+11. Cancel during a tool/model phase, explicitly recover saved work, and switch
+    chats. Expected: stopped activity remains inspectable, clocks stop, recovery
+    updates the retained call identity, and another chat's events do not leak
+    into the selected viewport. Reopen completed history without executing it.
+12. Run `/compact` and trigger an ordinary system notice. Expected: original
+    standalone notice/compaction styling, saved ordering and no activity counts
+    or orphan entries from the transient waiting indicator.
+
+Reproduce deterministic actual-app exports with
+`python -m tests.manual.capture_transcript --out <temporary-directory>`.
+For color inspection, unset `NO_COLOR` in that test process. Compare with the
+local approved `probe/mira_legacy_transcript_probe.py`; keep its frozen UI copies
+uncommitted and excluded from production code accounting.

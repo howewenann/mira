@@ -19,6 +19,7 @@ from textual.dom import NoScreen
 from textual.events import Click, DescendantFocus, Key, Resize
 from textual.geometry import Size
 from textual.widgets import Button, ContentSwitcher, Input, Markdown, Static, TextArea
+from textual.widget import Widget
 
 from mira.api import rubric_inspection_id
 from ui.shared.rubric import (
@@ -38,7 +39,9 @@ from ui.shared.terminal.colors import (
 from ui.textual.splash import loading_splash_text, splash_text
 from ui.textual.widgets.rubric_bubble import RubricGraderBubble, RubricVerifierBubble
 from ui.textual.widgets.mcp_activity import MCPActivityCell
-from ui.textual.widgets.tool_bubble import ToolBubble, tool_lifecycle_status
+from ui.textual.widgets.tool_bubble import ToolBubble, compact_tool_args, tool_lifecycle_status
+from ui.textual.widgets.activity import ActivityDetail, ActivityLabel, ActivityTurn
+from ui.textual.widgets.transcript_preview import TranscriptPreview
 from ui.textual.widgets.workflow_bubble import (
     WorkflowAgentView,
     WorkflowTaskView,
@@ -86,10 +89,14 @@ class ChatLog(VerticalScroll):
         self.can_focus = True
         self.tool_output_chars = int(tool_output_chars)
         self.subagent_runs_provider = subagent_runs_provider
+        self._turns: dict[str, ActivityTurn] = {}
+        self._activity_turn: ActivityTurn | None = None
+        self._activity_details: dict[Widget, ActivityDetail] = {}
+        self._restoring = False
         self._assistant_text = ""
         self._assistant_block: AssistantBubble | None = None
         self._reasoning_text = ""
-        self._reasoning_block: Static | None = None
+        self._reasoning_block: Static | TranscriptPreview | None = None
         self._waiting_block: Static | None = None
         self._delegation_block: Static | None = None
         self._delegation_draft_block: Static | None = None
@@ -102,7 +109,7 @@ class ChatLog(VerticalScroll):
         self._startup_loading = False
         self._mcp_activity_widgets: dict[str, MCPActivityCell] = {}
         self._subagent_labels: dict[int, str] = {}
-        self._subagent_blocks: dict[str, dict[str, str]] = {}
+        self._subagent_blocks: dict[str, dict[str, Any]] = {}
         self._subagent_widgets: dict[str, Static] = {}
         self._compaction_block: Static | None = None
         self._compaction_spinner_index = 0
@@ -129,8 +136,83 @@ class ChatLog(VerticalScroll):
 
     def on_click(self, event: Click) -> None:
         """Move keyboard focus to the transcript when its content is clicked."""
-        if not isinstance(event.widget, Button):
+        if not isinstance(event.widget, Button) and not any(
+            parent.has_class("activity-detail") or parent.has_class("activity-summary")
+            for parent in (event.widget, *event.widget.ancestors)
+        ):
             self.focus()
+
+    def begin_turn(self, turn_id: str, *, historical: bool = False) -> None:
+        """Select the public outer identity without starting another execution."""
+        if not turn_id:
+            return
+        turn = self._turns.get(turn_id)
+        if turn is None:
+            turn = self._turns[turn_id] = ActivityTurn(turn_id, self.pause_activity, historical=historical)
+        elif not historical:
+            turn.state, turn.expanded, turn.duration_ms = "running", True, None
+            if turn.started_at is None:
+                turn.started_at = time.monotonic()
+                turn.summary.tooltip = "Elapsed since this live segment began; historical turn timing is unavailable."
+            turn._visibility()
+        self._activity_turn = turn
+
+    def pause_activity(self) -> None:
+        """Keep disclosure/preview interactions from restarting tail following."""
+        self.follow_tail = False
+        self.anchor(False)
+
+    def activity_waiting(self, waiting: bool) -> None:
+        """Project a public blocking request without changing tool execution state."""
+        turn = self._activity_turn
+        if turn is None:
+            return
+        turn.state = "waiting" if waiting else "running"
+        if waiting:
+            turn.expanded = True
+            turn._visibility()
+        for block in self._tool_blocks.values():
+            widget = block["widget"]
+            detail = self._activity_details.get(widget)
+            if detail is not None and detail.turn is turn and not block.get("terminal"):
+                widget.activity_state = "waiting" if waiting else ("preparing" if block.get("draft") else "running")
+                if waiting:
+                    detail.collapsed = False
+                detail.refresh_title()
+        turn.refresh_summary()
+
+    def _mount_message(self, widget: Widget) -> None:
+        if self._activity_turn is None:
+            self.mount(widget)
+        else:
+            if not self._activity_turn.is_attached:
+                self.mount(self._activity_turn)
+            self._activity_turn.add_message(widget)
+
+    def _mount_activity(self, widget: Widget, category: str, describe: Callable[[], ActivityLabel]) -> None:
+        if self._activity_turn is None:
+            self.mount(widget)
+            return
+        if not self._activity_turn.is_attached:
+            self.mount(self._activity_turn)
+        detail = self._activity_turn.add_activity(widget, category, describe)
+        self._activity_details[widget] = detail
+
+    def _remove_activity(self, widget: Widget) -> None:
+        detail = self._activity_details.pop(widget, None)
+        if detail is not None:
+            detail.turn.remove_item(detail)
+        else:
+            widget.remove()
+
+    def _refresh_activity(self, widget: Widget) -> None:
+        if detail := self._activity_details.get(widget):
+            if detail.describe().state == "waiting":
+                detail.collapsed = False
+                detail.turn.expanded = True
+                detail.turn._visibility()
+            detail.refresh_title()
+            detail.turn.refresh_summary()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Handle the action owned by an assistant-bubble footer button."""
@@ -274,7 +356,7 @@ class ChatLog(VerticalScroll):
         self.finish_stream_phase()
         bubble = WorkflowTreeBubble(workflow_id, workflow_name)
         self._workflow_bubbles[workflow_id] = bubble
-        self.mount(bubble)
+        self._mount_workflow(bubble)
         self._scroll_to_end()
         return bubble
 
@@ -283,9 +365,19 @@ class ChatLog(VerticalScroll):
         self.finish_stream_phase()
         bubble = WorkflowTreeBubble.from_snapshot(snapshot)
         self._workflow_bubbles[bubble.workflow_id] = bubble
-        self.mount(bubble)
+        self._mount_workflow(bubble)
         self._scroll_to_end()
         return bubble
+
+    def _mount_workflow(self, bubble: WorkflowTreeBubble) -> None:
+        self._mount_activity(bubble, "Workflows", lambda: ActivityLabel(
+            "workflow", bubble.workflow_name,
+            "waiting" if bubble.status == "RUNNING" and any(
+                task.status == "WAITING" for task in bubble.task_views.values()
+            ) else {"RUNNING": "running", "WAITING": "waiting", "ERROR": "failed",
+             "CANCELLED": "cancelled", "INTERRUPTED": "interrupted"}.get(bubble.status, "completed"),
+            bubble.duration_ms,
+        ))
 
     def workflow_task_started(
         self,
@@ -308,7 +400,11 @@ class ChatLog(VerticalScroll):
         task_id: str,
     ) -> WorkflowTaskView | None:
         bubble = self._workflow_bubbles.get(workflow_id)
-        return bubble.wait_task(task_id) if bubble is not None else None
+        if bubble is None:
+            return None
+        view = bubble.wait_task(task_id)
+        self._refresh_activity(bubble)
+        return view
 
     def workflow_task_resumed(
         self,
@@ -316,7 +412,11 @@ class ChatLog(VerticalScroll):
         task_id: str,
     ) -> WorkflowTaskView | None:
         bubble = self._workflow_bubbles.get(workflow_id)
-        return bubble.resume_task(task_id) if bubble is not None else None
+        if bubble is None:
+            return None
+        view = bubble.resume_task(task_id)
+        self._refresh_activity(bubble)
+        return view
 
     def workflow_task_finished(
         self,
@@ -399,12 +499,14 @@ class ChatLog(VerticalScroll):
         bubble = self._workflow_bubbles.get(workflow_id)
         if bubble is not None:
             bubble.complete(final_state, available=available)
+            self._refresh_activity(bubble)
             self._scroll_to_end()
 
     def workflow_cancelled(self, workflow_id: str, error: str = "") -> None:
         bubble = self._workflow_bubbles.get(workflow_id)
         if bubble is not None:
             bubble.cancel(error)
+            self._refresh_activity(bubble)
 
     def workflow_task_view(
         self,
@@ -460,11 +562,16 @@ class ChatLog(VerticalScroll):
     def restore_session(self, session: dict[str, Any]) -> None:
         """Replay persisted visible session events."""
         self.finish_main()
+        self._restoring = True
         retained = session.get("current_plan")
         retained_id = str(retained.get("id") or "") if isinstance(retained, dict) else ""
         retained_goal = session.get("current_goal")
         retained_goal_id = str(retained_goal.get("id") or "") if isinstance(retained_goal, dict) else ""
         for event in session.get("events", ()):
+            turn_id = str(event.get("turn_id") or "")
+            self._activity_turn = None
+            if turn_id:
+                self.begin_turn(turn_id, historical=True)
             event_type = event["type"]
             created_at = str(event.get("created_at") or "")
             if event_type == "user":
@@ -578,6 +685,12 @@ class ChatLog(VerticalScroll):
             elif event_type in {"info", "system_error", "interrupted"}:
                 kind = {"info": "info", "system_error": "error", "interrupted": "warning"}[event_type]
                 self.system_message(event["text"], kind=kind, created_at=created_at)
+                if self._activity_turn is not None and event_type != "info":
+                    self._activity_turn.state = "failed" if event_type == "system_error" else "interrupted"
+        for turn in self._turns.values():
+            turn.finish(turn.state)
+        self._activity_turn = None
+        self._restoring = False
 
     def reasoning_delta(self, delta: str, *, created_at: str = "") -> None:
         """Append streamed reasoning text to the current reasoning block."""
@@ -595,6 +708,7 @@ class ChatLog(VerticalScroll):
 
         self._reasoning_text += cleaned
         self._reasoning_block.update(Text(self._reasoning_text))
+        self._refresh_activity(self._reasoning_block)
         self._scroll_to_end()
 
     def text_delta(self, delta: str, *, created_at: str = "") -> None:
@@ -643,8 +757,14 @@ class ChatLog(VerticalScroll):
         self._assistant_text = ""
 
     def _close_reasoning_phase(self) -> None:
+        previous = self._reasoning_block
         self._reasoning_block = None
         self._reasoning_text = ""
+        if isinstance(previous, TranscriptPreview):
+            previous.tail = False
+            previous._project()
+        if previous is not None:
+            self._refresh_activity(previous)
 
     def finish_turn(self, *, cancelled: bool = False, tool_status: str = "cancelled") -> None:
         """Close live turn state without clearing persisted transcript history."""
@@ -657,11 +777,14 @@ class ChatLog(VerticalScroll):
             self.stop_live_tools(tool_status)
             self._cancel_compaction()
             self._reset_delegation_group()
+        if self._activity_turn is not None:
+            self._activity_turn.finish(tool_status if cancelled else "completed")
+            self._activity_turn = None
 
     def discard_reasoning(self) -> None:
         """Remove the current streamed reasoning block."""
         if self._reasoning_block is not None:
-            self._reasoning_block.remove()
+            self._remove_activity(self._reasoning_block)
         self._reasoning_block = None
         self._reasoning_text = ""
         self._scroll_to_end()
@@ -1055,9 +1178,9 @@ class ChatLog(VerticalScroll):
         blocks = [self._delegation_draft_block, self._delegation_block]
         removed = False
         for block in blocks:
-            if block is None or block not in self.children:
+            if block is None or (block not in self.children and block not in self._activity_details):
                 continue
-            block.remove()
+            self._remove_activity(block)
             removed = True
         self._reset_delegation_group()
         if removed:
@@ -1115,13 +1238,7 @@ class ChatLog(VerticalScroll):
             "output": "",
             "origin": origin,
         }
-        widget = self._add_block(
-            self._subagent_title(subagent),
-            self._render_subagent(subagent),
-            "message subagent",
-            created_at=created_at,
-        )
-        self._subagent_widgets[subagent] = widget
+        self._update_subagent(subagent, created_at=created_at)
 
     def subagent_request_updated(self, subagent: str, task_input: str) -> None:
         """Fill request text into an existing running subagent block."""
@@ -1145,6 +1262,7 @@ class ChatLog(VerticalScroll):
         *,
         origin: str = "",
         created_at: str = "",
+        duration_ms: int | None = None,
     ) -> None:
         """Mark a subagent block as done and attach its final output."""
         self.hide_waiting()
@@ -1164,6 +1282,7 @@ class ChatLog(VerticalScroll):
             block["origin"] = origin
         block["status"] = "DONE"
         block["output"] = result
+        block["duration_ms"] = duration_ms
         self._update_subagent(subagent, created_at=created_at)
 
     def subagent_cancelled(
@@ -1174,6 +1293,7 @@ class ChatLog(VerticalScroll):
         *,
         origin: str = "",
         created_at: str = "",
+        duration_ms: int | None = None,
     ) -> None:
         """Mark a subagent block as cancelled."""
         self.hide_waiting()
@@ -1193,6 +1313,7 @@ class ChatLog(VerticalScroll):
             block["origin"] = origin
         block["status"] = "CANCELLED"
         block["output"] = result
+        block["duration_ms"] = duration_ms
         self._update_subagent(subagent, created_at=created_at)
 
     def present_plan(
@@ -1210,7 +1331,9 @@ class ChatLog(VerticalScroll):
         bubble = PlanBubble(plan, active=active, status=status)
         if timestamp := timestamp_text(created_at):
             bubble.border_subtitle = escape(timestamp)
-        self.mount(bubble)
+        self._mount_activity(bubble, "Plans", lambda: ActivityLabel(
+            "plan", str(bubble.plan.get("title") or ""), "waiting" if bubble.active else "completed",
+        ))
         if plan_id:
             self._plan_widgets[plan_id] = bubble
         self._scroll_to_end()
@@ -1224,6 +1347,7 @@ class ChatLog(VerticalScroll):
         bubble = self._plan_widgets.get(plan_id)
         if bubble is not None:
             bubble.resolve(status)
+            self._refresh_activity(bubble)
             self._scroll_to_end()
         self._release_artifact_tail_anchor("plan", plan_id)
 
@@ -1231,7 +1355,7 @@ class ChatLog(VerticalScroll):
         """Remove one Plan bubble from the visible transcript."""
         bubble = self._plan_widgets.pop(plan_id, None)
         if bubble is not None:
-            bubble.remove()
+            self._remove_activity(bubble)
             self._scroll_to_end()
 
     def present_goal(
@@ -1249,7 +1373,9 @@ class ChatLog(VerticalScroll):
         bubble = GoalBubble(value, active=active, status=status)
         if timestamp := timestamp_text(created_at):
             bubble.border_subtitle = escape(timestamp)
-        self.mount(bubble)
+        self._mount_activity(bubble, "Goals", lambda: ActivityLabel(
+            "goal", str(bubble.value.get("title") or ""), "waiting" if bubble.active else "completed",
+        ))
         if goal_id:
             self._goal_widgets[goal_id] = bubble
         self._scroll_to_end()
@@ -1263,6 +1389,7 @@ class ChatLog(VerticalScroll):
         bubble = self._goal_widgets.get(goal_id)
         if bubble is not None:
             bubble.resolve(status)
+            self._refresh_activity(bubble)
             self._scroll_to_end()
         self._release_artifact_tail_anchor("goal", goal_id)
 
@@ -1270,7 +1397,7 @@ class ChatLog(VerticalScroll):
         """Remove one Goal bubble from the visible transcript."""
         bubble = self._goal_widgets.pop(goal_id, None)
         if bubble is not None:
-            bubble.remove()
+            self._remove_activity(bubble)
             self._scroll_to_end()
 
     def rubric_evaluation_started(
@@ -1337,8 +1464,10 @@ class ChatLog(VerticalScroll):
             grader = self._rubric_grader_widgets.get(key)
             if verifier is not None:
                 verifier.tick()
+                self._refresh_activity(verifier)
             if grader is not None:
                 grader.tick()
+                self._refresh_activity(grader)
 
     def rubric_evaluations_cancelled(self) -> None:
         """Stop any rubric animations left active by an interrupted invocation."""
@@ -1347,8 +1476,10 @@ class ChatLog(VerticalScroll):
             grader = self._rubric_grader_widgets.get(key)
             if verifier is not None:
                 verifier.interrupt()
+                self._refresh_activity(verifier)
             if grader is not None:
                 grader.interrupt()
+                self._refresh_activity(grader)
         self._rubric_activity.clear()
 
     def rubric_evaluation_finished(
@@ -1404,6 +1535,9 @@ class ChatLog(VerticalScroll):
             verifier.border_subtitle = escape(timestamp)
             if grader is not None:
                 grader.border_subtitle = escape(timestamp)
+        self._refresh_activity(verifier)
+        if grader is not None:
+            self._refresh_activity(grader)
         self._scroll_to_end()
 
     def _persisted_rubric_inspection_id(
@@ -1470,7 +1604,7 @@ class ChatLog(VerticalScroll):
                 or ""
             ),
         )
-        self.mount(widget)
+        self._mount_rubric(widget)
         self._rubric_verifier_widgets[key] = widget
         return widget
 
@@ -1499,9 +1633,16 @@ class ChatLog(VerticalScroll):
             inspection_id=inspection_id,
             grader_model=grader_model,
         )
-        self.mount(widget)
+        self._mount_rubric(widget)
         self._rubric_grader_widgets[key] = widget
         return widget
+
+    def _mount_rubric(self, widget: RubricVerifierBubble | RubricGraderBubble) -> None:
+        self._mount_activity(widget, "Rubric", lambda: ActivityLabel(
+            widget.phase_name.lower(), f"pass {widget.pass_number}/{widget.max_iterations}",
+            {"Complete": "completed", "Failed": "failed", "Interrupted": "interrupted"}.get(
+                widget._terminal_label, "running"), widget._duration_ms,
+        ))
 
     def _render_rubric(
         self,
@@ -1572,6 +1713,10 @@ class ChatLog(VerticalScroll):
         self._pending_tool_results_by_name = defaultdict(deque)
         self._subagent_aliases = {}
         self._workflow_bubbles = {}
+        self._turns = {}
+        self._activity_turn = None
+        self._activity_details = {}
+        self._restoring = False
         preserved_widgets = {
             widget
             for widget in (preserved_startup, *preserved_mcp.values())
@@ -1596,7 +1741,7 @@ class ChatLog(VerticalScroll):
         self._waiting_elapsed = elapsed
         text = self._render_waiting()
         if self._waiting_block is None:
-            self._waiting_block = self._add_block("mira", text, "message status")
+            self._waiting_block = self._add_block("mira", text, "message status", transient=True)
             return
         self._waiting_block.update(text)
         self._scroll_to_end()
@@ -1625,11 +1770,15 @@ class ChatLog(VerticalScroll):
                 continue
             block["frame"] = int(block.get("frame") or 0) + 1
             self._update_tool_block(key, scroll=False)
+        if self._activity_turn is not None:
+            self._activity_turn.refresh_summary()
 
     def tick_workflows(self) -> None:
         """Advance live Workflow task and agent status rendering."""
         for bubble in self._workflow_bubbles.values():
             bubble.tick()
+            if bubble.status == "RUNNING":
+                self._refresh_activity(bubble)
 
     def has_live_tools(self) -> bool:
         """Return whether any tool bubble currently owns live activity."""
@@ -1666,13 +1815,28 @@ class ChatLog(VerticalScroll):
             return text
         return text[: self.tool_output_chars].rstrip() + "\n... truncated ..."
 
-    def _add_block(self, title: str, renderable: Any, classes: str, *, created_at: str = "") -> Static:
+    def _add_block(self, title: str, renderable: Any, classes: str, *, created_at: str = "", transient: bool = False) -> Static | TranscriptPreview:
         """Mount one bordered transcript block."""
-        block = Static(renderable, classes=classes)
+        thinking = "reasoning" in classes.split() and self._activity_turn is not None
+        block = (TranscriptPreview(renderable, label="thinking", tail=not self._restoring, classes=classes)
+                 if thinking else Static(renderable, classes=classes))
         block.border_title = escape(title)
         if timestamp := timestamp_text(created_at):
             block.border_subtitle = escape(timestamp)
-        self.mount(block)
+        category = next((category for kind, category in (
+            ("reasoning", "Thinking"), ("subagent", "Subagents"),
+            ("delegation", "Subagents"), ("correction", "Activity"),
+        ) if kind in classes.split()), None)
+        if category is not None:
+            self._mount_activity(block, category, lambda: ActivityLabel(
+                title, state="running" if block is self._reasoning_block else "completed",
+            ))
+        elif self._activity_turn is not None and self._activity_turn.is_attached and not transient and not (
+            {"user", "startup"} & set(classes.split())
+        ):
+            self._activity_turn.add_notice(block)
+        else:
+            self.mount(block)
         self._scroll_to_end()
         return block
 
@@ -1681,7 +1845,7 @@ class ChatLog(VerticalScroll):
         block = AssistantBubble(text)
         if timestamp := timestamp_text(created_at):
             block.border_subtitle = escape(timestamp)
-        self.mount(block)
+        self._mount_message(block)
         self._scroll_to_end()
         return block
 
@@ -1694,19 +1858,26 @@ class ChatLog(VerticalScroll):
         created_at: str = "",
     ) -> ToolBubble:
         """Mount one expandable tool-call transcript block."""
-        block = ToolBubble(name, args, draft=draft)
+        block = ToolBubble(name, args, draft=draft, inline=self._activity_turn is not None)
+        if isinstance(block.output, TranscriptPreview):
+            block.output.limit = self.tool_output_chars
         if timestamp := timestamp_text(created_at):
             block.border_subtitle = escape(timestamp)
-        self.mount(block)
+        self._mount_activity(block, "Tools", lambda: ActivityLabel(
+            block.tool_name, compact_tool_args(block.arguments, limit=None),
+            block.activity_state, block.duration_ms,
+        ))
         self._scroll_to_end()
         return block
 
-    def _style_block(self, block: Static, *, title: str, classes: str, created_at: str = "") -> None:
+    def _style_block(self, block: Static | TranscriptPreview, *, title: str, classes: str, created_at: str = "") -> None:
         """Update a transcript block's title and style classes in place."""
         block.border_title = escape(title)
         if timestamp := timestamp_text(created_at):
             block.border_subtitle = escape(timestamp)
         block.set_classes(classes)
+        if block in self._activity_details:
+            block.add_class("activity-content")
 
     def _scroll_to_end(self) -> None:
         """Keep new output visible."""
@@ -1805,7 +1976,7 @@ class ChatLog(VerticalScroll):
 
     def _discard_delegation_draft(self) -> None:
         if self._delegation_draft_block is not None:
-            self._delegation_draft_block.remove()
+            self._remove_activity(self._delegation_draft_block)
             self._delegation_draft_block = None
 
     def _discard_tool_drafts(self) -> None:
@@ -1820,7 +1991,7 @@ class ChatLog(VerticalScroll):
                 continue
             widget = block.get("widget")
             if widget is not None:
-                widget.remove()
+                self._remove_activity(widget)
         if draft_keys:
             draft_key_set = set(draft_keys)
             for name, queue in list(self._tool_name_queues.items()):
@@ -1936,7 +2107,14 @@ class ChatLog(VerticalScroll):
                 created_at=created_at,
             )
             self._subagent_widgets[label] = widget
-            return
+        if detail := self._activity_details.get(widget):
+            detail.describe = lambda: ActivityLabel(
+                self._subagent_title(label), str(self._subagent_blocks[label].get("request") or ""),
+                {"RUNNING": "running", "CANCELLED": "cancelled", "ERROR": "failed"}.get(
+                    self._subagent_blocks[label]["status"], "completed"),
+                self._subagent_blocks[label].get("duration_ms"),
+            )
+            detail.refresh_title()
         if timestamp := timestamp_text(created_at):
             widget.border_subtitle = escape(timestamp)
         widget.border_title = escape(self._subagent_title(label))
@@ -2155,15 +2333,15 @@ class ChatLog(VerticalScroll):
 
     def _update_tool_block(self, key: str, *, scroll: bool = True) -> None:
         block = self._tool_blocks[key]
+        widget: ToolBubble = block["widget"]
         output = Text()
         if block.get("result"):
-            output.append("-" * 12, style="dim")
-            if block.get("is_error"):
-                output.append("\nerror:\n", style="bold red")
-                output.append(self.truncate_multiline(block["result"]), style="red")
+            if widget.inline:
+                output.append(block["result"], style="red" if block.get("is_error") else "dim")
             else:
-                output.append("\noutput:\n", style="bold cyan")
-                output.append(self.truncate_multiline(block["result"]), style="dim")
+                output.append("-" * 12, style="dim")
+                output.append("\nerror:\n" if block.get("is_error") else "\noutput:\n", style="bold red" if block.get("is_error") else "bold cyan")
+                output.append(self.truncate_multiline(block["result"]), style="red" if block.get("is_error") else "dim")
         status = tool_lifecycle_status(
             draft=bool(block.get("draft")),
             started_at=block.get("started_at"),
@@ -2173,7 +2351,14 @@ class ChatLog(VerticalScroll):
             frame=int(block.get("frame") or 0),
             clock=time.monotonic,
         )
-        widget: ToolBubble = block["widget"]
+        widget.activity_state = (str(block.get("terminal_status") or "") or
+                                 ("failed" if block.get("is_error") else "completed")) if block.get("terminal") else (
+                                     "preparing" if block.get("draft") else "running")
+        if not block.get("terminal") and (detail := self._activity_details.get(widget)) and detail.turn.state == "waiting":
+            widget.activity_state = "waiting"
+        widget.duration_ms = block.get("duration_ms")
+        if widget.duration_ms is None and block.get("started_at") is not None:
+            widget.duration_ms = elapsed_ms(float(block["started_at"]))
         widget.update_call(block["name"], block["args"], draft=bool(block.get("draft")))
         widget.update_details(output, status)
         origin_event_id = int(block.get("origin_event_id") or 0)
@@ -2186,6 +2371,7 @@ class ChatLog(VerticalScroll):
             except Exception:
                 count = 0
         widget.update_subagents(origin_event_id, count, terminal=terminal)
+        self._refresh_activity(widget)
         if scroll:
             self._scroll_to_end()
 
@@ -2277,15 +2463,16 @@ class AssistantBubble(Vertical):
 
     def on_resize(self, event: Resize) -> None:
         """Preserve the active viewport anchor as this bubble changes size."""
-        if isinstance(self.parent, ChatLog):
+        chat_log = next((parent for parent in self.ancestors if isinstance(parent, ChatLog)), None)
+        if chat_log is not None:
             if self._display_anchor_y is not None:
-                self.parent.follow_tail = False
-            elif self.parent.follow_tail:
-                self.parent._scroll_to_end()
+                chat_log.follow_tail = False
+            elif chat_log.follow_tail:
+                chat_log._scroll_to_end()
 
     def toggle_display(self) -> None:
         """Toggle this response between plain text and native Markdown."""
-        chat_log = self.parent if isinstance(self.parent, ChatLog) else None
+        chat_log = next((parent for parent in self.ancestors if isinstance(parent, ChatLog)), None)
         self._display_anchor_y = (
             self._display_button.region.y
             if chat_log is not None and not chat_log.follow_tail
@@ -2318,9 +2505,10 @@ class AssistantBubble(Vertical):
         self.call_after_refresh(self._finish_display_transition)
 
     def _finish_display_transition(self) -> None:
-        if isinstance(self.parent, ChatLog) and self._display_anchor_y is not None:
-            self.parent.follow_tail = False
-            self.parent._preserve_screen_y(
+        chat_log = next((parent for parent in self.ancestors if isinstance(parent, ChatLog)), None)
+        if chat_log is not None and self._display_anchor_y is not None:
+            chat_log.follow_tail = False
+            chat_log._preserve_screen_y(
                 self._display_button.region.y,
                 self._display_anchor_y,
             )

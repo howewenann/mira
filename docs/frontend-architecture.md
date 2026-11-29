@@ -365,10 +365,66 @@ session is the only native restoration path. File-picker, clipboard, local
 DirectoryTree/preview, docking, focus, dialogs, expansion and scrolling are UI
 presentation operations, not alternative agent execution paths.
 
-Grouped-turn transcript presentation remains deferred to Phase 3. Event
-identities, native provenance, durable origins and detached inspections retain
-the Phase 2A/2B contracts. Existing callbacks remain an internal UI presentation
-layer shared with terminal output, not an external frontend requirement.
+### Native inline activity presentation
+
+Textual groups an interaction by its existing public `turn_id`; a model stream's
+end does not end that interaction. `TextualFrontend` selects this presentation
+context before projecting the same typed event through the established callback
+path. The callbacks still own the original message/tool identities and retained
+contents. Core, the public API and persistence schemas are unchanged. Historical
+entries without a durable turn identity remain flat and in saved order.
+
+[ActivityTurn and ActivityDetail](../ui/textual/widgets/activity.py) keep assistant
+messages between contiguous activity groups. Native parent `keyline` borders
+surround each group. An individual native `Collapsible` reveals its existing
+detail widget at that row, without a second details viewport. Successful turns
+collapse automatically while the final response and standalone notices remain
+visible. Blocking requests and actionable Plan/Goal controls keep their activity
+accessible. The original animated yellow waiting bubble remains transient,
+directly owned by ChatLog, outside activity counts and history.
+
+The native disclosure owns mouse/Enter handling, collapsed state and Contents
+visibility. A small title subclass adds Space and native screen focus traversal
+for Up/Down; a Rich grid aligns preview and clock columns. Native whole-widget
+`scroll_visible()` would reveal the bottom of a very long detail, so that one
+call targets its stable title instead. Native visibility keeps previously opened
+widgets, editors, tree controls and clipboard/display actions in place.
+
+Closed detail contents compose on first expansion, then stay mounted. The
+benchmark compares this with eagerly mounting hidden contents and with actual
+removal/remounting; see the [Phase 3 validation report](../tests/manual/phase3-native-validation.md).
+This avoids paying the initial TextArea, Markdown and preview layout costs for
+every closed historical tool call. It introduces no virtualization or alternate
+transcript store. Existing ChatLog projection dictionaries remain the owners of
+tool payloads and native call correlation; activity objects hold presentation
+references and disclosure/clock state only.
+
+[TranscriptPreview](../ui/textual/widgets/transcript_preview.py) shares bounded
+thinking/output projection and full-content controls. Rich supplies wrapping;
+the complete Rich text is retained. Streaming thinking previews the latest ten
+wrapped rows, completed thinking previews the first ten, and tool output also
+honors the configured character limit. Hidden contents defer formatting; native
+Show/Resize events project retained content when it becomes visible. Historical
+content is projected only when its text, width or expansion changes. Existing
+ToolBubble argument editors remain read-only, selectable and bounded, without an extra nested argument
+disclosure in an inline detail.
+
+Chat and [Inspector](../ui/textual/widgets/inspector.py) use the same ChatLog and
+activity components. The Inspector adapts public inspection user boundaries and
+status/reset/append/delta notifications to that renderer. Those viewport keys
+are not persisted parent turn identities. Existing workflow state/node views,
+Rubric inspectors, subagent anchors and tab/docking navigation retain their
+roles. Historical outer-turn and inspection timings are not available from the
+existing payloads: completed history shows `Completed`, and a newly observed
+live segment explains its local elapsed clock in the summary tooltip.
+
+The approved executable probe and its frozen dependencies remain an uncommitted,
+local UX reference. Production imports no probe code and adapts Phase 2C's actual
+widgets directly. Frozen implementations are excluded from production accounting.
+
+Event identities, native provenance, durable origins and detached inspections
+retain the Phase 2A/2B/2C contracts. Existing callbacks remain an internal UI
+presentation layer shared with terminal output, not an external frontend requirement.
 
 All six diagrams in this document were parsed with Mermaid 11.12.0. The five
 message-text semicolons that broke sequence parsing were replaced with words.

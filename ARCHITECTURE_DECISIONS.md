@@ -1646,6 +1646,25 @@ change or formal-artifact state.
 progress, settings, and session history in one place. The one-shot renderer
 stays simpler for scripts and quick prompts.
 
+Textual's inline activity presentation is owned by
+`ui/textual/widgets/activity.py`, with bounded full-content previews in
+`transcript_preview.py`. ChatLog retains its existing event/tool projection and
+source widgets; the activity layer holds only display references, disclosure
+state and local clocks. Chat and Inspector use those same components. Public
+turn identities group Chat, while inspection user boundaries and public status
+notifications define the child viewport's local presentation. No execution,
+checkpoint or persistence ownership moves into the frontend.
+
+Native Collapsible contents compose on first use and remain mounted thereafter.
+Measurements rejected eager mounting of hidden historical details; hiding an
+already opened detail preserves its editors and controls without repeated
+removal/remounting. Native keylines supply border joins. Small custom title and
+viewport-anchor handling is necessary for the right-aligned clock and very long
+inline details. The approved probe is an isolated, uncommitted UX reference,
+not production source. See the
+[frontend architecture](docs/frontend-architecture.md#native-inline-activity-presentation)
+and [validation report](tests/manual/phase3-native-validation.md).
+
 ### Tool and interrupt lifecycle
 
 All tools share one underlying lifecycle for call identity, visible start,
@@ -1661,8 +1680,11 @@ their complete arguments remain available through a native Textual
 `Collapsible` and read-only `TextArea`. Expanded arguments soft-wrap, grow to
 their rendered content up to a bounded height, and then scroll internally so
 large file writes or eval programs remain selectable without dominating the
-chat. Tool output stays compact and non-expandable. One-shot rendering remains
-separate and unchanged.
+chat. In grouped transcripts that same editor appears directly inside the
+activity disclosure; thinking and tool output have bounded previews and explicit
+full-content controls. Complete source content is retained. Older unassigned
+flat bubbles keep their existing compact output presentation. One-shot rendering
+remains separate and unchanged.
 
 Non-input menus, panels, reports, and diagnostic modals are passive when they
 open: no widget receives initial keyboard focus, including a close control.

@@ -7,6 +7,7 @@ import json
 import sys
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -2653,7 +2654,7 @@ class MiraApp(App[None]):
             duration_ms=duration_ms,
         )
         if not self._subagent_live_active:
-            self.query_one(ChatLog).subagent_finished(subagent, result, created_at=created_at)
+            self.query_one(ChatLog).subagent_finished(subagent, result, created_at=created_at, duration_ms=duration_ms)
         self._rearm_waiting_if_busy()
 
     def subagent_cancelled(
@@ -2679,7 +2680,7 @@ class MiraApp(App[None]):
             status="CANCELLED",
         )
         if not self._subagent_live_active:
-            self.query_one(ChatLog).subagent_cancelled(subagent, result, created_at=created_at)
+            self.query_one(ChatLog).subagent_cancelled(subagent, result, created_at=created_at, duration_ms=duration_ms)
 
     def eval_subagent_started(
         self,
@@ -3107,7 +3108,9 @@ class MiraApp(App[None]):
             return
         generation = self._waiting_generation
         self._waiting_task = self.run_worker(
-            self._show_waiting_after_delay(generation, elapsed=elapsed),
+            # Native workers may be cancelled before their first scheduled step.
+            # Supply the async callable so no abandoned coroutine is created.
+            partial(self._show_waiting_after_delay, generation, elapsed=elapsed),
             name=f"waiting-{generation}",
             exclusive=False,
         )
@@ -3685,6 +3688,7 @@ class MiraApp(App[None]):
         chat.tick_tools()
         chat.tick_workflows()
         try:
+            self.query_one(Inspector).tick()
             self.query_one(StatusBar).tick()
         except NoMatches:
             pass

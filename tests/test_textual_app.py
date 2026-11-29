@@ -166,6 +166,7 @@ from ui.textual.widgets.session_history import (
 )
 from ui.textual.widgets.rubric_bubble import RubricGraderBubble, RubricVerifierBubble
 from ui.textual.widgets.tool_bubble import TOOL_ARGS_MAX_ROWS, ToolArgumentTextArea, ToolBubble
+from ui.textual.widgets.activity import ActivityDetail, ActivityTurn
 from ui.textual.widgets.workflow_bubble import (
     WorkflowAgentSelected,
     WorkflowNodeSelected,
@@ -347,7 +348,15 @@ class AutocompleteTestApp(App[None]):
 
 
 def renderable_plain(widget: Any) -> str:
-    """Return plain text from a Textual Static-like widget."""
+    """Return retained semantic content, including closed activity details."""
+    if isinstance(widget, ActivityTurn):
+        return "\n".join(
+            renderable_plain(item)
+            for child in widget.body.children
+            for item in (child.children if child.has_class("activity-keylines") else (child,))
+        )
+    if isinstance(widget, ActivityDetail):
+        return renderable_plain(widget.source)
     renderable = getattr(widget, "renderable", None) or getattr(widget, "_renderable", None) or getattr(widget, "content", "")
     plain = getattr(renderable, "plain", None)
     if plain is not None:
@@ -357,6 +366,16 @@ def renderable_plain(widget: Any) -> str:
     output = StringIO()
     Console(file=output, force_terminal=False, width=120).print(renderable)
     return output.getvalue()
+
+
+async def reveal_workflow_details(app: App[Any], pilot: Any) -> None:
+    """Open the production disclosures before interacting with a retained tree."""
+    for detail in app.query(ActivityDetail):
+        if detail.category == "Workflows":
+            if not detail.turn.expanded:
+                detail.turn.summary.action_toggle()
+            detail.collapsed = False
+    await pilot.pause()
 
 
 def compositor_plain(app: App[Any]) -> str:
@@ -668,6 +687,54 @@ def mcp_activity_snapshot(
 
 
 class TextualAppTests(unittest.IsolatedAsyncioTestCase):
+    async def test_immediately_cancelled_waiting_workers_do_not_leak_coroutines(self) -> None:
+        import gc
+        import warnings
+
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            app.busy = True
+            with warnings.catch_warnings(record=True) as observed:
+                warnings.simplefilter("always", RuntimeWarning)
+                for _ in range(20):
+                    app.waiting_started()
+                    app.waiting_finished()
+                await pilot.pause()
+                gc.collect()
+            app.busy = False
+            self.assertEqual(sum("_show_waiting_after_delay" in str(item.message) for item in observed), 0)
+            self.assertIsNone(app.query_one(ChatLog)._waiting_block)
+
+    async def test_public_activity_keeps_the_original_working_bubble_transient(self) -> None:
+        from mira.api import RuntimeEvent, ToolEvent
+
+        app = make_app()
+        async with app.run_test(size=(110, 40)) as pilot:
+            frontend = app.application.frontend
+            frontend.emit(RuntimeEvent(kind="session", state="turn_started", session_id=app.core_session.id, turn_id="outer"))
+            chat = app.query_one(ChatLog)
+            chat.show_waiting()
+            await pilot.pause()
+            waiting = chat._waiting_block
+            self.assertIs(waiting.parent, chat)
+            self.assertFalse(list(chat.query(ActivityTurn)))
+            self.assertIn("working", waiting.content.plain)
+            frontend.emit(ToolEvent(phase="start", name="read_file", arguments={}, tool_call_id="read", turn_id="outer"))
+            await pilot.pause()
+            turn = chat.query_one(ActivityTurn)
+            self.assertIsNone(chat._waiting_block)
+            chat.show_waiting()
+            await pilot.pause()
+            self.assertIs(chat._waiting_block.parent, chat)
+            self.assertEqual(len(turn.items), 1)
+            original = chat._waiting_block.content.plain
+            chat.tick_waiting()
+            self.assertNotEqual(chat._waiting_block.content.plain, original)
+            app.finish_turn(cancelled=True)
+            self.assertIsNone(chat._waiting_block)
+            self.assertEqual(turn.state, "cancelled")
+
     async def test_inspection_query_failures_preserve_the_chat_and_report_unavailability(self) -> None:
         from ui.textual.widgets.subagent_panel import SubagentSelected
         from ui.textual.widgets.rubric_bubble import RubricInspectionSelected
@@ -722,6 +789,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 await app._run_workflow_demo()
                 await pilot.pause()
                 self.assertIn("public handle response", "\n".join(renderable_plain(child) for child in app.query_one(ChatLog).children))
+                await reveal_workflow_details(app, pilot)
                 self.assertEqual(len(app.query(WorkflowTreeBubble)), 1)
 
     async def test_typed_inspection_updates_and_queries_follow_the_selected_session(self) -> None:
@@ -11543,6 +11611,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
 
                 panel = app.query_one(SubagentsPanel)
+                await reveal_workflow_details(app, pilot)
                 bubbles = list(app.query(WorkflowTreeBubble))
                 self.assertEqual(len(bubbles), 1)
                 bubble = bubbles[0]
@@ -11580,6 +11649,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 await wait_until(lambda: app.turn_worker is None)
                 await pilot.pause()
 
+                await reveal_workflow_details(app, pilot)
                 self.assertEqual(len(list(app.query(WorkflowTreeBubble))), 2)
                 self.assertFalse(panel._records)
 
@@ -11613,6 +11683,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
 
                 panel = app.query_one(SubagentsPanel)
+                await reveal_workflow_details(app, pilot)
                 bubble = app.query_one(WorkflowTreeBubble)
                 agent_task = next(
                     view for view in bubble.task_views.values() if view.name == "agent"
@@ -11703,6 +11774,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 await wait_until(lambda: app.turn_worker is None)
                 await pilot.pause()
 
+                await reveal_workflow_details(app, pilot)
                 bubbles = list(app.query(WorkflowTreeBubble))
                 self.assertTrue(
                     bubbles,
@@ -11821,6 +11893,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 )
                 await wait_until(lambda: app.turn_worker is None)
                 await pilot.pause()
+                await reveal_workflow_details(app, pilot)
                 completed = list(app.query(WorkflowTreeBubble))
                 self.assertEqual(len(completed), 2)
                 self.assertIsNot(completed[0].final_state, completed[1].final_state)
@@ -11890,6 +11963,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(120, 30)) as pilot:
             await pilot.pause()
             chat = app.query_one(ChatLog)
+            await reveal_workflow_details(app, pilot)
             bubble = app.query_one(WorkflowTreeBubble)
             user_messages = [child for child in chat.children if "user" in child.classes]
             self.assertEqual(len(user_messages), 1)
@@ -12026,6 +12100,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
 
             async with app.run_test(size=(120, 30)) as pilot:
                 await pilot.pause()
+                await reveal_workflow_details(app, pilot)
                 bubble = app.query_one(WorkflowTreeBubble)
                 bubble.post_message(WorkflowAgentSelected("inspection-history"))
                 await wait_until(
@@ -12095,6 +12170,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
 
         async with app.run_test(size=(120, 30)) as pilot:
             await pilot.pause()
+            await reveal_workflow_details(app, pilot)
             bubble = app.query_one(WorkflowTreeBubble)
             self.assertEqual(bubble.status, "INTERRUPTED")
             self.assertEqual(
@@ -12181,6 +12257,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
 
                 await app._load_session("workflow-chat")
                 await pilot.pause()
+                await reveal_workflow_details(app, pilot)
                 bubble = app.query_one(WorkflowTreeBubble)
                 self.assertEqual(bubble.status, "DONE")
                 self.assertEqual(
@@ -12331,6 +12408,7 @@ def workflow(mira):
                 await wait_until(lambda: app.turn_worker is None)
                 await pilot.pause()
 
+                await reveal_workflow_details(app, pilot)
                 bubbles = list(app.query(WorkflowTreeBubble))
                 self.assertEqual(len(bubbles), 1)
                 bubble = bubbles[0]
@@ -12382,14 +12460,14 @@ def workflow(mira):
                     PromptBox.Submitted(prompt, "/workflow__waiting value=1")
                 )
                 await wait_until(
-                    lambda: bool(list(app.query(WorkflowTreeBubble)))
-                    and bool(list(app.query(WorkflowTreeBubble))[0].task_views)
+                    lambda: any(bubble.task_views for bubble in app.query_one(ChatLog)._workflow_bubbles.values())
                 )
 
                 app._cancel_turn()
                 await wait_until(lambda: app.turn_worker is None)
                 await pilot.pause()
 
+                await reveal_workflow_details(app, pilot)
                 bubble = app.query_one(WorkflowTreeBubble)
                 self.assertEqual(bubble.status, "CANCELLED")
                 self.assertFalse(bubble.final_button.display)
@@ -12462,6 +12540,7 @@ def workflow(mira):
             )
             await pilot.pause()
 
+            await reveal_workflow_details(app, pilot)
             bubble = app.query_one(WorkflowTreeBubble)
             view = bubble.task_views["task-1"]
             switcher = app.query_one(Workspace)
@@ -12586,6 +12665,7 @@ def workflow(mira):
                     workflow_id="timer-id",
                 )
                 await pilot.pause()
+                await reveal_workflow_details(app, pilot)
                 bubble = app.query_one(WorkflowTreeBubble)
                 task = bubble.task_views["timer-task"]
                 agent = bubble.agent_views["timer-agent-inspection"]
@@ -12639,6 +12719,7 @@ def workflow(mira):
             app.workflow_task_started(
                 "approval-1", "approval", 2, None, workflow_id="hitl-id"
             )
+            await reveal_workflow_details(app, pilot)
             bubble = app.query_one(WorkflowTreeBubble)
             view = bubble.task_views["approval-1"]
             tree_node = view.tree_node
@@ -12727,6 +12808,7 @@ def workflow(mira):
                     )
             await pilot.pause()
 
+            await reveal_workflow_details(app, pilot)
             bubble = app.query_one(WorkflowTreeBubble)
             self.assertEqual(len(bubble.step_nodes), 1)
             self.assertEqual(len(bubble.task_views), 2)
@@ -12763,6 +12845,7 @@ def workflow(mira):
             )
             await pilot.pause()
 
+            await reveal_workflow_details(app, pilot)
             bubble = app.query_one(WorkflowTreeBubble)
             tree = bubble.workflow_tree
             step_node = bubble.step_nodes[1]

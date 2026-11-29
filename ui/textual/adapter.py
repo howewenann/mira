@@ -26,8 +26,17 @@ class TextualFrontend(RendererAdapter):
 
     def _call(self, method: str, *args: Any, **kwargs: Any) -> Any:
         """Apply presentation and its provenance together in one projection."""
-        result = super()._call(method, *args, **kwargs)
         event = kwargs.get("frontend_event")
+        if (isinstance(event, FrontendEvent) and event.turn_id and self.renderer.is_mounted
+                and (not event.session_id or event.session_id == str(self.renderer.session.get("id") or ""))):
+            with suppress(NoMatches):
+                chat = self.renderer.query_one(ChatLog)
+                if isinstance(event, RuntimeEvent):
+                    if event.kind == "session" and event.state == "turn_started":
+                        chat.begin_turn(event.turn_id)
+                elif chat._activity_turn is None or chat._activity_turn.turn_id != event.turn_id:
+                    chat.begin_turn(event.turn_id)
+        result = super()._call(method, *args, **kwargs)
         if isinstance(event, (MessageEvent, ToolEvent)) and self.renderer.is_mounted:
             with suppress(NoMatches):
                 self.renderer.query_one(ChatLog).retain_frontend_event(event)
@@ -36,9 +45,15 @@ class TextualFrontend(RendererAdapter):
     async def request(self, request: FrontendRequest) -> Any:
         """Give every Core request the app's serialized foreground ownership."""
         parent_request = super().request
-        return await self.renderer.foreground_interrupt(
-            lambda: parent_request(request)
-        )
+        async def interact() -> Any:
+            chat = self.renderer.query_one(ChatLog)
+            chat.activity_waiting(True)
+            try:
+                return await parent_request(request)
+            finally:
+                chat.activity_waiting(False)
+
+        return await self.renderer.foreground_interrupt(interact)
 
 
 __all__ = ["TextualFrontend"]

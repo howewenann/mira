@@ -142,6 +142,11 @@ class Inspector(Vertical):
             self._replay()
         elif update.event is not None:
             self._render_event(update.event)
+        if update.operation == "status":
+            inspection = self._inspection(self.inspection_id)
+            if inspection is not None:
+                self._snapshot = inspection
+                self._settle(inspection.status)
 
     def _replay(self) -> None:
         log = self.query_one("#inspector-log", ChatLog)
@@ -149,19 +154,45 @@ class Inspector(Vertical):
         inspection = self._snapshot or self._inspection(self.inspection_id)
         if inspection is None:
             return
+        log._restoring = True
         for event in inspection.events:
             self._render_event(event)
+        log._restoring = False
+        self._settle(inspection.status)
+
+    def _settle(self, status: str) -> None:
+        log = self.query_one("#inspector-log", ChatLog)
+        turn = log._activity_turn
+        if turn is None:
+            return
+        if status in {"RUNNING", "WAITING"}:
+            if status == "RUNNING" and turn.started_at is None:
+                log.begin_turn(turn.turn_id)
+            log.activity_waiting(status == "WAITING")
+        else:
+            log.finish_main()
+            turn.finish({"ERROR": "failed", "FAILED": "failed", "CANCELLED": "cancelled"}.get(status, "completed"))
+
+    def tick(self) -> None:
+        """Use the same live clocks while observing another execution context."""
+        if self.inspection_id and self._snapshot is not None and self._snapshot.status in {"RUNNING", "WAITING"}:
+            self.query_one("#inspector-log", ChatLog).tick_tools()
 
     def _render_event(self, event: InspectionEvent) -> None:
         log = self.query_one("#inspector-log", ChatLog)
         if event.kind == "user":
+            if log._activity_turn is not None:
+                log._activity_turn.finish()
             log.user_message(event.text)
+            # Inspection payloads have child identity and user boundaries, not
+            # parent turn IDs. This key is local viewport state, never persisted.
+            log.begin_turn(f"inspection:{self.inspection_id}:{len(log._turns)}", historical=log._restoring)
         elif event.kind == "reasoning":
             log.reasoning_delta(event.text)
         elif event.kind == "assistant":
             log.text_delta(event.text)
         elif event.kind == "tool_call":
-            log.tool_call(event.name or "tool", event.args, call_id=event.call_id)
+            log.tool_call(event.name or "tool", event.args, call_id=event.call_id, start_timing=not log._restoring)
         elif event.kind == "tool_result":
             log.tool_result(event.name or "tool", event.text, call_id=event.call_id)
         elif event.kind == "tool_error":
