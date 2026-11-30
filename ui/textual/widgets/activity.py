@@ -14,7 +14,7 @@ from rich.table import Table
 from rich.text import Text
 from textual import on
 from textual.containers import Vertical
-from textual.events import Click
+from textual.events import Click, Resize
 from textual.widget import Widget
 from textual.widgets import Collapsible, Static
 from textual.widgets._collapsible import CollapsibleTitle
@@ -101,9 +101,13 @@ class ActivityDetail(Collapsible):
     @on(Collapsible.Expanded)
     async def mount_detail(self, event: Collapsible.Expanded) -> None:
         if event.collapsible is self:
+            self.turn.reveal(self, True)
             if not self.source.is_attached:
                 await self.query_one(self.Contents).mount(self.source)
             self.refresh_title()
+
+    def on_resize(self, event: Resize) -> None:
+        self.turn.reveal(self, False)
 
     @on(Collapsible.Collapsed)
     def reset_previews(self, event: Collapsible.Collapsed) -> None:
@@ -125,9 +129,9 @@ class ActivityDetail(Collapsible):
         self._title.scroll_visible(animate=False, immediate=True)
 
     def scroll_visible(self, *args, **kwargs):
-        # Collapsible normally reveals the entire expanded widget. A transcript
-        # detail may be thousands of rows; reveal its stable header instead.
-        return self._title.scroll_visible(*args, **kwargs)
+        # Expanded handles scrolling after lazy composition. Suppress the native
+        # whole-widget reveal, including callbacks from hidden child collapses.
+        return None
 
     def refresh_title(self) -> None:
         value = self.describe()
@@ -166,11 +170,12 @@ class ActivitySummary(Static, can_focus=True):
 class ActivityTurn(Vertical):
     """A user interaction's presentation, with messages kept between activities."""
 
-    def __init__(self, turn_id: str, pause: Callable[[], None], *, historical: bool = False) -> None:
+    def __init__(self, turn_id: str, pause: Callable[[], None],
+                 reveal: Callable[[ActivityDetail, bool], None], *, historical: bool = False) -> None:
         self.summary = ActivitySummary()
         self.body = Vertical(classes="activity-body")
         super().__init__(self.summary, self.body, classes="activity-turn")
-        self.turn_id, self.pause = turn_id, pause
+        self.turn_id, self.pause, self.reveal = turn_id, pause, reveal
         self.items: list[Widget] = []
         self.notices: set[Widget] = set()
         self.group: Vertical | None = None
@@ -256,6 +261,10 @@ class ActivityTurn(Vertical):
         self.refresh_summary()
 
     def _visibility(self) -> None:
+        if not self.expanded:
+            for item in self.items:
+                if isinstance(item, ActivityDetail):
+                    item.collapsed = True
         for child in self.body.children:
             child.display = self.expanded or (
                 child is self.final and self.state not in {"running", "waiting", "cancelling"}

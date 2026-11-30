@@ -43,6 +43,16 @@ class TranscriptPreview(Vertical):
     def on_show(self) -> None:
         self.call_after_refresh(self._project)
 
+    @property
+    def projection_pending(self) -> bool:
+        width = max(1, self.body.content_size.width or self.content_size.width)
+        return self._projection != (self.content, width, self.expanded, self.tail)
+
+    def _projection_finished(self) -> None:
+        detail = next((parent for parent in self.ancestors if parent.has_class("activity-detail")), None)
+        if detail is not None:
+            detail.turn.reveal(detail, False)
+
     def _project(self) -> None:
         if (not self.is_mounted or not self.display or self.content_size.width <= 0
                 or any(not parent.display for parent in self.ancestors)):
@@ -57,6 +67,7 @@ class TranscriptPreview(Vertical):
             self.hint.display = False
             self.more.display = True
             self.more.label = "Show less"
+            self._projection_finished()
             return
         # Native Rich wrapping counts rendered rows, including long single lines.
         # Historical text is processed only when its contents/width/view changes.
@@ -71,6 +82,7 @@ class TranscriptPreview(Vertical):
         hidden = max(0, len(lines) - len(preview.wrap(Console(width=width), width)))
         self.hint.update(f"… {hidden} more wrapped lines" if hidden else "… output truncated")
         self.more.label = f"Show full {self.label}"
+        self._projection_finished()
 
     @on(Button.Pressed, ".transcript-more")
     def toggle_content(self, event: Button.Pressed) -> None:

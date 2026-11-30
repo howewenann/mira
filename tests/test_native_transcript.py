@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import ExitStack
 import os
 import unittest
 from unittest.mock import patch
 
 from textual.geometry import Region
-from textual.widgets import Button
+from textual.widgets import Button, Static
 
 from mira.api import ApprovalRequest, InspectionEvent, InspectionUpdate, LiveInspection, MessageEvent, RuntimeEvent, ToolEvent
 from tests.test_textual_app import make_app, wait_until
@@ -32,7 +33,229 @@ def read(frontend, identity="outer", index=0, *, result="complete output", faile
                             duration_ms=1234, tool_call_id=f"read-{index}", turn_id=identity))
 
 
+async def activity_viewport(app, pilot, inspected):
+    if not inspected:
+        begin(app)
+        return app.query_one(ChatLog)
+    inspection = LiveInspection(id="scroll", title="Activity scrolling", status="RUNNING",
+                                events=[InspectionEvent("user", text="Inspect activity")])
+    inspector = app.query_one(Inspector)
+    inspector._inspection = lambda _: inspection
+    inspector.open(inspection.id)
+    log = inspector.query_one(ChatLog)
+    await app._open_inspector_tab(log)
+    await pilot.pause()
+    return log
+
+
 class NativeTranscriptTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_activity_follows_its_content_until_manual_upward_scroll(self):
+        for inspected in (False, True):
+            with self.subTest(inspector=inspected):
+                app = make_app()
+                async with app.run_test(size=(100, 28)) as pilot:
+                    log = await activity_viewport(app, pilot, inspected)
+                    for index in range(12):
+                        log.system_message(f"Earlier entry {index}\nMore history")
+                    log.reasoning_delta("First streaming line")
+                    # Later entries must not become the selected activity's tail.
+                    later = Static("Later entry\n" * 60)
+                    await log.mount(later)
+                    await pilot.pause()
+                    detail = log.query_one(ActivityDetail)
+                    log.scroll_to_widget(detail._title, top=True, animate=False, immediate=True)
+                    log.scroll_to(y=log.scroll_y - log.scrollable_content_region.height + 3,
+                                  animate=False, force=True, immediate=True)
+                    await pilot.pause()
+                    await pilot.click(detail._title)
+                    await wait_until(lambda: log.follow_tail and not detail.source.projection_pending)
+                    await pilot.pause()
+                    self.assertTrue(log.follow_tail)
+                    before = log.scroll_y
+                    initial_geometry = (detail.region, detail.source.region, log.scrollable_content_region)
+                    log.reasoning_delta("\n" + "Streaming line\n" * 40 + "LIVE_LAST")
+                    await wait_until(lambda: detail.source.body.region.height == 10
+                                     and detail.source.region.bottom <= log.scrollable_content_region.bottom
+                                     and log.scroll_y > before)
+                    await pilot.pause()
+                    self.assertTrue(log.follow_tail)
+                    self.assertGreater(log.scroll_y, before, (initial_geometry, detail.region,
+                                       detail.source.region, log.scrollable_content_region,
+                                       log._activity_scroll_target, detail.describe()))
+                    self.assertLess(log.scroll_y, log.max_scroll_y)
+                    self.assertLessEqual(detail.source.region.bottom, log.scrollable_content_region.bottom)
+                    self.assertIn("LIVE_LAST", detail.source.body.content.plain)
+
+                    log.focus()
+                    await pilot.press("up")
+                    self.assertFalse(log.follow_tail)
+                    await pilot.pause()
+                    paused = log.scroll_y
+                    log.reasoning_delta("\nA later streaming update")
+                    later.update("Later entry\n" * 80)
+                    await pilot.pause()
+                    self.assertFalse(log.follow_tail)
+                    self.assertEqual(log.scroll_y, paused)
+
+    async def test_completed_activity_uses_minimum_scroll_while_agent_is_running(self):
+        for inspected in (False, True):
+            for scenario in ("fits", "preview", "oversized"):
+                with self.subTest(inspector=inspected, scenario=scenario):
+                    app = make_app()
+                    async with app.run_test(size=(100, 28)) as pilot:
+                        log = await activity_viewport(app, pilot, inspected)
+                        for index in range(12):
+                            log.system_message(f"Earlier entry {index}\nMore history")
+                        if scenario == "oversized":
+                            log.tool_call("read_file", {"items": list(range(40))}, call_id="done")
+                            log.tool_result("read_file", "Output\n" * 40, call_id="done")
+                        else:
+                            log.reasoning_delta("First thought" if scenario == "fits" else "First thought\n" * 40)
+                            log.finish_stream_phase()
+                        await log.mount(Static("Later entries\n" * 60))
+                        app.busy = True
+                        await pilot.pause()
+                        detail = log.query_one(ActivityDetail)
+                        self.assertEqual(detail.describe().state, "completed")
+                        self.assertEqual(detail.turn.state, "running")
+                        log.scroll_to_widget(detail._title, top=True, animate=False, immediate=True)
+                        if scenario != "fits":
+                            log.scroll_to(y=log.scroll_y - log.scrollable_content_region.height + 3,
+                                          animate=False, force=True, immediate=True)
+                        await pilot.pause()
+                        before, top = log.scroll_y, detail.region.y
+                        preview = (detail.source if isinstance(detail.source, TranscriptPreview)
+                                   else detail.source.output)
+                        with patch.object(log, "scroll_to", wraps=log.scroll_to) as scrolling:
+                            await pilot.click(detail._title)
+                            await wait_until(lambda: not preview.projection_pending
+                                             and preview.body.region.height == (1 if scenario == "fits" else 10))
+                            await wait_until(lambda: log.scroll_y == before + max(
+                                0, top + min(detail.region.height, log.scrollable_content_region.height)
+                                - log.scrollable_content_region.bottom,
+                            ))
+                            await pilot.pause()
+                        moves = {call.kwargs["y"] for call in scrolling.call_args_list
+                                 if call.kwargs.get("y") not in (None, before)}
+                        self.assertLessEqual(len(moves), 1, moves)
+                        self.assertFalse(detail.collapsed)
+                        self.assertFalse(log.follow_tail)
+                        window = log.scrollable_content_region
+                        expected = max(0, top + min(detail.region.height, window.height) - window.bottom)
+                        self.assertEqual(log.scroll_y, before + expected,
+                                         (detail.region, detail.source.region, window,
+                                          log._activity_scroll_target, top, before))
+                        self.assertLess(log.scroll_y, log.max_scroll_y)
+                        self.assertGreaterEqual(detail._title.region.y, window.y)
+                        if scenario == "fits":
+                            self.assertEqual(log.scroll_y, before)
+                        elif scenario == "oversized":
+                            self.assertGreater(detail.region.height, window.height)
+                            self.assertEqual(detail._title.region.y, window.y)
+                        else:
+                            self.assertGreater(log.scroll_y, before)
+                            self.assertLessEqual(detail.source.region.bottom, window.bottom)
+                        paused = log.scroll_y
+                        log.reasoning_delta("Another live activity\n" * 40)
+                        await pilot.pause()
+                        self.assertFalse(log.follow_tail)
+                        self.assertEqual(log.scroll_y, paused)
+                        app.busy = False
+
+    async def test_summary_and_successful_completion_reset_children_without_hidden_scrolls(self):
+        for inspected in (False, True):
+            with self.subTest(inspector=inspected):
+                app = make_app()
+                async with app.run_test(size=(110, 44)) as pilot:
+                    log = await activity_viewport(app, pilot, inspected)
+                    log.reasoning_delta("Complete thought\n" * 40)
+                    for index in range(2):
+                        log.tool_call("read_file", {}, call_id=str(index))
+                        log.tool_result("read_file", "Complete output\n" * 40, call_id=str(index))
+                    await log.mount(Static("Later entries\n" * 100))
+                    await pilot.pause()
+                    turn = log.query_one(ActivityTurn)
+                    details = list(turn.query(ActivityDetail))
+                    sources = [detail.source for detail in details]
+                    for detail in details[:2]:
+                        detail.collapsed = False
+                        await pilot.pause()
+                        preview = detail.source if isinstance(detail.source, TranscriptPreview) else detail.source.output
+                        preview.more.press()
+                        await pilot.pause()
+                        self.assertTrue(preview.expanded)
+                    previews = list(turn.query(TranscriptPreview))
+                    turn.finish("interrupted")
+                    self.assertTrue(turn.expanded)
+                    self.assertTrue(all(preview.expanded for preview in previews))
+                    log.begin_turn(turn.turn_id)
+                    self.assertFalse(details[2].source.is_attached)
+                    widgets = tuple(turn.walk_children())
+                    for automatic in (False, True):
+                        with self.subTest(automatic=automatic):
+                            log.scroll_to_widget(turn.summary, top=True, animate=False, immediate=True)
+                            await pilot.pause()
+                            before = log.scroll_y
+                            with ExitStack() as stack:
+                                updates = [stack.enter_context(patch.object(
+                                    preview.body, "update", wraps=preview.body.update,
+                                )) for preview in previews]
+                                if automatic:
+                                    log.finish_turn()
+                                else:
+                                    turn.summary.action_toggle()
+                                await pilot.pause()
+                                self.assertFalse(turn.expanded)
+                                self.assertTrue(all(detail.collapsed for detail in details))
+                                self.assertTrue(all(not preview.expanded for preview in previews))
+                                self.assertEqual(log.scroll_y, before)
+                                for update in updates:
+                                    update.assert_not_called()
+                            self.assertEqual(tuple(turn.walk_children()), widgets)
+                            self.assertEqual([detail.source for detail in details], sources)
+                            self.assertFalse(details[2].source.is_attached)
+                            turn.summary.action_toggle()
+                            await pilot.pause()
+                            self.assertTrue(all(detail.collapsed for detail in details))
+                            for detail in details[:2]:
+                                detail.collapsed = False
+                                await pilot.pause()
+                                preview = detail.source if isinstance(detail.source, TranscriptPreview) else detail.source.output
+                                self.assertEqual(str(preview.more.label), f"Show full {preview.label}")
+                                self.assertEqual(len(preview.content.plain.splitlines()), 40)
+                                preview.more.press()
+                                await pilot.pause()
+                                self.assertTrue(preview.expanded)
+
+    async def test_summary_reset_does_not_hide_waiting_tool_or_plan_and_goal_controls(self):
+        for inspected in (False, True):
+            for kind in ("tool", "plan", "goal"):
+                with self.subTest(inspector=inspected, waiting=kind):
+                    app = make_app()
+                    async with app.run_test(size=(110, 44)) as pilot:
+                        log = await activity_viewport(app, pilot, inspected)
+                        if kind == "tool":
+                            log.tool_call("write_file", {}, call_id="waiting")
+                            log.activity_waiting(True)
+                        else:
+                            getattr(log, f"present_{kind}")(
+                                {"id": kind, "title": "Review", "objective": "Keep controls"}, active=True,
+                            )
+                        await pilot.pause()
+                        turn = log.query_one(ActivityTurn)
+                        turn.finish()
+                        turn.summary.action_toggle()
+                        await pilot.pause()
+                        self.assertTrue(turn.expanded)
+                        self.assertEqual(turn.state, "waiting")
+                        self.assertTrue(all(not detail.collapsed for detail in turn.query(ActivityDetail)))
+                        control = (log.query_one(ActivityDetail).source if kind == "tool" else
+                                   log.query_one(f"#{kind}-implement-{kind}", Button))
+                        log.scroll_to_widget(control, animate=False, immediate=True)
+                        await pilot.pause()
+                        self.assertTrue(log.scrollable_content_region.overlaps(control.region))
+                        self.assertGreater(control.region.height, 0)
+
     async def test_another_sessions_runtime_event_does_not_select_a_turn_in_this_viewport(self):
         app = make_app()
         async with app.run_test(size=(110, 44)) as pilot:

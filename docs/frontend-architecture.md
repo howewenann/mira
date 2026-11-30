@@ -385,10 +385,23 @@ directly owned by ChatLog, outside activity counts and history.
 
 The native disclosure owns mouse/Enter handling, collapsed state and Contents
 visibility. A small title subclass adds Space and native screen focus traversal
-for Up/Down; a Rich grid aligns preview and clock columns. Native whole-widget
-`scroll_visible()` would reveal the bottom of a very long detail, so that one
-call targets its stable title instead. Native visibility keeps previously opened
-widgets, editors, tree controls and clipboard/display actions in place.
+for Up/Down; a Rich grid aligns preview and clock columns. Expansion selects a
+scroll target from the activity's own projected status, independently of the
+outer agent. Live activity uses ChatLog's existing `follow_tail` flag to reveal
+its latest content; manual upward scrolling cancels queued following. Completed
+details use native minimum-distance scrolling for their bounded preview, clipped
+to the start when taller than the viewport, without enabling following. Native
+resize and preview projection callbacks feed this same scroll policy after lazy
+layout; virtual coordinates avoid repeated scroll offsets before repaint.
+
+Individual collapse resets its full-content previews through the native
+Collapsed event. Manual summary collapse and successful automatic collapse also
+close every contained detail, so reopening starts from collapsed keyline headers.
+Waiting requests and active Plan/Goal controls prevent parent collapse;
+interrupted work stays open automatically. Native visibility keeps previously
+opened widgets, complete contents, editors, tree controls and clipboard/display
+actions in place. Resetting disclosure state does not mount unopened details or
+format hidden previews.
 
 Closed detail contents compose on first expansion, then stay mounted. The
 benchmark compares this with eagerly mounting hidden contents and with actual

@@ -17,7 +17,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.dom import NoScreen
 from textual.events import Click, DescendantFocus, Key, Resize
-from textual.geometry import Size
+from textual.geometry import Region, Size
 from textual.widgets import Button, ContentSwitcher, Input, Markdown, Static, TextArea
 from textual.widget import Widget
 
@@ -91,6 +91,7 @@ class ChatLog(VerticalScroll):
         self.subagent_runs_provider = subagent_runs_provider
         self._turns: dict[str, ActivityTurn] = {}
         self._activity_turn: ActivityTurn | None = None
+        self._activity_scroll_target: ActivityDetail | None = None
         self._activity_details: dict[Widget, ActivityDetail] = {}
         self._restoring = False
         self._assistant_text = ""
@@ -148,7 +149,9 @@ class ChatLog(VerticalScroll):
             return
         turn = self._turns.get(turn_id)
         if turn is None:
-            turn = self._turns[turn_id] = ActivityTurn(turn_id, self.pause_activity, historical=historical)
+            turn = self._turns[turn_id] = ActivityTurn(
+                turn_id, self.pause_activity, self.reveal_activity, historical=historical,
+            )
         elif not historical:
             turn.state, turn.expanded, turn.duration_ms = "running", True, None
             if turn.started_at is None:
@@ -160,7 +163,53 @@ class ChatLog(VerticalScroll):
     def pause_activity(self) -> None:
         """Keep disclosure/preview interactions from restarting tail following."""
         self.follow_tail = False
+        self._activity_scroll_target = None
         self.anchor(False)
+
+    def reveal_activity(self, detail: ActivityDetail, opened: bool) -> None:
+        """Follow a live detail, or reveal only a completed detail's beginning."""
+        if opened:
+            self.pause_activity()
+            self._activity_scroll_target = detail
+            self.follow_tail = detail.describe().state in {"preparing", "running"}
+        elif self._activity_scroll_target is not detail:
+            return
+        self.call_after_refresh(self._reveal_activity, detail)
+
+    def _reveal_activity(self, detail: ActivityDetail) -> None:
+        if (self._activity_scroll_target is not detail or not detail.is_attached
+                or detail.collapsed or not detail.turn.expanded or not self.scrollable_content_region):
+            return
+        if not detail.source.is_attached or not detail.source.virtual_region:
+            return
+        if self.follow_tail and detail.describe().state not in {"preparing", "running"}:
+            self.pause_activity()
+            return
+        # The native preview callback retries after projection and layout, rather
+        # than first scrolling to an empty or previously expanded placeholder.
+        if any(preview.display and preview.projection_pending
+               for preview in detail.query(TranscriptPreview)):
+            return
+        if detail.describe().state in {"preparing", "running"}:
+            self._scroll_to_end()
+            return
+        self._programmatic_tail_scroll = True
+        try:
+            region = self._activity_region(detail).crop_size(self.scrollable_content_region.size)
+            self.scroll_to_region(
+                region, animate=False, force=True, immediate=True, x_axis=False,
+            )
+        finally:
+            self._programmatic_tail_scroll = False
+
+    def _activity_region(self, widget: Widget) -> Region:
+        """Use native virtual coordinates, even before a scroll has repainted."""
+        region = widget.virtual_region
+        for parent in widget.ancestors:
+            if parent is self:
+                break
+            region = region.translate(parent.virtual_region.offset + parent.content_offset - parent.scroll_offset)
+        return region
 
     def activity_waiting(self, waiting: bool) -> None:
         """Project a public blocking request without changing tool execution state."""
@@ -238,6 +287,7 @@ class ChatLog(VerticalScroll):
         super().watch_scroll_y(old_value, new_value)
         if not self._programmatic_tail_scroll and not self._layout_resize_pending():
             self.follow_tail = self.is_vertical_scroll_end
+            self._activity_scroll_target = None
 
     def watch_scroll_target_y(self, old_value: float, new_value: float) -> None:
         """Pause before an animated manual scroll starts moving the viewport."""
@@ -247,6 +297,7 @@ class ChatLog(VerticalScroll):
             and new_value < self.max_scroll_y
         ):
             self.follow_tail = False
+            self._activity_scroll_target = None
 
     def on_resize(self, event: Resize) -> None:
         """Preserve tail anchoring when surrounding panels resize the transcript."""
@@ -258,6 +309,7 @@ class ChatLog(VerticalScroll):
 
     def resume_tail_following(self) -> None:
         """Resume following new output and move to the current transcript end."""
+        self._activity_scroll_target = None
         self.follow_tail = True
         self._apply_tail_scroll()
         self._scroll_to_end()
@@ -1716,6 +1768,7 @@ class ChatLog(VerticalScroll):
         self._turns = {}
         self._activity_turn = None
         self._activity_details = {}
+        self._activity_scroll_target = None
         self._restoring = False
         preserved_widgets = {
             widget
@@ -1915,9 +1968,24 @@ class ChatLog(VerticalScroll):
         """Apply a pending tail scroll without treating it as user input."""
         if not self.follow_tail:
             return
+        if not self.scrollable_content_region:
+            return
         self._programmatic_tail_scroll = True
         try:
-            self.scroll_end(animate=False, force=True, immediate=True)
+            detail = self._activity_scroll_target
+            if detail is None:
+                self.scroll_end(animate=False, force=True, immediate=True)
+            elif (detail.collapsed or not detail.turn.expanded or not detail.is_attached
+                  or detail.describe().state not in {"preparing", "running"}):
+                self.pause_activity()
+            else:
+                region = self._activity_region(detail.source)
+                if not region:
+                    return
+                end = Region(region.x, region.bottom - 1, region.width, 1)
+                self.scroll_to_region(
+                    end, animate=False, force=True, immediate=True, x_axis=False,
+                )
         finally:
             self._programmatic_tail_scroll = False
 

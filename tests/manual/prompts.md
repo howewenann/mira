@@ -2249,6 +2249,16 @@ Use Textual 8.2.8 in a disposable workspace with your usual model configuration.
 These are user-driven desktop checks; the automated runs are recorded separately
 in [phase3-native-validation.md](phase3-native-validation.md).
 
+For scrolling and parent reset, expand thinking while it streams: latest content
+should become visible and continue following until you scroll upward. While the
+agent is still working, open a completed tool: its bounded preview should move
+only enough to fit, with a tall detail starting at its header, and later updates
+must not pull you to the conversation tail. Repeat in Inspector. Expand several
+details and their full text, then collapse/reopen the Activity summary: every
+keyline header should be collapsed, and reopening a detail should show its bounded
+preview. Successful automatic collapse has the same reset; interrupted work and
+unresolved approval/Plan/Goal controls must remain accessible.
+
 1. Ask: `Read smoke.txt, explain the important parts, read another text file,
    then give a final answer. Do not modify files.` Expected: one compact Activity
    summary for the outer interaction, contiguous native keyline groups separated

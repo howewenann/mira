@@ -728,6 +728,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                             self.assertTrue(await pilot.click(detail._title))
                             await pilot.pause()
                             preview = source if isinstance(source, TranscriptPreview) else source.output
+                            await wait_until(lambda: isinstance(preview.body.content, Text))
                             bounded = preview.body.content.copy()
                             complete = preview.content.copy()
                             widgets = tuple(detail.walk_children())
