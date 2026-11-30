@@ -282,6 +282,16 @@ class ChatLog(VerticalScroll):
         else:
             bubble.toggle_display()
 
+    def _scroll_update(self, virtual_size: Size) -> None:
+        # Native layout clamps offsets when previews shrink or rewrap. That is
+        # not a manual scroll and must retain the selected activity and follow flag.
+        scrolling = self._programmatic_tail_scroll
+        self._programmatic_tail_scroll = True
+        try:
+            super()._scroll_update(virtual_size)
+        finally:
+            self._programmatic_tail_scroll = scrolling
+
     def watch_scroll_y(self, old_value: float, new_value: float) -> None:
         """Pause or resume tail-following when the user moves the viewport."""
         super().watch_scroll_y(old_value, new_value)

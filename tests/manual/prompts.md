@@ -2251,6 +2251,10 @@ in [phase3-native-validation.md](phase3-native-validation.md).
 
 For scrolling and parent reset, expand thinking while it streams: latest content
 should become visible and continue following until you scroll upward. While the
+activity is live, Show full and Show less should each resume following that
+activity's latest content, with manual upward scrolling pausing it again. With
+incremental naturally wrapped tokens at the conversation tail, Show full must
+expose the latest token before another delta arrives. While the
 agent is still working, open a completed tool: its bounded preview should move
 only enough to fit, with a tall detail starting at its header, and later updates
 must not pull you to the conversation tail. Repeat in Inspector. Expand several

@@ -771,6 +771,165 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                             self.assertTrue(source.is_attached)
                             self.assertEqual(tuple(detail.walk_children()), widgets)
 
+    async def test_live_preview_toggles_follow_selected_activity_in_chat_and_inspector(self) -> None:
+        from mira.api import LiveInspection
+
+        app = make_app()
+        async with app.run_test(size=(100, 28)) as pilot:
+            chat = app.query_one(ChatLog)
+            inspection = LiveInspection(id="live-toggle", title="Live preview", status="RUNNING", events=[
+                InspectionEvent("user", text="Inspect streaming activity"),
+            ])
+            inspector = app.query_one(Inspector)
+            inspector._inspection = lambda _: inspection
+            self.assertTrue(inspector.open(inspection.id))
+            await pilot.pause()
+
+            for log in (chat, inspector.query_one(ChatLog)):
+                with self.subTest(viewport=log.id):
+                    if log is not chat:
+                        await app._open_inspector_tab(log)
+                    log.begin_turn("live-toggle")
+                    log.reasoning_delta("Streaming thought\n" * 40)
+                    # The selected activity must stay above the conversation tail.
+                    await log.mount(Static("Later entries\n" * 80))
+                    await pilot.pause()
+                    detail = log.query_one(ActivityDetail)
+                    detail.collapsed = False
+                    await pilot.pause()
+                    preview = detail.source
+                    for expanded in (True, False):
+                        with self.subTest(expanded=expanded):
+                            log.scroll_to_widget(preview.more, animate=False, immediate=True)
+                            await pilot.pause()
+                            self.assertTrue(await pilot.click(preview.more))
+                            await pilot.pause()
+                            self.assertEqual(preview.expanded, expanded)
+                            self.assertTrue(log.follow_tail)
+                            self.assertIs(log._activity_scroll_target, detail)
+                            window = log.scrollable_content_region
+                            self.assertLessEqual(preview.region.bottom, window.bottom)
+                            self.assertGreater(preview.region.bottom, window.y)
+                            self.assertLess(log.scroll_y, log.max_scroll_y)
+
+                            before = log.scroll_y
+                            marker = f"LATEST_{expanded}"
+                            log.reasoning_delta("\nMore streaming\n" * 5 + marker)
+                            await wait_until(lambda: preview.region.bottom <= log.scrollable_content_region.bottom
+                                             and (not expanded or log.scroll_y > before))
+                            await pilot.pause()
+                            self.assertTrue(log.follow_tail)
+                            self.assertIn(marker, preview.body.content.plain)
+                            self.assertLessEqual(preview.region.bottom, log.scrollable_content_region.bottom)
+                            self.assertLess(log.scroll_y, log.max_scroll_y)
+                            if expanded:
+                                self.assertGreater(log.scroll_y, before)
+
+                            log.focus()
+                            await pilot.pause()
+                            self.assertIs(app.focused, log)
+                            await pilot.press("up")
+                            self.assertFalse(log.follow_tail)
+                            await pilot.pause()
+                            paused = log.scroll_y
+                            log.reasoning_delta("\nWhile reading earlier content")
+                            await pilot.pause()
+                            self.assertFalse(log.follow_tail)
+                            self.assertIsNone(log._activity_scroll_target)
+                            self.assertEqual(log.scroll_y, paused)
+
+                    log.finish_stream_phase()
+                    for expanded in (True, False):
+                        with self.subTest(completed=True, expanded=expanded):
+                            log.scroll_to_widget(preview.more, animate=False, immediate=True)
+                            await pilot.pause()
+                            self.assertTrue(await pilot.click(preview.more))
+                            await pilot.pause()
+                            self.assertEqual(preview.expanded, expanded)
+                            self.assertFalse(log.follow_tail)
+                            self.assertIsNone(log._activity_scroll_target)
+                            if not expanded:
+                                self.assertTrue(log.scrollable_content_region.contains_region(detail._title.region))
+
+    async def test_expanding_token_stream_at_tail_reveals_latest_wrapped_token(self) -> None:
+        from mira.api import LiveInspection
+
+        for inspected in (False, True):
+            with self.subTest(inspector=inspected):
+                app = make_app()
+                async with app.run_test(size=(100, 44)) as pilot:
+                    log = app.query_one(ChatLog)
+                    if inspected:
+                        inspection = LiveInspection(id="tokens", title="Streaming tokens", status="RUNNING", events=[
+                            InspectionEvent("user", text="Follow the reasoning"),
+                        ])
+                        inspector = app.query_one(Inspector)
+                        inspector._inspection = lambda _: inspection
+                        inspector.open(inspection.id)
+                        log = inspector.query_one(ChatLog)
+                        await app._open_inspector_tab(log)
+                    log.begin_turn("tokens")
+                    for index in range(12):
+                        log.system_message(f"Earlier conversation entry {index}")
+                    log.reasoning_delta("Considering ")
+                    await pilot.pause()
+                    detail = log.query_one(ActivityDetail)
+                    detail.collapsed = False
+                    await pilot.pause()
+                    preview = detail.source
+                    for token in ("naturally wrapped incremental thinking tokens " * 90).split(" "):
+                        log.reasoning_delta(token + " ")
+                        await asyncio.sleep(0.005)
+                    await pilot.pause()
+                    self.assertFalse(preview.expanded)
+
+                    for toggle, expanded in enumerate((True, False, True)):
+                        with self.subTest(expanded=expanded):
+                            async def stream_until_toggled():
+                                index = 0
+                                latest = preview.content.plain.split()[-1]
+                                while preview.expanded != expanded:
+                                    latest = f"LATEST{toggle}TOKEN{index}"
+                                    log.reasoning_delta(latest + " ")
+                                    index += 1
+                                    await asyncio.sleep(0.005)
+                                return latest
+
+                            if expanded:
+                                streaming = asyncio.create_task(stream_until_toggled())
+                                try:
+                                    self.assertTrue(await pilot.click(preview.more))
+                                    latest = await streaming
+                                finally:
+                                    streaming.cancel()
+                                    await asyncio.gather(streaming, return_exceptions=True)
+                            else:
+                                latest = preview.content.plain.split()[-1]
+                                self.assertTrue(await pilot.click(preview.more))
+                            await pilot.pause()
+                            # Token delivery stops at the toggle, before its new layout.
+                            window = log.scrollable_content_region
+                            visible = "\n".join(strip.crop(window.x, window.right).text
+                                                for strip in app.screen._compositor.render_strips()[window.y:window.bottom])
+                            self.assertIn(latest, visible,
+                                          (log.scroll_y, log.max_scroll_y, log.follow_tail,
+                                           log._activity_scroll_target, preview.body.region))
+                            self.assertEqual(preview.expanded, expanded)
+                            self.assertTrue(log.follow_tail)
+                            self.assertIs(log._activity_scroll_target, detail)
+
+                    log.focus()
+                    await pilot.pause()
+                    await pilot.press("up")
+                    self.assertFalse(log.follow_tail)
+                    await pilot.pause()
+                    paused = log.scroll_y
+                    log.reasoning_delta(" more naturally wrapped tokens" * 15)
+                    await pilot.pause()
+                    self.assertFalse(log.follow_tail)
+                    self.assertIsNone(log._activity_scroll_target)
+                    self.assertEqual(log.scroll_y, paused)
+
     async def test_immediately_cancelled_waiting_workers_do_not_leak_coroutines(self) -> None:
         import gc
         import warnings

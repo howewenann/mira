@@ -91,8 +91,13 @@ class TranscriptPreview(Vertical):
         event.stop()
         # Return focus to the stable disclosure before shrinking a long detail.
         detail = next(parent for parent in self.ancestors if parent.has_class("activity-detail"))
-        detail.anchor_title()
+        live = detail.describe().state in {"preparing", "running"}
+        if live:
+            detail._title.focus(scroll_visible=False)
+            detail.turn.reveal(detail, True)
+        else:
+            detail.anchor_title()
         self.expanded = not self.expanded
         self._project()
-        if not self.expanded:
+        if not self.expanded and not live:
             self.call_after_refresh(detail.reveal_title)
