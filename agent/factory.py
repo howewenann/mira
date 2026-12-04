@@ -28,6 +28,7 @@ from agent.middleware import (
     build_agent_middleware,
 )
 from agent.middleware.builder import subagents_with_repeated_tool_call_guard
+from agent.middleware.steering import SteeringMiddleware
 from agent.rubric.middleware import MiraRubricMiddleware as RubricMiddleware
 from agent.planning.response_status import PlanningResponseStatusRule
 from agent.planning.tool_context import PlanningToolContext
@@ -280,10 +281,10 @@ def _build_agent(
         *([ProjectToolErrorMiddleware(project_tool_names)] if project_tool_names else []),
         ModelToolVisibilityMiddleware(excluded_tools),
     ]
-    subagents = subagents_with_repeated_tool_call_guard(subagents, config.get("settings"))
     subagents = subagents_with_project_tool_errors(subagents, project_tool_names)
     subagents = subagents_with_model_compatibility(subagents, Path(workspace))
     subagents = subagents_with_execution_context(subagents)
+    subagents = subagents_with_repeated_tool_call_guard(subagents, config.get("settings"))
     workflow_subagents = tuple(subagents)
     settings = (config or {}).get("settings")
     with middleware_span_policy(middleware_span_mode(settings)):
@@ -442,7 +443,7 @@ def subagents_with_model_compatibility(
 
 
 def subagents_with_execution_context(subagents: list[Any]) -> list[Any]:
-    """Give raw subagents typed context and nested-runtime binding."""
+    """Give raw subagents runtime binding and their own steering scope."""
     prepared: list[Any] = []
     for spec in subagents:
         if not isinstance(spec, dict) or "graph_id" in spec or "runnable" in spec:
@@ -452,6 +453,8 @@ def subagents_with_execution_context(subagents: list[Any]) -> list[Any]:
         middleware = list(spec.get("middleware") or [])
         if not any(isinstance(item, ExecutionContextMiddleware) for item in middleware):
             middleware.append(ExecutionContextMiddleware())
+        if not any(isinstance(item, SteeringMiddleware) for item in middleware):
+            middleware.insert(0, SteeringMiddleware())
         copied["middleware"] = middleware
         prepared.append(copied)
     return prepared

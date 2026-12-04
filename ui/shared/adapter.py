@@ -97,7 +97,9 @@ class RendererAdapter:
         raise RuntimeError(f"unsupported frontend request: {type(request).__name__}")
 
     def _message(self, event: MessageEvent) -> None:
-        if event.phase == "user":
+        if event.phase == "steering":
+            self._call("steering_message", event, frontend_event=event)
+        elif event.phase == "user":
             self._call(
                 "user_message",
                 event.text,

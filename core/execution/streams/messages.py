@@ -6,8 +6,9 @@ import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
-from agent.middleware.correction import CORRECTION_SOURCE
+from agent.execution.steering import STEERING_ID_PREFIX
 from agent.middleware.code_interpreter import EVAL_SUBAGENT_ROW_METADATA
+from agent.middleware.correction import CORRECTION_SOURCE
 from core.execution.streams.message_metadata import MessageInvocationMetadata
 from core.execution.streams.output import (
     is_correction_metadata_message,
@@ -39,6 +40,9 @@ async def consume_messages(
     """
     async for message in messages:
         identity = message_identity(message, invocation_metadata)
+        if identity["message_id"].startswith(STEERING_ID_PREFIX):
+            await _drain_message(message)
+            continue
         if identity["metadata"].get(EVAL_SUBAGENT_ROW_METADATA):
             await _drain_message(message)
             if result is not None:

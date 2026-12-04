@@ -12,11 +12,12 @@ from core.interface.events.base import EventIdentity
 class MessageEvent(EventIdentity):
     """One ordered user, assistant, or visible-reasoning message update."""
 
-    phase: Literal["user", "content", "reasoning", "end", "discard_reasoning"]
+    phase: Literal["user", "steering", "content", "reasoning", "end", "discard_reasoning"]
     text: str = ""
     content_blocks: tuple[Any, ...] = ()
     mode: str = ""
     attachments: tuple[Mapping[str, str], ...] = ()
+    steering_status: Literal["", "pending", "incorporated", "undelivered", "unconfirmed"] = ""
 
 
 __all__ = ["MessageEvent"]

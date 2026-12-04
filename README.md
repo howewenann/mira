@@ -95,6 +95,7 @@ the agent stacks, middleware behavior, and upstream integrations.
 | Action | Shortcut or command |
 | --- | --- |
 | Submit / insert newline | Enter / Shift+Enter |
+| Steer running agent / queue next turn | Enter / Ctrl+G |
 | Copy selected text | Ctrl+C |
 | Cancel active work or quit | Alt+Q |
 | Show commands and usage | `/help` |

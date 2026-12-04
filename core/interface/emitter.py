@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from agent.execution.steering import SteeringStatus
 from core.interface.events import (
     ArtifactEvent,
     ArtifactPhase,
@@ -98,6 +99,15 @@ class FrontendEmitter:
                 **self._identity(**identity),
             )
         )
+
+    def steering_message(
+        self, text: str, status: SteeringStatus, *, mode: str, **identity: Any,
+    ) -> None:
+        self.frontend.emit(MessageEvent(
+            phase="steering", text=text, mode=mode, steering_status=status,
+            content_blocks=({"type": "text", "text": text},),
+            **self._identity(**identity),
+        ))
 
     def reasoning_delta(
         self,

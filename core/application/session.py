@@ -13,6 +13,7 @@ from agent.planning.policy import PLANNING_STAGE_GOAL_RESEARCH, PLANNING_STAGE_P
 from core.execution.handoff import synchronize_conversation
 from core.execution.inspection.live import InspectionUpdate, LiveInspection, LiveInspectionStore
 from core.execution.inspection.persistence import inspection_from_run
+from core.execution.steering import SteeringTurn, restore_steering_status
 from core.execution.turns import plan_thread_id, run_user_turn
 from core.interface import FrontendEmitter, SessionSnapshot
 from core.interface.events import RuntimeEvent
@@ -62,6 +63,7 @@ class MiraSession:
             self.mode["resources"] = deepcopy(metadata)
         self.runtime_state = "ready"
         self._active_task: asyncio.Task[Any] | None = None
+        self._steering = SteeringTurn()
         self._transitioning = False
         self.recovery: dict[str, Any] | None = None
         self._inspections = LiveInspectionStore(self._inspection_updated)
@@ -108,6 +110,7 @@ class MiraSession:
 
     async def restore_graph_state(self) -> None:
         """Restore application semantics and discover saved graph work without running it."""
+        await restore_steering_status(self)
         if self.semantic_graph is None:
             return
         snapshot = await self.semantic_graph.aget_state(
@@ -180,6 +183,12 @@ class MiraSession:
     def id(self) -> str:
         return str(self.record.get("id") or "")
 
+    def steer(self, text: str) -> str | None:
+        """Submit to the active main-agent execution and return its receipt ID."""
+        if self.runtime_state != "running":
+            return None
+        return self._steering.submit(text)
+
     async def prompt(self, text: str, **kwargs: Any) -> Any:
         """Execute one complete ACT/PLAN/Goal workflow through the MIRA API."""
         if self.runtime_state == "closed":
@@ -226,7 +235,7 @@ class MiraSession:
             await self.application._refresh_model(self)
             # Save before invoking the graph so cold recovery keeps this interaction.
             await self.persist_graph_state()
-            emitter.session_state("turn_started")
+            emitter.session_state("turn_started", {"steering": True})
             result = await run_user_turn(
                 agent=self.agent,
                 plan_agent=self.plan_agent,
@@ -243,6 +252,7 @@ class MiraSession:
                 persist_always_allow=self.application.persist_tool_always_allow,
                 persist_graph_state=self.persist_graph_state,
                 synchronize_conversation=synchronize_conversation,
+                steering=self._steering,
                 **kwargs,
             )
         except (Exception, asyncio.CancelledError) as exc:
@@ -302,7 +312,7 @@ class MiraSession:
     async def cancel(self) -> None:
         """Cancel the active MIRA operation for this session."""
         task = self._active_task
-        if task is None or task.done():
+        if task is None or task.done() or task.cancelling():
             return
         self.runtime_state = "cancelling"
         FrontendEmitter(

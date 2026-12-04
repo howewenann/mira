@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from functools import partial
@@ -99,22 +100,6 @@ DESTRUCTIVE_HISTORY_COMMANDS = {
     "/clear-errors",
     "/clear-prompts",
 }
-BUSY_MUTATING_COMMANDS = {
-    "/act",
-    "/clear",
-    "/compact",
-    "/goal-clear",
-    "/goal-resume",
-    "/models",
-    "/new-chat",
-    "/plan",
-    "/plan-clear",
-    "/plan-resume",
-    "/reload",
-    "/reload-runtime",
-    "/settings",
-    *DESTRUCTIVE_HISTORY_COMMANDS,
-}
 STARTUP_RECOVERY_COMMANDS = {
     "/settings",
     "/models",
@@ -187,6 +172,7 @@ class MiraApp(App[None]):
         self.busy = False
         self.status_state = "starting"
         self.turn_worker: Any | None = None
+        self._queued_prompts: dict[str, deque[str]] = {}
         self.confirming_interrupt = False
         self._waiting_task: Any | None = None
         self._waiting_generation = 0
@@ -372,20 +358,30 @@ class MiraApp(App[None]):
         text = event.value.strip()
         self._refresh_session_view()
         prompt = self.query_one(PromptBox)
-        prompt.value = ""
         if not text:
+            prompt.value = ""
             self.action_focus_prompt()
             return
-        if self.busy:
-            command = text.partition(" ")[0]
-            if (
-                command in BUSY_MUTATING_COMMANDS
-                or command == "/goal"
-                or command.startswith("/workflow__")
-            ):
+        if self.busy or event.running:
+            if text.startswith("/"):
                 self._notify_busy_action("using that command")
-            self.action_focus_prompt()
+            elif self.busy and prompt.running and self.core_session is not None:
+                if event.queue:
+                    pending = self._queued_prompts.setdefault(self.core_session.id, deque())
+                    pending.append(text)
+                    self.notify(f"{len(pending)} queued for this chat", title="Queue")
+                elif not self.core_session.steer(text):
+                    self.notify(
+                        "The agent is between executions. Your draft is still in the prompt.",
+                        title="Steering unavailable",
+                    )
+                    return
+                prompt.value = ""
+                self._record_prompt_history(text)
+            elif event.running:
+                self.notify("Your draft is still in the prompt.", title="Execution ended")
             return
+        prompt.value = ""
         if not self.ready and not (
             self.status_state == "error" and text in STARTUP_RECOVERY_COMMANDS
         ):
@@ -633,6 +629,13 @@ class MiraApp(App[None]):
         previous_goal_state = (previous_goal.get("id"), previous_goal.get("status"))
         try:
             await operation
+            queue = self._queued_prompts.get(self.core_session.id) if self.core_session is not None else None
+            while queue and self.core_session.recovery is None:
+                self.finish_turn()
+                self.waiting_finished()
+                text = queue.popleft()
+                attachments = self.mcp_manager.attachments_from_text(text) if self.mcp_manager is not None else []
+                await self.core_session.prompt(text, attachments=attachments)
             self._set_status(state="ready")
         except asyncio.CancelledError:
             self.finish_turn(cancelled=True)
@@ -657,7 +660,9 @@ class MiraApp(App[None]):
             self.busy = False
             self.finish_turn()
             self.waiting_finished()
-            self.query_one(PromptBox).disabled = False
+            prompt = self.query_one(PromptBox)
+            prompt.set_running(False)
+            prompt.disabled = False
             self.action_focus_prompt()
 
     async def _run_turn(self, text: str, *, prepared_messages: list[Any] | None = None,
@@ -916,6 +921,7 @@ class MiraApp(App[None]):
             self.notify("The saved chat no longer exists.", title="History")
             self._refresh_sessions()
             return
+        self._queued_prompts.pop(item.session_id, None)
         if item.session_id == str(self.session.get("id") or ""):
             await self._handle_new_chat()
         else:
@@ -1453,6 +1459,13 @@ class MiraApp(App[None]):
         """Write a presentation-only message to the trace and chat log."""
         self.trace.system_message(text, kind=kind)
         self.query_one(ChatLog).system_message(text, kind=kind, created_at=created_at)
+
+    def steering_message(self, event: MessageEvent) -> None:
+        if event.session_id == str(self.session.get("id") or ""):
+            block = self.query_one(ChatLog).steering_message(
+                event.message_id, event.text, event.steering_status, created_at=event.created_at,
+            )
+            block.frontend_event = event
 
     def command_output(self, renderable: Any) -> None:
         """Write command output to the chat log."""
@@ -1992,12 +2005,14 @@ class MiraApp(App[None]):
 
     async def _clear_current_chat(self) -> None:
         await self.core_session.clear()
+        self._queued_prompts.pop(self.core_session.id, None)
         self._refresh_session_view(full=True)
         self._render_current_session()
 
     async def _clear_all_chats(self) -> tuple[int, int]:
         active_id = self.core_session.id
         counts = await self.application.clear_history()
+        self._queued_prompts.clear()
         self._activate_core_session(await self.application.open_session(active_id))
         return counts
 
@@ -2154,6 +2169,15 @@ class MiraApp(App[None]):
         """Project Core session notifications without clearing sticky UI errors."""
         if event.session_id != str(self.session.get("id") or ""):
             return
+        if (event.state == "turn_started" and self.busy
+                and isinstance(event.detail, dict) and event.detail.get("steering")):
+            prompt = self.query_one(PromptBox)
+            prompt.set_running(True)
+            prompt.disabled = False
+            if prompt.is_on_screen and not self.query_one(PromptPanel).active and len(self.screen_stack) == 1:
+                prompt.focus()
+        elif event.state in {"ready", "cancelling"}:
+            self.query_one(PromptBox).set_running(False)
         state = {"turn_started": "running", "cancelling": "cancelling", "ready": "ready"}.get(event.state)
         if state is not None and not (state == "ready" and self.status_state == "error"):
             self._set_status(state=state)

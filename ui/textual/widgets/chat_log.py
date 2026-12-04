@@ -109,6 +109,7 @@ class ChatLog(VerticalScroll):
         self._startup_spinner_index = 0
         self._startup_loading = False
         self._mcp_activity_widgets: dict[str, MCPActivityCell] = {}
+        self._steering_blocks: dict[str, Static] = {}
         self._subagent_labels: dict[int, str] = {}
         self._subagent_blocks: dict[str, dict[str, Any]] = {}
         self._subagent_widgets: dict[str, Static] = {}
@@ -409,6 +410,22 @@ class ChatLog(VerticalScroll):
         """Append a completed assistant message."""
         self._add_assistant_block(text, created_at=created_at)
 
+    def steering_message(
+        self, message_id: str, text: str, status: str, *, created_at: str = "",
+    ) -> Static:
+        label = {
+            "pending": "pending", "incorporated": "incorporated",
+            "undelivered": "undelivered", "unconfirmed": "delivery unconfirmed",
+        }.get(status, status)
+        title = f"steer · {label}"
+        block = self._steering_blocks.get(message_id)
+        if block is None:
+            block = self._add_block(title, Text(text), "message user steering", created_at=created_at)
+            self._steering_blocks[message_id] = block
+        else:
+            block.border_title = title
+        return block
+
     def workflow_started(
         self,
         workflow_id: str,
@@ -638,6 +655,11 @@ class ChatLog(VerticalScroll):
             created_at = str(event.get("created_at") or "")
             if event_type == "user":
                 self.timestamped_user_message(event["text"], planning=event.get("mode") == "planning", created_at=created_at)
+            elif event_type == "steering":
+                self.steering_message(
+                    str(event.get("message_id") or event["id"]), event["text"],
+                    event["status"], created_at=created_at,
+                )
             elif event_type == "assistant":
                 self.assistant_message(event["text"], created_at=created_at)
             elif event_type == "reasoning":
@@ -1757,6 +1779,7 @@ class ChatLog(VerticalScroll):
         self._startup_spinner_index = 0
         self._startup_loading = False
         self._mcp_activity_widgets = preserved_mcp
+        self._steering_blocks.clear()
         self._subagent_labels = {}
         self._subagent_blocks = {}
         self._subagent_widgets = {}

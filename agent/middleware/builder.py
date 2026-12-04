@@ -25,6 +25,7 @@ from agent.middleware.file_references import FileReferenceMiddleware
 from agent.middleware.model_compatibility import ModelCompatibilityMiddleware
 from agent.middleware.mode_transition import ModeTransitionMiddleware
 from agent.middleware.repeated_tool_call_guard import RepeatedToolCallMiddleware
+from agent.middleware.steering import SteeringMiddleware
 from config.settings import (
     READ_ONLY_BUILTIN_TOOLS,
     dynamic_subagents_enabled,
@@ -64,6 +65,9 @@ def build_agent_middleware(
     summarization_tool_middleware = MiraCompactionMiddleware(summarization_middleware)
     middleware: list[Any] = [
         *build_repeated_tool_call_middleware(settings),
+        # After-model hooks run in reverse order. Honor correction and rubric
+        # routing before using steering to extend an otherwise final response.
+        SteeringMiddleware(),
         *([TodoListMiddleware()] if planning_todos_enabled(settings) else []),
         summarization_middleware,
         FileReferenceMiddleware(),

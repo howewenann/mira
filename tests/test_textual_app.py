@@ -687,6 +687,92 @@ def mcp_activity_snapshot(
 
 
 class TextualAppTests(unittest.IsolatedAsyncioTestCase):
+    async def test_running_prompt_steers_queues_and_keeps_native_keyboard_controls(self) -> None:
+        from deepagents import create_deep_agent
+
+        from agent.execution.context import MiraContext
+        from agent.middleware.steering import SteeringMiddleware
+        from session.checkpoint import make_checkpointer
+        from tests.test_steering import GatedModel
+
+        dispatched = asyncio.Event()
+        release = asyncio.Event()
+        requests = []
+
+        async def gate_first_request(messages):
+            requests.append(messages)
+            if len(requests) == 1:
+                dispatched.set()
+                await release.wait()
+
+        model = GatedModel(on_request=gate_first_request, responses=[
+            AIMessage(content="Provisional reply."),
+            AIMessage(content="Steered reply."),
+            AIMessage(content="Next turn reply."),
+        ])
+        graph = create_deep_agent(
+            model=model, subagents=[], context_schema=MiraContext,
+            middleware=[SteeringMiddleware()], checkpointer=make_checkpointer(),
+        )
+        graph.mira_context_factory = lambda: MiraContext({}, {})
+        with tempfile.TemporaryDirectory() as directory:
+            app = make_app(workspace=Path(directory), agent=graph, plan_agent=graph)
+            async with app.run_test(size=(110, 38)) as pilot:
+                prompt = app.query_one(PromptBox)
+                prompt.value = "Start"
+                await pilot.press("enter")
+                await asyncio.wait_for(dispatched.wait(), timeout=8)
+                try:
+                    self.assertFalse(prompt.disabled)
+                    self.assertTrue(prompt.has_focus)
+                    self.assertIn("Ctrl+G to queue", prompt.placeholder)
+
+                    prompt.value = "/set"
+                    await pilot.pause()
+                    self.assertTrue(app.query_one(AutocompleteInput).active)
+                    await pilot.press("enter")
+                    self.assertEqual(prompt.value, "/settings")
+                    await pilot.press("enter")
+                    self.assertIsNone(app._settings_panel)
+                    self.assertEqual(prompt.value, "/settings")
+
+                    prompt.value = "Queue this"
+                    await pilot.press("ctrl+g")
+                    self.assertEqual(prompt.value, "")
+                    await pilot.press("up")
+                    self.assertEqual(prompt.value, "Queue this")
+                    await pilot.press("down")
+                    self.assertEqual(prompt.value, "")
+                    prompt.value = "Steer this"
+                    await pilot.press("shift+enter", "d", "e", "t", "a", "i", "l", "enter")
+                    await pilot.pause()
+
+                    chat = app.query_one(ChatLog)
+                    steer = chat.query_one(".steering", Static)
+                    self.assertIn("pending", str(steer.border_title))
+                    self.assertIn("Steer this\ndetail", renderable_plain(steer))
+                    self.assertEqual(len(requests), 1)
+                finally:
+                    release.set()
+
+                await wait_until(lambda: not app.busy, timeout=8)
+                await pilot.pause()
+                self.assertIs(chat.query_one(".steering"), steer)
+                self.assertIn("incorporated", str(steer.border_title))
+                self.assertEqual(prompt.placeholder, "prompt")
+                self.assertEqual(
+                    [(event["type"], event["text"]) for event in app.core_session.record["events"]
+                     if event["type"] in {"user", "assistant", "steering"}],
+                    [("user", "Start"), ("steering", "Steer this\ndetail"),
+                     ("assistant", "Provisional reply."), ("assistant", "Steered reply."),
+                     ("user", "Queue this"), ("assistant", "Next turn reply.")],
+                )
+                self.assertFalse(any(m.content == "Queue this" for m in requests[1]))
+                self.assertEqual(requests[2][-1].content, "Queue this")
+                app._activate_core_session(app.core_session)
+                await pilot.pause()
+                self.assertIn("incorporated", str(chat.query_one(".steering").border_title))
+
     async def test_activity_collapse_resets_previews_in_chat_and_inspector(self) -> None:
         from mira.api import LiveInspection
         from ui.textual.widgets.transcript_preview import TranscriptPreview
@@ -6992,11 +7078,11 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertLess(autocomplete_index, usage_notes_index)
             self.assertLess(usage_notes_index, commands_index)
 
-            for key in ("Shift+Enter", "Ctrl+C", "Ctrl+L", "Alt+Q"):
+            for key in ("Enter", "Ctrl+G", "Shift+Enter", "Ctrl+C", "Ctrl+L", "Alt+Q"):
                 self.assertIn(key, output)
             listed_keys = [str(cell) for cell in repl.key_bindings_table().columns[0]._cells]
-            self.assertEqual(listed_keys, ["Shift+Enter", "Ctrl+C", "Ctrl+L", "Alt+Q"])
-            for omitted_key in ("Enter", "↑", "↓", "Escape"):
+            self.assertEqual(listed_keys, ["Enter", "Ctrl+G", "Shift+Enter", "Ctrl+C", "Ctrl+L", "Alt+Q"])
+            for omitted_key in ("↑", "↓", "Escape"):
                 self.assertNotIn(omitted_key, listed_keys)
 
             autocomplete_output = output[autocomplete_index:usage_notes_index]

@@ -99,7 +99,7 @@ def normalize_events(value: Any) -> list[dict[str, Any]]:
         if isinstance(origin, int) and not isinstance(origin, bool) and origin > 0:
             event["origin_event_id"] = origin
 
-        if event_type in {"user", "assistant", "reasoning", "info", "system_error", "interrupted"}:
+        if event_type in {"user", "steering", "assistant", "reasoning", "info", "system_error", "interrupted"}:
             text = str(item.get("text") or "").strip()
             if not text:
                 continue
@@ -108,6 +108,12 @@ def normalize_events(value: Any) -> list[dict[str, Any]]:
                 attachments = normalize_mcp_attachments(item.get("attachments"))
                 if attachments:
                     event["attachments"] = attachments
+            elif event_type == "steering":
+                status = item.get("status")
+                event["status"] = (
+                    status if status in ("pending", "incorporated", "undelivered", "unconfirmed")
+                    else "unconfirmed"
+                )
         elif event_type == "plan":
             plan = normalize_current_plan(item.get("plan"))
             if plan is None:

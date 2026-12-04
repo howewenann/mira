@@ -243,10 +243,12 @@ def key_bindings_table() -> Table:
     table = Table(title="Key bindings", title_style="bold cyan", expand=True)
     table.add_column("Key", style="cyan", no_wrap=True)
     table.add_column("Action")
+    table.add_row("Enter", "Send a prompt, or steer the main agent while it runs")
+    table.add_row("Ctrl+G", "Queue a prompt for the next turn while the agent runs")
     table.add_row("Shift+Enter", "Insert a newline")
     table.add_row("Ctrl+C", "Copy selected text")
     table.add_row("Ctrl+L", "Clear the chat display")
-    table.add_row("Alt+Q", "Cancel active work or quit")
+    table.add_row("Alt+Q", "Stop the current turn or quit")
     return table
 
 

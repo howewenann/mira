@@ -7,6 +7,7 @@ from pathlib import Path
 
 from agent.execution.agents import BoundAgentMap
 from agent.execution.mappings import ImmutableDict
+from agent.execution.steering import SteeringRouter
 from agent.execution.tools import BoundToolMap
 from agent.planning.criteria import SuccessCriteriaService
 
@@ -20,3 +21,4 @@ class PlanningToolContext:
     agents: BoundAgentMap = field(default_factory=ImmutableDict)
     workspace: Path | None = None
     mode_transition: dict[str, str] | None = None
+    steering: SteeringRouter | None = None

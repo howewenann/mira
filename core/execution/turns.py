@@ -12,6 +12,7 @@ from uuid import uuid4
 from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import HumanMessage
 
+from agent.execution.context import MiraContext
 from agent.middleware.context_overflow import mark_context_notice_rendered, pop_context_overflow_notice
 from agent.planning.policy import (
     APPROVED_PLAN_EXECUTION_INSTRUCTIONS,
@@ -22,11 +23,13 @@ from agent.planning.policy import (
     PLANNING_STAGE_PLAN_RESEARCH,
     plan_disabled_tools_text,
 )
+from agent.planning.tool_context import PlanningToolContext
 from core.application.artifacts import resolve_artifact_review
 from core.context.observation import context_usage_scope
 from core.interface import Frontend, FrontendEmitter
 from core.execution.inspection.live import LiveInspectionStore
 from core.execution.runner import TurnResult, run_turn, supported_kwargs
+from core.execution.steering import SteeringTurn
 from session.context import session_mcp_attachments, update_title
 from session.dashboard import apply_context_usage, apply_turn_usage, ensure_dashboard
 from session.goals import current_goal, finish_goal_attempt, goal_artifact_text
@@ -131,6 +134,7 @@ async def run_user_turn(
     recovery: dict[str, Any] | None = None,
     turn_id: str = "",
     inspections: LiveInspectionStore | None = None,
+    steering: SteeringTurn | None = None,
 ) -> TurnResult:
     """Run one submitted MIRA interaction across all immediate native phases."""
     emitter = FrontendEmitter(
@@ -311,6 +315,10 @@ async def run_user_turn(
                     execution_context = execution_contexts[agent_key]
                     if transition and transition.get("thread_id") == thread_id:
                         execution_context = replace(execution_context, mode_transition=dict(transition))
+                    if steering is not None and isinstance(execution_context, (MiraContext, PlanningToolContext)):
+                        execution_context = replace(
+                            execution_context, steering=steering.start(phase_recorder, emitter, thread_id),
+                        )
                 phase_result = await selected_runner(
                     agent=phase_agent,
                     text=request_text,
@@ -352,10 +360,14 @@ async def run_user_turn(
             phase_recorder.system_error(f"turn error: {exc}")
             raise
         finally:
-            recording_emitter.close()
-            poller.cancel()
-            with suppress(asyncio.CancelledError):
-                await poller
+            try:
+                if steering is not None:
+                    await steering.finish(phase_agent, thread_id)
+            finally:
+                recording_emitter.close()
+                poller.cancel()
+                with suppress(asyncio.CancelledError):
+                    await poller
         phase_recorder.ensure_assistant(phase_result.final_text)
         if persist_graph_state is not None:
             await persist_graph_state()

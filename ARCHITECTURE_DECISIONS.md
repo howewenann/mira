@@ -29,6 +29,7 @@ behavior changes; update this document when a change alters a decision.
   - [Goal construction and criteria](#goal-construction-and-criteria)
   - [Formal artifact review and execution](#formal-artifact-review-and-execution)
   - [Rubric verification and streaming](#rubric-verification-and-streaming)
+- [Live steering](#live-steering)
 - [Sessions and persistence](#sessions-and-persistence)
   - [Session files and graph checkpoints](#session-files-and-graph-checkpoints)
   - [Durable transcript and subagent history](#durable-transcript-and-subagent-history)
@@ -1073,6 +1074,35 @@ Offloading and read recovery live in [agent/rubric/offload.py](agent/rubric/offl
 
 **Update this when:** Goal construction, persistence, replacement, review,
 recall, migration, or execution completion rules change.
+
+## Live steering
+
+A MIRA prompt opens an inbox for each active native graph execution. Calls to
+`MiraSession.steer()` target that execution's main agent. The runtime context
+carries its router through approval resumes and native delegation. A child
+uses its exact graph namespace, which includes the task instance identity.
+Child inboxes need to be opened explicitly.
+
+`SteeringMiddleware` inserts uniquely identified human messages in receipt
+order before a model call. Its after-model hook requests another model
+iteration for a terminal text response with pending steering. Replies with
+tool calls, structured results, and existing routing continue through their
+normal lifecycle. The current approval or review still needs its own answer.
+
+MIRA marks a steering receipt incorporated when a native graph state snapshot
+contains its message ID. Receipt and status share one transcript entry. On
+completion or cancellation, MIRA checks the checkpoint for outstanding
+receipts and closes the inbox. Cold recovery resolves outstanding receipt
+statuses against the saved graph state. Undelivered instructions can be sent
+again explicitly. Each model iteration owns its existing streamed reply.
+
+Textual holds queued prompts in memory for the chat that received them and
+sends them in order after a successful turn. The underlying session steering
+API uses the live graph only.
+
+**Where to check:** [steering middleware](agent/middleware/steering.py),
+[execution inboxes](agent/execution/steering.py), and
+[session steering lifecycle](core/execution/steering.py).
 
 ## Sessions and persistence
 

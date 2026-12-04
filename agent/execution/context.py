@@ -11,6 +11,7 @@ from langchain.agents.middleware.types import AgentMiddleware, ToolCallRequest
 from langgraph.prebuilt import ToolRuntime
 
 from agent.execution.agents import BoundAgentMap, bind_agents
+from agent.execution.steering import SteeringRouter
 from agent.execution.tools import (
     BoundToolMap,
     _ignore_unparameterized_runtime_warning,
@@ -26,6 +27,7 @@ class MiraContext:
     agents: BoundAgentMap
     workspace: Path | None = None
     mode_transition: dict[str, str] | None = None
+    steering: SteeringRouter | None = None
 
 
 _ACTIVE_TOOL_RUNTIME: ContextVar[ToolRuntime[Any, Any] | None] = ContextVar(

@@ -7,9 +7,9 @@ from collections import Counter
 from inspect import Parameter, signature
 from typing import Any
 
-from agent.planning.criteria import SUCCESS_CRITERIA_SOURCE
-
+from agent.execution.steering import STEERING_ID_PREFIX
 from agent.middleware.correction import CORRECTION_SOURCE
+from agent.planning.criteria import SUCCESS_CRITERIA_SOURCE
 from core.context.usage import field
 
 LEADING_REPLY_GAP_RE = re.compile(r"^\s*\n+\s*")
@@ -60,6 +60,8 @@ def is_success_criteria_metadata_message(message: Any) -> bool:
 def visible_message_text(message: Any) -> str:
     """Return visible assistant text, hiding internal compaction summaries."""
     if is_tool_message(message):
+        return ""
+    if str(field(message, "id") or "").startswith(STEERING_ID_PREFIX):
         return ""
     if is_summarization_metadata_message(message):
         return ""

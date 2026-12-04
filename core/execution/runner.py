@@ -699,6 +699,8 @@ async def run_turn(
         recovering=bool(resume_interrupts or resume_incomplete),
     )
     eval_renderer = EvalSubagentRenderer(event_renderer, inspection)
+    steering = getattr(planning_context, "steering", None)
+    steering_inbox = steering.inbox() if steering is not None else None
     always_allowed_tools = always_allowed_tools if always_allowed_tools is not None else set()
 
     if resume_interrupts:
@@ -797,6 +799,7 @@ async def run_turn(
                     inspection,
                 ),
                 capture_output(stream.output(), output),
+                *([steering_inbox.observe(stream.values)] if steering_inbox is not None else []),
             )
         except BaseException as exc:
             render_projected_tool_errors(

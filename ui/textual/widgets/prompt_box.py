@@ -18,10 +18,14 @@ class PromptBox(TextArea):
     """Multiline prompt entry."""
 
     class Submitted(Message):
-        def __init__(self, prompt: "PromptBox", value: str) -> None:
+        def __init__(
+            self, prompt: "PromptBox", value: str, *, running: bool = False, queue: bool = False,
+        ) -> None:
             super().__init__()
             self.prompt = prompt
             self.value = value
+            self.running = running
+            self.queue = queue
 
     class LocalFilesPasted(Message):
         """Explorer files received through an empty Windows paste event."""
@@ -37,6 +41,13 @@ class PromptBox(TextArea):
         self._history_index: int | None = None
         self._history_draft = ""
         self._untouched_history_entry = False
+        self.running = False
+
+    def set_running(self, running: bool) -> None:
+        self.running = running
+        hint = "Enter to steer  ·  Ctrl+G to queue  ·  Alt+Q to stop"
+        self.placeholder = hint if running else "prompt"
+        self.tooltip = hint if running else None
 
     @property
     def value(self) -> str:
@@ -84,10 +95,11 @@ class PromptBox(TextArea):
         if callable(completion_handler) and completion_handler(event):
             return
 
-        if event.key == "enter":
+        queue = self.running and event.key == "ctrl+g"
+        if event.key == "enter" or queue:
             event.stop()
             event.prevent_default()
-            self.post_message(self.Submitted(self, self.value))
+            self.post_message(self.Submitted(self, self.value, running=self.running, queue=queue))
             return
 
         if event.key == "shift+enter":
