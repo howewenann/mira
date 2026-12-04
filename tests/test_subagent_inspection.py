@@ -16,7 +16,7 @@ from agent.middleware import builder as middleware_builder
 from agent.middleware.code_interpreter import (
     EVAL_SUBAGENT_ROW_METADATA,
     InspectableCodeInterpreterMiddleware,
-    runtime_with_task_callbacks,
+    runtime_with_inspectable_task,
 )
 from core.execution.inspection.live import InspectionEvent, LiveInspectionStore
 from core.execution.inspection.subagents import (
@@ -382,14 +382,14 @@ class LiveInspectionStoreTests(unittest.TestCase):
         )
 
 class SubagentCaptureTests(unittest.IsolatedAsyncioTestCase):
-    def test_eval_middleware_restores_callbacks_without_replacing_quickjs(self) -> None:
+    def test_eval_middleware_extends_native_quickjs(self) -> None:
         self.assertIs(
             middleware_builder.CodeInterpreterMiddleware,
             InspectableCodeInterpreterMiddleware,
         )
         self.assertTrue(issubclass(InspectableCodeInterpreterMiddleware, CodeInterpreterMiddleware))
 
-    async def test_quickjs_bridge_forwards_callbacks_only_to_task(self) -> None:
+    async def test_quickjs_bridge_tags_native_task_call(self) -> None:
         seen: list[tuple[Any, Any]] = []
 
         class TaskTool:
@@ -414,9 +414,10 @@ class SubagentCaptureTests(unittest.IsolatedAsyncioTestCase):
         other = SimpleNamespace(name="read_file")
         runtime = Runtime(config={"callbacks": callbacks}, tools=[TaskTool(), other])
 
-        wrapped = runtime_with_task_callbacks(runtime)
+        wrapped = runtime_with_inspectable_task(runtime)
         result = await wrapped.tools[0].arun(
             {},
+            callbacks=callbacks,
             config={"metadata": {"existing": True}},
             tool_call_id="ptc_task_exact",
         )
@@ -429,85 +430,6 @@ class SubagentCaptureTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIs(wrapped.tools[1], other)
         self.assertIsNot(wrapped.tools[0], runtime.tools[0])
-
-    async def test_quickjs_bridge_reuses_logical_rows_across_eval_replay(self) -> None:
-        observed: list[tuple[str, str, str]] = []
-
-        class TaskTool:
-            name = "task"
-
-            async def arun(
-                self,
-                payload: dict[str, Any],
-                *,
-                config: dict[str, Any],
-                tool_call_id: str,
-                **_kwargs: Any,
-            ) -> str:
-                observed.append(
-                    (
-                        tool_call_id,
-                        payload["runtime"].tool_call_id,
-                        config["metadata"][EVAL_SUBAGENT_ROW_METADATA],
-                    )
-                )
-                return "done"
-
-        @dataclass
-        class ChildRuntime:
-            tool_call_id: str
-
-        @dataclass
-        class Runtime:
-            config: dict[str, Any]
-            tools: list[Any]
-            stream_writer: Any
-
-        async def replay(raw_ids: list[str]) -> list[str]:
-            events: list[dict[str, Any]] = []
-            runtime = Runtime(
-                config={"callbacks": object()},
-                tools=[TaskTool()],
-                stream_writer=events.append,
-            )
-            wrapped = runtime_with_task_callbacks(runtime)
-            for raw_id in raw_ids:
-                wrapped.stream_writer(
-                    {
-                        "type": "subagent",
-                        "phase": "start",
-                        "id": raw_id,
-                        "eval_id": "eval-call",
-                        "subagent_type": "general-purpose",
-                        "description": "same request",
-                        "label": "candidate",
-                    }
-                )
-                await wrapped.tools[0].arun(
-                    {"runtime": ChildRuntime(raw_id)},
-                    config={"metadata": {}},
-                    tool_call_id=raw_id,
-                )
-                wrapped.stream_writer(
-                    {
-                        "type": "subagent",
-                        "phase": "complete",
-                        "id": raw_id,
-                        "eval_id": "eval-call",
-                    }
-                )
-            return [str(event["id"]) for event in events]
-
-        first = await replay(["ptc_task_raw_a", "ptc_task_raw_b"])
-        second = await replay(["ptc_task_raw_c", "ptc_task_raw_d"])
-
-        self.assertEqual(first, second)
-        self.assertEqual(len(set(first[::2])), 2)
-        self.assertEqual(first[0], first[1])
-        self.assertEqual(first[2], first[3])
-        self.assertTrue(all(len(set(values)) == 1 for values in observed))
-        self.assertEqual([values[0] for values in observed[:2]], first[::2])
-        self.assertEqual([values[0] for values in observed[2:]], second[::2])
 
     async def test_direct_child_assistant_output_streams_incrementally(self) -> None:
         store = LiveInspectionStore()

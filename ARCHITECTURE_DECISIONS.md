@@ -502,9 +502,9 @@ or edit skills. Group metadata changes its presentation without changing these
 privileges. The override and safe-access regression lives in
 [tests/test_skill_validation.py](tests/test_skill_validation.py).
 
-**Decision:** MIRA pins DeepAgents 0.7.38, LangChain 1.5.0, and
-`langchain-quickjs` 0.3.12, with the LangGraph and LangSmith minimums required
-by DeepAgents. MIRA
+**Decision:** MIRA pins DeepAgents 0.7.44, LangChain 1.5.2, and
+`langchain-quickjs` 0.4.0, with the LangChain Core, LangGraph, and LangSmith
+minimums required by DeepAgents. MIRA
 owns a small general-purpose action prompt and its existing planning prompt;
 DeepAgents owns the filesystem, delegation, streaming, and middleware
 execution. Project and bundled memory files remain opaque Markdown resources,
@@ -546,7 +546,9 @@ explicit memory, timeout, thread-persistence, and read-only PTC limits; it does
 not receive ambient filesystem, network, process, or clock access. Inner PTC
 calls use QuickJS' native tool lifecycle callbacks and therefore appear on the
 same LangGraph v3 tool-call stream MIRA already consumes; MIRA does not maintain
-a parallel PTC event bridge.
+a parallel PTC event bridge. QuickJS supplies callbacks and stable delegation
+IDs across approval replay. MIRA adds Inspector correlation metadata and
+restores JavaScript state before retrying an interrupted Eval.
 
 **Where to check:** [agent/factory.py](agent/factory.py), [agent/middleware/](agent/middleware/),
 [agent/subagents/compilation.py](agent/subagents/compilation.py), [agent/tools/specs.py](agent/tools/specs.py), [core/execution/runner.py](core/execution/runner.py),

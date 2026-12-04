@@ -13,6 +13,7 @@ from deepagents import FilesystemPermission, create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from langchain_quickjs import CodeInterpreterMiddleware
+from langgraph.prebuilt import ToolRuntime
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.exceptions import ModelRefusalError
 from langchain_core.messages import AIMessage, ToolMessage
@@ -374,8 +375,8 @@ class ModelRefusalCompatibilityTests(unittest.IsolatedAsyncioTestCase):
 class QuickJSCompatibilityTests(unittest.IsolatedAsyncioTestCase):
     """Exercise the pinned QuickJS execution and native PTC streaming MIRA relies on."""
 
-    def runtime(self, call_id: str = "eval-call") -> SimpleNamespace:
-        return SimpleNamespace(
+    def runtime(self, call_id: str = "eval-call") -> ToolRuntime:
+        return ToolRuntime(
             tool_call_id=call_id,
             config={"configurable": {"thread_id": "compat-thread"}},
             state={},
@@ -386,7 +387,6 @@ class QuickJSCompatibilityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_basic_async_eval_thread_persistence_and_isolation(self) -> None:
         middleware = CodeInterpreterMiddleware(timeout=1, mode="thread")
-        self.addCleanup(middleware._registry.close)
         tool = middleware.tools[0]
         runtime = self.runtime()
         runtime.state.update(middleware.before_agent(runtime.state, runtime) or {})
@@ -404,7 +404,6 @@ class QuickJSCompatibilityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_errors_timeout_configuration_and_cancellation_propagate(self) -> None:
         middleware = CodeInterpreterMiddleware(timeout=0.05, mode="call")
-        self.addCleanup(middleware._registry.close)
         tool = middleware.tools[0]
         runtime = self.runtime()
         runtime.state.update(middleware.before_agent(runtime.state, runtime) or {})
@@ -515,7 +514,6 @@ class QuickJSCompatibilityTests(unittest.IsolatedAsyncioTestCase):
             mode="thread",
             ptc=["execute"],
         )
-        self.addCleanup(middleware._registry.close)
         agent = create_deep_agent(
             model=model,
             backend=backends.combined,
