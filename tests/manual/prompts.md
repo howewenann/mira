@@ -39,6 +39,15 @@ the next model request. Repeat and stop with Alt+Q before approving. The
 steering bubble shows undelivered, including after reopening the chat. On
 resume, the original approval is shown and the cancelled steering is absent.
 
+Run the standalone probes from the configured workspace to check FIFO
+delivery, native after-model continuation, and parent and child isolation.
+
+```powershell
+python tests/probes/mira_steering_probe.py
+python tests/probes/mira_steering_after_model_probe.py
+python tests/probes/mira_steering_subagent_probe.py
+```
+
 ## Transient Plan/Act transitions
 
 In a disposable workspace, switch `/plan`, `/act`, `/plan`, `/act`, `/plan`,
