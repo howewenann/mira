@@ -6,7 +6,7 @@ from langchain.tools import tool
 from langgraph.types import interrupt
 
 ASK_USER_INTERRUPT_TYPE = "ask_user"
-ASK_USER_OPEN_OPTION = "Tell MIRA what to do differently"
+ASK_USER_OPEN_OPTION = "Provide alternative instructions"
 
 
 @tool(
@@ -21,10 +21,10 @@ ASK_USER_OPEN_OPTION = "Tell MIRA what to do differently"
         "concise, mutually exclusive options of about 2-7 words each. Add '(Recommended)' to the best default "
         "only when there is a real default. If the user asks for a list of many options without asking for "
         "ask_user, answer normally in chat. If the user explicitly asks you to use ask_user with many options, "
-        "use ask_user and include every requested option. MIRA numbers choices in the UI, so option strings "
+        "use ask_user and include every requested option. The UI numbers choices, so option strings "
         "should not include numbering; good options: ['test_checkpoint.py', 'test_config.py']; bad options: "
-        "['1. test_checkpoint.py', '2. test_config.py']. MIRA will always append the final open-ended option "
-        "'Tell MIRA what to do differently'."
+        "['1. test_checkpoint.py', '2. test_config.py']. The tool always appends the final open-ended option "
+        "'Provide alternative instructions'."
     ),
 )
 def ask_user(question: str, options: list[str]) -> str:

@@ -808,7 +808,7 @@ Use the ask_user tool to ask me which implementation path to take. Use exactly t
 Expected:
 
 - The prompt panel shows the question once.
-- Three concrete options plus `Tell MIRA what to do differently` fit vertically
+- Three concrete options plus `Provide alternative instructions` fit vertically
   without scrolling.
 - The recommended option is visible as `(Recommended)`.
 
@@ -828,7 +828,7 @@ Use ask_user to give me 10 unique lunch options.
 Expected:
 
 - MIRA calls `ask_user`.
-- The prompt shows 10 lunch choices plus `Tell MIRA what to do differently`.
+- The prompt shows 10 lunch choices plus `Provide alternative instructions`.
 - The choices remain accessible with a scrollbar.
 
 ```text
@@ -839,7 +839,7 @@ Expected:
 
 - The choice buttons are equal-width and vertical.
 - Long labels truncate cleanly.
-- `Tell MIRA what to do differently` remains visible.
+- `Provide alternative instructions` remains visible.
 
 ## One-Shot Implementation Runs Planned Checks
 
@@ -2075,7 +2075,7 @@ model.
    and ask for a Plan. Exit MIRA, then reopen the same session. Expected: a
    `checkpoints.db` sits beside `session.json` inside `<session-id>/`; Act and
    Plan conversations continue from their saved graph messages without
-   repeating old user messages or inserting a "Previous MIRA session context"
+   repeating old user messages or inserting a "Previous session context"
    block.
 2. Approve a Plan or Goal, exit, reopen, and use `/plan-show` or `/goal-show`.
    Expected: the exact artifact, criteria, status, and attempts return. Resume

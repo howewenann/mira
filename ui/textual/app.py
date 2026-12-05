@@ -1039,7 +1039,7 @@ class MiraApp(App[None]):
             return
 
         if action == "revise":
-            feedback = await self._prompt_text("Revise Plan", "What should MIRA change about this plan?")
+            feedback = await self._prompt_text("Revise Plan", "What should change about this plan?")
             feedback = (feedback or "").strip()
             if not feedback:
                 self.system_message(f"kept plan \"{plan_title(plan)}\" active", kind="muted")
@@ -1114,7 +1114,7 @@ class MiraApp(App[None]):
             return
 
         if action == "revise":
-            feedback = await self._prompt_text("Revise Goal", "What should MIRA change about this Goal?")
+            feedback = await self._prompt_text("Revise Goal", "What should change about this Goal?")
             feedback = (feedback or "").strip()
             if not feedback:
                 self.system_message(f'kept Goal "{goal_title(value)}"', kind="muted")
@@ -1169,7 +1169,7 @@ class MiraApp(App[None]):
             label = "Plan" if review.kind == "plan" else "Goal"
             feedback = await self._prompt_text(
                 f"Revise {label}",
-                f"What should MIRA change about this {label}?",
+                f"What should change about this {label}?",
                 foreground_owned=True,
             )
             feedback = (feedback or "").strip()

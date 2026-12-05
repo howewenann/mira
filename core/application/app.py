@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
 
 DEFAULT_TOOL_SPECS = [
-    {"name": "ask_user", "description": "Ask the user to choose between concrete next steps when MIRA is blocked."},
+    {"name": "ask_user", "description": "Ask the user to choose between concrete next steps when their input is required."},
     {"name": "finalize_plan", "description": "Finalize a structured implementation Plan for explicit user review."},
     {"name": "prepare_plan", "description": "Begin criteria-first construction of a decision-complete Plan."},
     {"name": "prepare_goal", "description": "Begin criteria-first construction of a decision-complete Goal."},

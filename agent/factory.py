@@ -87,9 +87,7 @@ ACTION_EXCLUDED_TOOLS = (
 PLAN_EXCLUDED_TOOLS = PLAN_DISABLED_TOOLS
 
 PLAN_SYSTEM_PROMPT = plan_system_prompt()
-ACT_SYSTEM_PROMPT = """You are MIRA, a general-purpose agent.
-
-Follow the user's request and the instructions available in your context.
+ACT_SYSTEM_PROMPT = """Follow the user's request and the instructions available in your context.
 Use the available tools when they help achieve the requested outcome.
 
 Inspect relevant context before consequential actions.

@@ -43,10 +43,10 @@ class TerminalTranscript:
         self._reasoning_text = ""
 
     def text_delta(self, delta: str) -> None:
-        """Write streamed assistant text under a single mira heading."""
+        """Write streamed assistant text under a single assistant heading."""
         if delta:
             self._flush_reasoning()
-            self.stream("mira", str(delta))
+            self.stream("assistant", str(delta))
 
     def tool_call(self, name: str, args: Any) -> None:
         """Write a compact tool call block."""
@@ -70,7 +70,7 @@ class TerminalTranscript:
         """Write a completion now, or defer it past active streamed model text."""
         if not result:
             return
-        if self._section == "mira" or self._reasoning_text:
+        if self._section == "assistant" or self._reasoning_text:
             self._pending_tool_results.append((name, result, False))
             return
         self.tool_result(name, result)
@@ -79,7 +79,7 @@ class TerminalTranscript:
         """Write a failure now, or defer it past active streamed model text."""
         if not error:
             return
-        if self._section == "mira" or self._reasoning_text:
+        if self._section == "assistant" or self._reasoning_text:
             self._pending_tool_results.append((name, error, True))
             return
         self.tool_error(name, error)

@@ -7,7 +7,7 @@ compatibility: designed for MIRA
 
 # Skill Creator
 
-Create project skills that give MIRA reusable domain knowledge, workflows, and tool guidance.
+Create project skills that provide reusable domain knowledge, workflows, and tool guidance.
 
 ## Start New Skills From This Template
 
@@ -130,7 +130,7 @@ Use progressive disclosure:
 
 ### Clarify only material uncertainty
 
-Before writing, identify representative requests, expected inputs and outputs, tools, constraints, and completion conditions. Use MIRA's `ask_user` tool only when material behavior, inputs, outputs, trigger conditions, or constraints are unclear. Ask the minimum focused questions needed; do not ask when the user's intent is already clear.
+Before writing, identify representative requests, expected inputs and outputs, tools, constraints, and completion conditions. Use `ask_user` only when material behavior, inputs, outputs, trigger conditions, or constraints are unclear. Ask the minimum focused questions needed; do not ask when the user's intent is already clear.
 
 ## Update Existing Skills In Place
 

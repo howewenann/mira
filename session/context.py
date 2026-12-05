@@ -425,7 +425,7 @@ def workflow_history_context(record: dict[str, Any], *, session_root: Path | Non
     if not workflows:
         return ""
 
-    lines = ["Workflow history available in this MIRA session:"]
+    lines = ["Workflow history available in this session:"]
     for event in workflows:
         lines.append(
             f"- {compact_line(event['workflow_name'])} [{event['status']}]\n"
@@ -482,7 +482,7 @@ def build_resume_context(
     ):
         return ""
 
-    parts = ["Previous MIRA session context:"]
+    parts = ["Previous session context:"]
     if compactions:
         latest = compactions[-1]
         if latest["summary"]:

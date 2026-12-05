@@ -12,7 +12,7 @@ from agent.tools.specs import tool_name as resource_tool_name
 MIRA_EXECUTE_TOOL_DESCRIPTION = """Executes a shell command with proper handling and security measures.
 
 Usage:
-Executes a given command through MIRA's configured shell backend. In the normal
+Executes a given command through the configured shell backend. In the normal
 local execute mode, commands run in the host shell from the project workspace.
 
 Before executing the command, please follow these steps:
@@ -21,8 +21,8 @@ Before executing the command, please follow these steps:
      to verify the parent directory exists and is the correct location.
    - For example, before running "mkdir foo/bar", first use ls to check that
      "foo" exists and is the intended parent directory.
-2. MIRA Workspace Path Handling:
-   - MIRA file tools use virtual workspace paths rooted at the project
+2. Workspace Path Handling:
+   - File tools use virtual workspace paths rooted at the project
      workspace. For example, write_file path `/tmp.py` creates `tmp.py` in the
      project workspace.
    - The shell does not see virtual workspace paths as host absolute paths. Do
@@ -49,7 +49,7 @@ Before executing the command, please follow these steps:
    - Capture the output of the command.
 
 Usage notes:
-  - Commands run through MIRA's configured shell backend.
+  - Commands run through the configured shell backend.
   - Returns combined stdout/stderr output with exit code.
   - If the output is very large, it may be truncated.
   - For long-running commands, use the optional timeout parameter to override

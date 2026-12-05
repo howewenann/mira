@@ -18,8 +18,8 @@ PLAN_FIELD_MAX_CHARS = 4000
         "Begin formal Plan construction only when the proposal is decision-complete. "
         "Pass a concise formal Objective that may improve wording but preserves the authoritative "
         "user request's meaning, scope, deliverables, outcome, and constraints. Include relevant context, constraints, "
-        "and bounded research findings. MIRA will generate Success Criteria before the "
-        "final Plan and then require finalize_plan. Do not include a completed Plan, draft "
+        "and bounded research findings. The runtime generates Success Criteria before the "
+        "final Plan and then requires finalize_plan. Do not include a completed Plan, draft "
         "the final Plan in prose, or call this for ordinary discussion or read-only answers."
     ),
 )
@@ -30,7 +30,7 @@ async def prepare_plan(
 ) -> Command:
     """Generate exact criteria and advance normally to Plan finalization."""
     if runtime.context is None:
-        raise RuntimeError("prepare_plan requires MIRA planning context")
+        raise RuntimeError("prepare_plan requires planning context")
     objective = str(objective or "").strip()[:PLAN_FIELD_MAX_CHARS]
     context = (
         str(context_and_constraints or "").strip()[:PLAN_FIELD_MAX_CHARS]
@@ -44,7 +44,7 @@ async def prepare_plan(
     feedback = str(state.get("planning_revision_feedback") or "")
     planning_context = runtime.context
     if not isinstance(planning_context, PlanningToolContext):
-        raise RuntimeError("prepare_plan received invalid MIRA planning context")
+        raise RuntimeError("prepare_plan received invalid planning context")
     service = planning_context.success_criteria
     if previous_criteria and feedback:
         criteria = await service.revise(objective, previous_criteria, feedback, context)

@@ -505,13 +505,22 @@ privileges. The override and safe-access regression lives in
 
 **Decision:** MIRA pins DeepAgents 0.7.44, LangChain 1.5.2, and
 `langchain-quickjs` 0.4.0, with the LangChain Core, LangGraph, and LangSmith
-minimums required by DeepAgents. MIRA
-owns a small general-purpose action prompt and its existing planning prompt;
-DeepAgents owns the filesystem, delegation, streaming, and middleware
-execution. Project and bundled memory files remain opaque Markdown resources,
-resolved by the same deterministic resolver and passed identically to action
-and planning agents. Existing bundled-resource slots retain their precedence;
-new project files retain the resolver's deterministic order.
+minimums required by DeepAgents. MIRA supplies capabilities, execution
+infrastructure, and engineering discipline. Users define the agent's identity,
+personality, and purpose through project memory. Action and planning prompts set
+operating rules, and DeepAgents owns the filesystem, delegation, streaming, and
+middleware execution.
+
+Both modes load the same Markdown memory sources. Files in `.mira/memories/`
+override bundled memories by filename. Users can replace `AGENTS.md` or add any
+Markdown file, such as `SOUL.md`, to supply identity and preferences.
+`software-development.md` is loaded automatically for engineering guidance and
+can also be overridden by filename. Existing bundled slots keep their precedence
+and additional project files follow the resolver's deterministic order. Live
+and restored responses are labeled `assistant` while the application keeps the
+MIRA name. When the DeepAgents Codex profile matches a configured model, the
+model boundary removes its assigned profession and status-update style while
+preserving the operational guidance.
 
 Planning todos are optional and disabled by default because the upstream
 DeepAgents [evaluation](https://github.com/langchain-ai/deepagents/pull/4929)

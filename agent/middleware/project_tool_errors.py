@@ -48,7 +48,7 @@ def project_tool_error_message(request: Any, error: Exception) -> ToolMessage:
     detail = str(error).strip() or type(error).__name__
     return ToolMessage(
         content=(
-            f"{name} failed in the MIRA runtime.\n"
+            f"{name} failed in the runtime.\n"
             f"{type(error).__name__}: {detail}"
         ),
         name=name,

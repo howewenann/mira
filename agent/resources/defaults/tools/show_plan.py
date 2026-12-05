@@ -11,11 +11,11 @@ SHOW_PLAN_INTERRUPT_TYPE = "show_plan"
 @tool(
     "show_plan",
     description=(
-        "Immediately render the exact retained Plan using MIRA's normal Plan bubble. "
+        "Immediately render the exact retained Plan using the standard Plan bubble. "
         "Use this whenever the user asks to show, reopen, review, or return to the "
         "current or previous Plan. Do not research, summarize, reproduce the Plan in "
         "prose, prepare a replacement, or finalize it first. 'Previous Plan' means "
-        "MIRA's retained current_plan, not arbitrary historical plans. This tool only "
+        "the retained current_plan, not arbitrary historical plans. This tool only "
         "displays the Plan and does not alter its status."
     ),
 )

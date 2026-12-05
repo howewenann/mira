@@ -77,7 +77,7 @@ constraints, deliverables, or conditions of completion. Perform only necessary
 read-only discovery, resolve required decisions through ask_user, then call
 prepare_plan. Do not draft the final Plan in prose."""
 
-GOAL_REVISION_TEMPLATE = """Revise this complete Goal through MIRA's read-only Goal pipeline.
+GOAL_REVISION_TEMPLATE = """Revise this complete Goal through the read-only Goal pipeline.
 
 The original user objective is authoritative.
 
@@ -95,7 +95,7 @@ The original user objective is authoritative.
 
 Perform only necessary read-only discovery, resolve required decisions through ask_user, then call prepare_goal. The revised Goal is a complete replacement and may change the Objective when the feedback changes the desired outcome. Do not create an implementation Plan or return the Goal in prose."""
 
-EXPLICIT_GOAL_REQUEST_TEMPLATE = """You are handling an explicit Goal request through MIRA's read-only Goal pipeline.
+EXPLICIT_GOAL_REQUEST_TEMPLATE = """Handle this explicit Goal request through the read-only Goal pipeline.
 This request is IMPLEMENTATION intent. Do not classify it as SAFE_CONVERSATION or answer with ordinary prose.
 The following tools are disabled: {disabled_tools}.
 Do not call a disabled tool or attempt the requested change.
@@ -105,7 +105,7 @@ Do not call a disabled tool or attempt the requested change.
 Authoritative Goal objective:
 {text}
 
-Treat that request as authoritative for meaning. For prepare_goal, write a concise user-facing Objective that may improve wording but must not add, remove, or materially change the intended outcome, scope, deliverables, or constraints. If a material user decision is required, call ask_user. Otherwise call prepare_goal as soon as the Goal is decision-complete. MIRA will generate Success Criteria and then require finalize_goal. Never create an implementation Plan."""
+Treat that request as authoritative for meaning. For prepare_goal, write a concise user-facing Objective that may improve wording but must not add, remove, or materially change the intended outcome, scope, deliverables, or constraints. If a material user decision is required, call ask_user. Otherwise call prepare_goal as soon as the Goal is decision-complete. The runtime will generate Success Criteria and then require finalize_goal. Never create an implementation Plan."""
 
 
 @trace_user_turn

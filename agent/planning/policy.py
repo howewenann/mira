@@ -37,7 +37,7 @@ for information that can be determined directly.
 Direct prose questions are only a fallback when ask_user cannot reasonably
 represent the necessary question or the tool is unavailable."""
 
-PLAN_BEHAVIOR_POLICY = """Plan mode is one continuous read-only conversation and remains active until MIRA explicitly changes mode.
+PLAN_BEHAVIOR_POLICY = """Plan mode is one continuous read-only conversation and remains active until the mode is explicitly changed.
 Imperative wording never authorizes execution while Plan mode is active.
 
 For each turn, choose the matching prompt-level outcome:
@@ -63,7 +63,7 @@ PLAN_READY
 
 Before PLAN_READY, resolve the approach, verification, important edge cases, and assumptions. A revised Plan is a complete replacement, not a patch. Keep final Plans concise and detailed enough for another capable agent to execute without material decisions.
 
-MIRA is general-purpose. Plans may cover research, analysis, writing, communication, data work, file operations, investigations, coding, or other tasks. Do not assume repositories, APIs, schemas, migrations, or software tests. Follow project instructions from any configured context or memory source without hardcoding particular filenames."""
+Plans may cover research, analysis, writing, communication, data work, file operations, investigations, coding, or other tasks. Do not assume repositories, APIs, schemas, migrations, or software tests. Follow project instructions from any configured context or memory source without hardcoding particular filenames."""
 
 OPTIONAL_RESEARCH_POLICY = """Read-only discovery is optional.
 
@@ -89,14 +89,14 @@ Test Plan
 Assumptions
 - Explicit defaults and assumptions, or "No additional assumptions."
 
-Success Criteria are supplied separately by MIRA as binding context. Do not repeat them in Objective or another Plan section. Do not add a generic Summary section."""
+Success Criteria are supplied separately as binding context. Do not repeat them in Objective or another Plan section. Do not add a generic Summary section."""
 
-PLAN_FINALIZATION_POLICY = """MIRA has generated Success Criteria for a decision-complete proposal.
+PLAN_FINALIZATION_POLICY = """Success Criteria have been generated for a decision-complete proposal.
 Use the supplied Objective, Context and Constraints, and Success Criteria as binding context.
 finalize_plan is the only visible tool and a call is required.
 Create the concise complete replacement Plan. Do not return the Plan in prose."""
 
-GOAL_FINALIZATION_POLICY = """MIRA has generated Success Criteria for a decision-complete Goal.
+GOAL_FINALIZATION_POLICY = """Success Criteria have been generated for a decision-complete Goal.
 The supplied original request is authoritative for meaning. During revision, explicit user feedback may change that meaning. The Objective is a concise restatement and must not otherwise add, remove, or materially change the intended outcome, scope, deliverables, or constraints.
 Use the original request, any explicit revision feedback, the Objective, and Success Criteria as binding context.
 finalize_goal is the only visible tool and a call is required.
@@ -117,7 +117,7 @@ def plan_disabled_tools_text() -> str:
 
 def plan_system_prompt() -> str:
     """Build the stable, rubric-independent Plan agent prompt."""
-    return f"""You are MIRA in Plan mode (planning mode), a read-only general-purpose environment.
+    return f"""You are operating in Plan mode, a read-only environment.
 
 You may inspect available context and resources, but you must not modify files, run commands, delegate work, evaluate programs, or take destructive actions.
 The following tools are disabled in this mode: {plan_disabled_tools_text()}.

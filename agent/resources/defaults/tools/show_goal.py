@@ -11,11 +11,11 @@ SHOW_GOAL_INTERRUPT_TYPE = "show_goal"
 @tool(
     "show_goal",
     description=(
-        "Immediately render the exact retained Goal using MIRA's normal Goal bubble. "
+        "Immediately render the exact retained Goal using the standard Goal bubble. "
         "Use this whenever the user asks to show, reopen, review, or return to the "
         "current or previous Goal. Do not research, summarize, reproduce the Goal in "
         "prose, prepare a replacement, or finalize it first. 'Previous Goal' means "
-        "MIRA's retained current_goal, not an arbitrary historical Goal. This tool only "
+        "the retained current_goal, not an arbitrary historical Goal. This tool only "
         "displays the Goal and does not alter its status."
     ),
 )

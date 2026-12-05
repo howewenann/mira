@@ -3937,7 +3937,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
 
                 content = log_path.read_text(encoding="utf-8")
                 self.assertIn("user:\nhello trace", content)
-                self.assertIn("mira:\nassistant hello", content)
+                self.assertIn("assistant:\nassistant hello", content)
                 self.assertIn("read_file:\nargs:", content)
                 self.assertIn("read_file output: content", content)
                 self.assertIn("error:\nbad thing", content)
@@ -3973,7 +3973,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
 
                 content = log_path.read_text(encoding="utf-8")
                 tool_index = content.index("write_todos output: updated todos")
-                assistant_index = content.index("mira:\nfinal answer")
+                assistant_index = content.index("assistant:\nfinal answer")
                 self.assertLess(assistant_index, tool_index)
             finally:
                 for handler in logger.handlers:
@@ -5849,8 +5849,9 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
 
             app.text_delta("\n\n## Summary")
             await pilot.pause()
-            text = renderable_plain(app.query_one(ChatLog).children[-1])
-            self.assertEqual(text, "## Summary")
+            bubble = app.query_one(ChatLog).children[-1]
+            self.assertEqual(str(bubble.border_title), "assistant")
+            self.assertEqual(renderable_plain(bubble), "## Summary")
 
     async def test_restore_session_skips_blank_reasoning_blocks(self) -> None:
         """Blank persisted reasoning should not render as empty thinking boxes."""
@@ -7045,7 +7046,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("session compacted", titles)
             self.assertIn("info", titles)
             self.assertIn("you (plan)", titles)
-            self.assertIn("mira", titles)
+            self.assertIn("assistant", titles)
             self.assertIn("Older turns compacted", rendered)
             self.assertIn("Provider context limit reached.", rendered)
             self.assertIn("/.mira/conversation_history/past-1.md", rendered)
@@ -7171,7 +7172,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertIn("you", titles)
             self.assertIn("you (plan)", titles)
-            self.assertIn("mira", titles)
+            self.assertIn("assistant", titles)
             self.assertIn("thinking", titles)
             self.assertIn("info", titles)
             self.assertIn("error", titles)
@@ -14470,7 +14471,7 @@ def workflow(mira):
             await pilot.pause()
             await wait_until(lambda: len(list(app.query_one(PromptPanel).query(Button))) >= 2)
             buttons = list(app.query_one(PromptPanel).query(Button))
-            self.assertTrue(str(buttons[-1].label).startswith("2 Tell MIRA"))
+            self.assertTrue(str(buttons[-1].label).startswith("2 Provide alternative instructions"))
             await pilot.press("2")
             await pilot.pause()
             answer = app.query_one("#prompt-panel-input", Input)
@@ -14487,7 +14488,7 @@ def workflow(mira):
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
 
-            task = asyncio.create_task(app._prompt_text("Question", "Tell MIRA what to do differently"))
+            task = asyncio.create_task(app._prompt_text("Question", "Provide alternative instructions"))
             await pilot.pause()
             panel = app.query_one(PromptPanel)
             await wait_until(lambda: len(list(panel.query(Button))) == 2)
@@ -14536,7 +14537,7 @@ def workflow(mira):
             self.assertEqual(buttons[0].styles.background, PROMPT_BUTTON_FOCUS_BACKGROUND)
             self.assertEqual(buttons[0].styles.color, PROMPT_BUTTON_FOCUS_COLOR)
             self.assertTrue(all(button.region.width >= row.region.width - 2 for button, row in zip(buttons, rows)))
-            self.assertTrue(str(buttons[-1].label).startswith("4 Tell MIRA"))
+            self.assertTrue(str(buttons[-1].label).startswith("4 Provide alternative instructions"))
 
             await pilot.press("1")
             self.assertEqual(await asyncio.wait_for(task, timeout=2), "Minimal change (Recommended)")
@@ -14602,7 +14603,7 @@ def workflow(mira):
             self.assertTrue(all(not button.flat for button in buttons))
             self.assertTrue(all(str(button.label) for button in buttons))
             self.assertTrue(any(str(button.label).endswith("...") for button in buttons[:-1]))
-            self.assertTrue(str(buttons[-1].label).startswith("4 Tell MIRA"))
+            self.assertTrue(str(buttons[-1].label).startswith("4 Provide alternative"))
 
             await pilot.press("4")
             await pilot.pause()

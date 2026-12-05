@@ -14,11 +14,11 @@ FINALIZE_PLAN_INTERRUPT_TYPE = "finalize_plan"
     "finalize_plan",
     return_direct=True,
     description=(
-        "Finalize the concise Plan after MIRA has generated Success Criteria. "
+        "Finalize the concise Plan after Success Criteria have been generated. "
         "This tool is required in the formal finalisation stage and is unavailable during "
         "ordinary Plan discussion and research. Supply title, key_changes, test_plan, and "
         "assumptions as the complete Plan around the binding Objective, Context and "
-        "Constraints, and Success Criteria supplied by MIRA. Call show_plan immediately "
+        "Constraints, and supplied Success Criteria. Call show_plan immediately "
         "to display the retained Plan and prepare_plan only to construct a new or revised "
         "Plan. Do not add a Summary section."
     ),

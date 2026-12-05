@@ -210,7 +210,7 @@ class PlanModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(agent, "agent")
         kwargs = create_deep_agent.call_args.kwargs
         self.assertEqual(kwargs["interrupt_on"], {})
-        self.assertIn("planning mode", kwargs["system_prompt"])
+        self.assertIn("operating in Plan mode", kwargs["system_prompt"])
         self.assertEqual(kwargs["permissions"][0].operations, ["write"])
         self.assertEqual(kwargs["permissions"][0].mode, "deny")
         self.assertTrue(any(isinstance(item, ModelToolVisibilityMiddleware) for item in kwargs["middleware"]))
@@ -2121,7 +2121,7 @@ class PlanModeTests(unittest.IsolatedAsyncioTestCase):
         prompt = plan_system_prompt()
 
         self.assertEqual(prompt.count(PLAN_BEHAVIOR_POLICY), 1)
-        self.assertIn("read-only general-purpose environment", prompt)
+        self.assertIn("read-only environment", prompt)
         self.assertIn("must not modify files, run commands, delegate work, evaluate programs, or take destructive actions", prompt)
 
         for tool in PLAN_DISABLED_TOOLS:

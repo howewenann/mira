@@ -242,7 +242,7 @@ class SessionContextTests(unittest.IsolatedAsyncioTestCase):
                 restored, "Next question", session_root=store.root
             )
 
-        self.assertIn("Previous MIRA session context:", first)
+        self.assertIn("Previous session context:", first)
         self.assertIn("demo [ERROR]", first)
         self.assertIn("Current user request:\nWhat happened?", first)
         self.assertEqual(second, "Next question")
@@ -1971,7 +1971,7 @@ class SessionContextTests(unittest.IsolatedAsyncioTestCase):
         first = context.with_resume_context(record, "next request")
         second = context.with_resume_context(record, "another request")
 
-        self.assertIn("Previous MIRA session context:", first)
+        self.assertIn("Previous session context:", first)
         self.assertIn("Earlier work debugged session latency.", first)
         self.assertIn("/.mira/conversation_history/thread-1.md", first)
         self.assertIn("recent request", first)

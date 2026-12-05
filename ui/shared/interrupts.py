@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-ASK_USER_OPEN_OPTION = "Tell MIRA what to do differently"
+ASK_USER_OPEN_OPTION = "Provide alternative instructions"
 ACTION_TEXT_LIMIT = 220
 ACTION_PREVIEW_VALUE_LIMIT = 68
 ACTION_PREVIEW_KEY_WIDTH = 10
@@ -44,7 +44,7 @@ def mcp_elicitation_preview(request: dict[str, Any]) -> str:
 def ask_user_question(request: dict[str, Any]) -> str:
     """Return the ask_user question text with a compact fallback."""
     question = compact_multiline_text(request.get("question"))
-    return question or "MIRA needs a decision."
+    return question or "A decision is required."
 
 
 def ask_user_options(request: dict[str, Any]) -> list[str]:
@@ -53,11 +53,12 @@ def ask_user_options(request: dict[str, Any]) -> list[str]:
     if not isinstance(raw_options, list | tuple):
         raw_options = []
 
+    open_option = request.get("open_option")
     options = []
     seen = set()
     for option in raw_options:
         text = " ".join(str(option).split())
-        if not text or text == ASK_USER_OPEN_OPTION or text in seen:
+        if not text or text in (open_option, ASK_USER_OPEN_OPTION) or text in seen:
             continue
         options.append(text)
         seen.add(text)

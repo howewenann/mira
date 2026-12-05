@@ -615,7 +615,7 @@ description: Project-specific workflow.
             self.assertIn("without asking for ask_user, answer normally in chat", description)
             self.assertIn("explicitly asks you to use ask_user with many options", description)
             self.assertIn("include every requested option", description)
-            self.assertIn("MIRA numbers choices in the UI", description)
+            self.assertIn("The UI numbers choices", description)
             self.assertIn("good options: ['test_checkpoint.py', 'test_config.py']", description)
             self.assertIn("bad options: ['1. test_checkpoint.py', '2. test_config.py']", description)
 
@@ -627,7 +627,7 @@ description: Project-specific workflow.
 
             description = str(finalize_plan.description)
 
-            self.assertIn("after MIRA has generated Success Criteria", description)
+            self.assertIn("after Success Criteria have been generated", description)
             self.assertIn("required in the formal finalisation stage", description)
             self.assertIn("Do not add a Summary section", description)
 

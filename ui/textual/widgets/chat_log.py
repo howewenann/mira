@@ -2548,7 +2548,7 @@ class AssistantBubble(Vertical):
     def __init__(self, text: str) -> None:
         super().__init__(classes="message assistant")
         self.text = text
-        self.border_title = "mira"
+        self.border_title = "assistant"
         self._body = Static(Text(text), id="assistant-text", classes="assistant-body")
         self._markdown_body = Markdown(text, id="assistant-markdown", classes="assistant-body")
         self._body_switcher = ContentSwitcher(

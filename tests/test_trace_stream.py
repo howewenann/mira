@@ -39,7 +39,7 @@ class TraceStreamTests(unittest.TestCase):
         trace.flush_all()
         trace.flush_all()
 
-        self.assertEqual(handler.messages, ["\nmira:\nhello"])
+        self.assertEqual(handler.messages, ["\nassistant:\nhello"])
         self.assertNotIn("\033[", handler.messages[0])
 
     def test_reasoning_deltas_flush_once_as_one_block(self) -> None:
@@ -59,7 +59,7 @@ class TraceStreamTests(unittest.TestCase):
         trace.assistant_delta("answer")
         trace.flush_all()
 
-        self.assertEqual(handler.messages, ["\nthinking:\nconsidering\n\nmira:\nanswer"])
+        self.assertEqual(handler.messages, ["\nthinking:\nconsidering\n\nassistant:\nanswer"])
 
     def test_reasoning_delta_flushes_assistant_first(self) -> None:
         trace, handler = self.make_stream()
@@ -68,7 +68,7 @@ class TraceStreamTests(unittest.TestCase):
         trace.reasoning_delta("afterthought")
         trace.flush_all()
 
-        self.assertEqual(handler.messages, ["\nmira:\nanswer\n\nthinking:\nafterthought"])
+        self.assertEqual(handler.messages, ["\nassistant:\nanswer\n\nthinking:\nafterthought"])
 
     def test_discard_reasoning_drops_pending_reasoning(self) -> None:
         trace, handler = self.make_stream()
@@ -88,7 +88,7 @@ class TraceStreamTests(unittest.TestCase):
 
         rendered = "\n".join(handler.messages)
         self.assertIn("thinking:\nbefore answer", rendered)
-        self.assertIn("mira:\nbefore tool", rendered)
+        self.assertIn("assistant:\nbefore tool", rendered)
         self.assertIn("read_file:\nargs:", rendered)
 
     def test_values_are_truncated(self) -> None:
@@ -104,7 +104,7 @@ class TraceStreamTests(unittest.TestCase):
         trace.assistant_delta("final answer")
         trace.recovered_tool_result("write_todos", "updated")
 
-        self.assertEqual(handler.messages, ["\nmira:\nfinal answer\nwrite_todos output: updated"])
+        self.assertEqual(handler.messages, ["\nassistant:\nfinal answer\nwrite_todos output: updated"])
 
     def test_completed_tool_error_uses_error_label_at_safe_boundary(self) -> None:
         trace, handler = self.make_stream()
@@ -114,7 +114,7 @@ class TraceStreamTests(unittest.TestCase):
         trace.assistant_delta(" again")
         trace.flush_all()
 
-        self.assertEqual("".join(handler.messages), "\nmira:\ntrying again\nread_file error: file not found")
+        self.assertEqual("".join(handler.messages), "\nassistant:\ntrying again\nread_file error: file not found")
 
     def test_normal_tool_result_flushes_pending_assistant_first(self) -> None:
         trace, handler = self.make_stream()
@@ -122,7 +122,7 @@ class TraceStreamTests(unittest.TestCase):
         trace.assistant_delta("before output")
         trace.tool_result("write_todos", "updated")
 
-        self.assertEqual(handler.messages, ["\nmira:\nbefore output\nwrite_todos output: updated"])
+        self.assertEqual(handler.messages, ["\nassistant:\nbefore output\nwrite_todos output: updated"])
 
     def test_user_system_subagent_and_delegation_blocks(self) -> None:
         trace, handler = self.make_stream()
@@ -181,7 +181,7 @@ class TraceStreamTests(unittest.TestCase):
 
         joined = "\n".join(handler.messages)
         self.assertIn(
-            "mira:\nI'll inspect later.\nRESPONSE_STATUS: NEEDS_RESEARCH",
+            "assistant:\nI'll inspect later.\nRESPONSE_STATUS: NEEDS_RESEARCH",
             joined,
         )
         self.assertIn(

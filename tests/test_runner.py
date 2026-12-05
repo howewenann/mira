@@ -5422,6 +5422,12 @@ Await further instructions.
 
         self.assertEqual(options, ["Use A", "Use B", ASK_USER_OPEN_OPTION])
 
+    def test_ask_user_options_replaces_the_open_label_from_a_saved_interrupt(self) -> None:
+        old_open_option = "Tell MIRA what to do differently"
+        options = ask_user_options({"options": ["Use A", old_open_option], "open_option": old_open_option})
+
+        self.assertEqual(options, ["Use A", ASK_USER_OPEN_OPTION])
+
     def test_ask_user_options_keeps_large_choice_sets(self) -> None:
         options = ask_user_options({"options": [f"Option {index}" for index in range(1, 11)]})
 

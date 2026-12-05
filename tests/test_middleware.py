@@ -118,8 +118,8 @@ class MiddlewareTests(unittest.TestCase):
 
     def test_mira_execute_description_hardens_virtual_workspace_paths(self) -> None:
         """The execute prompt should make virtual path conversion explicit."""
-        self.assertIn("2. MIRA Workspace Path Handling:", MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn("file tools use virtual workspace paths", MIRA_EXECUTE_TOOL_DESCRIPTION)
+        self.assertIn("2. Workspace Path Handling:", MIRA_EXECUTE_TOOL_DESCRIPTION)
+        self.assertIn("File tools use virtual workspace paths", MIRA_EXECUTE_TOOL_DESCRIPTION)
         self.assertIn("commands run in the host shell from the project workspace", MIRA_EXECUTE_TOOL_DESCRIPTION)
         self.assertIn("use `python tmp.py` or", MIRA_EXECUTE_TOOL_DESCRIPTION)
         self.assertIn("not `python /tmp.py`", MIRA_EXECUTE_TOOL_DESCRIPTION)

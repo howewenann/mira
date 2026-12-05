@@ -43,7 +43,7 @@ class ProjectToolErrorMiddlewareTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.tool_call_id, "call-read")
         self.assertEqual(
             result.content,
-            "read_file_as_bytes failed in the MIRA runtime.\nFileNotFoundError: missing.bin",
+            "read_file_as_bytes failed in the runtime.\nFileNotFoundError: missing.bin",
         )
 
     async def test_async_project_exception_becomes_native_tool_error(self) -> None:

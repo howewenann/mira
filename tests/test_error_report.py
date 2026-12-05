@@ -239,7 +239,7 @@ class DiagnosticsTests(unittest.TestCase):
 
     def test_terminal_colorizer_strips_back_to_plain_transcript(self) -> None:
         colorizer = TerminalColorizer()
-        plain = "mira:\nhello\nthinking:\nvisible reasoning\n"
+        plain = "assistant:\nhello\nthinking:\nvisible reasoning\n"
 
         rendered = colorizer.colorize(plain)
 

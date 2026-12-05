@@ -19,8 +19,8 @@ GOAL_FIELD_MAX_CHARS = 4000
         "material user decision is resolved. Pass a concise formal Objective that preserves the "
         "authoritative request's meaning without adding, removing, or materially changing its scope, "
         "deliverables, outcome, or constraints. Include concise relevant "
-        "context, constraints, and bounded research evidence. MIRA will generate Success Criteria next "
-        "and then require finalize_goal. "
+        "context, constraints, and bounded research evidence. The runtime generates Success Criteria next "
+        "and then requires finalize_goal. "
         "Do not produce or include an implementation Plan, return the Goal in prose, or add unsupported "
         "scope. Use ask_user first when user input is still required."
     ),
@@ -33,7 +33,7 @@ async def prepare_goal(
 ) -> Command:
     """Generate exact criteria and advance normally to Goal finalization."""
     if runtime.context is None:
-        raise RuntimeError("prepare_goal requires MIRA planning context")
+        raise RuntimeError("prepare_goal requires planning context")
     state = runtime.state if isinstance(runtime.state, dict) else {}
     authoritative_request = str(state.get("planning_authoritative_request") or "")
     objective = str(objective or "").strip()[:GOAL_FIELD_MAX_CHARS] or authoritative_request
@@ -47,7 +47,7 @@ async def prepare_goal(
     feedback = str(state.get("planning_revision_feedback") or "")
     planning_context = runtime.context
     if not isinstance(planning_context, PlanningToolContext):
-        raise RuntimeError("prepare_goal received invalid MIRA planning context")
+        raise RuntimeError("prepare_goal received invalid planning context")
     service = planning_context.success_criteria
     if previous_criteria and feedback:
         criteria = await service.revise(objective, previous_criteria, feedback, research_context)

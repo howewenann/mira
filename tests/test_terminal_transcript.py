@@ -39,7 +39,7 @@ class TerminalTranscriptTests(unittest.TestCase):
         transcript.text_delta(" there")
         transcript.finish_main()
 
-        self.assertEqual("".join(chunks), "\nmira:\nhello there\n")
+        self.assertEqual("".join(chunks), "\nassistant:\nhello there\n")
 
     def test_tool_blocks_match_terminal_spacing(self) -> None:
         transcript, chunks = self.make_transcript(output_chars=12)
@@ -77,11 +77,11 @@ class TerminalTranscriptTests(unittest.TestCase):
         transcript.completed_tool_result("read_file", "contents")
         transcript.text_delta(" continues.")
 
-        self.assertEqual("".join(chunks), "\nmira:\nThe answer continues.")
+        self.assertEqual("".join(chunks), "\nassistant:\nThe answer continues.")
         transcript.finish_main()
         self.assertEqual(
             "".join(chunks),
-            "\nmira:\nThe answer continues.\nread_file output: contents\n",
+            "\nassistant:\nThe answer continues.\nread_file output: contents\n",
         )
 
     def test_completed_tool_result_waits_until_reasoning_finishes(self) -> None:
@@ -104,11 +104,11 @@ class TerminalTranscriptTests(unittest.TestCase):
         transcript.completed_tool_error("read_file", "file not found")
         transcript.text_delta(" and recovering.")
 
-        self.assertEqual("".join(chunks), "\nmira:\nTrying a tool and recovering.")
+        self.assertEqual("".join(chunks), "\nassistant:\nTrying a tool and recovering.")
         transcript.finish_main()
         self.assertEqual(
             "".join(chunks),
-            "\nmira:\nTrying a tool and recovering.\nread_file error: file not found\n",
+            "\nassistant:\nTrying a tool and recovering.\nread_file error: file not found\n",
         )
 
     def test_delegation_and_subagents_match_terminal_spacing(self) -> None:

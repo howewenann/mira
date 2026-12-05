@@ -32,7 +32,7 @@ PLANNING_RESPONSE_STATUSES = (
     PLANNING_RESPONSE_STATUS_READY_TO_PREPARE_GOAL,
 )
 PLANNING_RESPONSE_STATUS_FAILURE = (
-    "MIRA could not produce a valid Plan/Goal-mode response within the configured "
+    "No valid Plan/Goal-mode response was produced within the configured "
     "response-status retry limit. The requested work may be incomplete."
 )
 

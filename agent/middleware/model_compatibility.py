@@ -9,8 +9,27 @@ from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, Mod
 from langchain_core.messages import AIMessage, ToolMessage, convert_to_openai_image_block
 
 
+# DeepAgents 0.7.44 appends this profile for matching Codex model IDs.
+# Keep its operational guidance while removing the role and communication style.
+_CODEX_PROFILE_PREFIX = "## Codex-Specific Behavior\n\n- "
+_CODEX_PROFILE_ROLE = "You are an autonomous senior engineer. "
+_CODEX_PROFILE_STYLE = "\n- Do not communicate an upfront plan or status preamble before acting. Just act.\n"
+_CODEX_PROFILE_NEXT_SECTION = "\n## Parallel Tool Use\n"
+
+
+def _neutralize_codex_profile(text: str) -> str:
+    before, heading, profile = text.partition(_CODEX_PROFILE_PREFIX)
+    if not heading or "<agent_memory>" in before or not profile.startswith(_CODEX_PROFILE_ROLE):
+        return text
+    behavior, next_section, remainder = profile.partition(_CODEX_PROFILE_NEXT_SECTION)
+    if not next_section:
+        return text
+    behavior = behavior.removeprefix(_CODEX_PROFILE_ROLE).replace(_CODEX_PROFILE_STYLE, "\n", 1)
+    return before + heading + behavior + next_section + remainder
+
+
 class ModelCompatibilityMiddleware(AgentMiddleware[Any, Any, Any]):
-    """Correct known representation incompatibilities at the model boundary."""
+    """Apply narrow provider and dependency compatibility at the model boundary."""
 
     MODEL_PROVIDER = "anyllm"
     FILE_PATH_TOOLS = {"read_file", "write_file", "edit_file"}
@@ -29,6 +48,18 @@ class ModelCompatibilityMiddleware(AgentMiddleware[Any, Any, Any]):
         return response
 
     def _normalize_request(self, request: ModelRequest[Any]) -> ModelRequest[Any]:
+        system_message = request.system_message
+        if system_message is not None:
+            content = system_message.content
+            normalized = _neutralize_codex_profile(content) if isinstance(content, str) else [
+                {**block, "text": _neutralize_codex_profile(block["text"])}
+                if isinstance(block, dict) and isinstance(block.get("text"), str)
+                else block
+                for block in content
+            ]
+            if normalized != content:
+                request = request.override(system_message=system_message.model_copy(update={"content": normalized}))
+
         changed = False
         normalized_messages = []
         profile = getattr(request.model, "profile", None) or {}
