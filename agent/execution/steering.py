@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterable, Callable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Any, Literal
@@ -71,7 +71,6 @@ class SteeringInbox:
 
     def presentation(self, ids: Sequence[str]) -> list[HumanMessage]:
         """Publish once, at the corresponding point in the ordered output stream."""
-        self.acknowledge([self._pending[key] for key in ids if key in self._pending])
         messages = []
         for key in ids:
             if key not in self._presented and key in self._incorporated:
@@ -82,11 +81,8 @@ class SteeringInbox:
     def restore_presentation(self, ids: Sequence[str]) -> None:
         self._presented.update(ids)
 
-    def unpresented_notices(self) -> list[str]:
-        return [
-            key for key, message in self._incorporated.items()
-            if key not in self._presented and STEERING_NOTICE in message.additional_kwargs
-        ]
+    def unpresented(self) -> tuple[str, ...]:
+        return tuple(key for key in self._incorporated if key not in self._presented)
 
     def direct_instructions(self, messages: Sequence[BaseMessage]) -> list[HumanMessage]:
         """Retain confirmed input through compaction and recover it from native state."""
@@ -99,11 +95,6 @@ class SteeringInbox:
             if (isinstance(message, HumanMessage) and message.id
                     and message.additional_kwargs.get(STEERING_NAMESPACE) == self.namespace):
                 self._incorporated.setdefault(message.id, message)
-
-    async def observe(self, values: AsyncIterable[dict[str, Any]]) -> None:
-        """Acknowledge IDs after LangGraph applies the middleware update."""
-        async for state in values:
-            self.acknowledge(state.get("messages", ()))
 
     def close(self, *, confirmed: bool = True, cancelled: bool = False) -> None:
         self._closed = True
@@ -154,7 +145,6 @@ class SteeringRouter:
         inbox = self.inbox(namespace)
         if not namespace or inbox is None or not inbox.active or self.on_child_status is None or self._closing:
             return
-        inbox.acknowledge(messages)
         instructions = inbox.direct_instructions(messages)
         inbox.close()
         if self.on_child_active is not None:
@@ -172,7 +162,15 @@ class SteeringRouter:
         body = "\n\n".join(str(message.content) for message in instructions)
         target.enqueue(HumanMessage(
             id=f"{STEERING_ID_PREFIX}notice-{identity}",
-            content=f'User steering incorporated by subagent "{name}" ({identity}):\n\n{body}',
+            content=(
+                "System notification — Subagent steering\n\n"
+                f'The user directly steered subagent "{name}" ({identity}) during its execution.\n\n'
+                "The following instruction(s) have already been incorporated into that subagent's "
+                "execution and apply only to that execution.\n\n"
+                "Use the returned subagent result as the outcome of the revised task. "
+                "Do not repeat or redelegate the task solely because of this notification.\n\n"
+                f"Original user steering instruction(s):\n\n{body}"
+            ),
             additional_kwargs={STEERING_NOTICE: {"namespace": namespace, "name": name}},
         ))
 

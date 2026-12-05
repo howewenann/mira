@@ -1,0 +1,269 @@
+"""Steering through the production graph, persistence, and mounted transcript."""
+
+from __future__ import annotations
+
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import tool
+from textual.widgets import Static
+
+from agent.execution.steering import STEERING_NOTICE
+from agent.factory import build_agent
+from agent.resources.builder import build_resources
+from config.settings import normalize_settings
+from session.checkpoint import make_checkpointer
+from session.store import SessionStore
+from tests.test_steering import GatedModel
+from tests.test_textual_app import make_app, managed_model_config, renderable_plain, wait_until
+from ui.textual.widgets import ChatLog, Inspector, PromptBox
+from ui.textual.widgets.activity import ActivityDetail, ActivityTurn
+from ui.textual.widgets.workspace import Workspace
+
+
+EVAL_BATCH = """const names = await Promise.all([
+    task({description: 'Work on A', subagentType: 'general-purpose'}),
+    task({description: 'Work on B', subagentType: 'general-purpose'})
+]);
+console.log(names.join('\\n'));
+"""
+
+
+def steering_test_app(workspace, model, lookup=None):
+    """Use the normal agent factory with one gated external tool and a real session store."""
+    settings = normalize_settings({
+        "models": {"main": "test"},
+        "system": {"dynamic_subagents": {"enabled": True, "response_schema": False}},
+        "hitl": {"tools": {
+            name: {"always_allow": True} for name in ("eval", "task", "lookup")
+        }},
+    })
+    config = {**managed_model_config(), "settings": settings, "session_dir": str(workspace / "sessions")}
+    resources = build_resources(workspace, settings=settings, config=config)
+    if lookup is not None:
+        resources.tools.append(lookup)
+        resources.metadata["tools"].append({"name": "lookup", "source": "project"})
+    with patch("agent.factory.get_llm", return_value=model):
+        graph = build_agent(config, workspace, make_checkpointer(), resources=resources)
+    store = SessionStore(Path(config["session_dir"]))
+    return make_app(
+        workspace=workspace, session=store.new(workspace=workspace, session_id="steering-test"),
+        agent=graph, plan_agent=graph, config=config, store=store,
+    )
+
+
+def transcript_segments(log):
+    """Read the mounted Activity source membership without expanding its panes."""
+    return [
+        (
+            [item.category for item in segment.items if isinstance(item, ActivityDetail)],
+            [item.text for item in segment.items if item.has_class("assistant")],
+        )
+        for segment in log.query(ActivityTurn)
+    ]
+
+
+class LiveSteeringIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_main_steering_during_workspace_tool(self):
+        await self.exercise_tool_steering("lookup")
+
+    async def test_main_and_one_child_steering_during_parallel_eval(self):
+        await self.exercise_tool_steering("eval")
+
+    async def test_steering_without_subsequent_output_does_not_mount_an_empty_activity(self):
+        first_request, release = asyncio.Event(), asyncio.Event()
+        requests = []
+
+        async def hold_first_request(messages):
+            requests.append(messages)
+            if len(requests) == 1:
+                first_request.set()
+                await release.wait()
+
+        model = GatedModel(on_request=hold_first_request, responses=[
+            AIMessage(content="Original reply."), AIMessage(content=""),
+        ])
+        with tempfile.TemporaryDirectory() as directory:
+            app = steering_test_app(Path(directory), model)
+            async with app.run_test(size=(115, 40)) as pilot:
+                prompt = app.query_one("#prompt", PromptBox)
+                prompt.value = "Begin"
+                await pilot.press("enter")
+                try:
+                    await asyncio.wait_for(first_request.wait(), timeout=8)
+                    prompt.value = "No further text is needed."
+                    await pilot.press("enter")
+                finally:
+                    release.set()
+                await wait_until(lambda: not app.busy, timeout=8)
+                await pilot.pause()
+                chat = app.query_one("#chat-log", ChatLog)
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(transcript_segments(chat), [([], ["Original reply."])])
+                receipt = chat.query_one(".steering")
+                self.assertIs(chat.children[-1], receipt)
+                self.assertIn("incorporated", str(receipt.border_title))
+                self.assertEqual(sum(event["type"] == "steering_boundary"
+                                     for event in app.core_session.record["events"]), 1)
+
+    async def exercise_tool_steering(self, root_tool):
+        eval_batch = root_tool == "eval"
+        running, release = asyncio.Event(), asyncio.Event()
+        active = set()
+        requests = {}
+
+        @tool
+        async def lookup(label: str) -> str:
+            """Retrieve the assigned label after the external lookup finishes."""
+            active.add(label)
+            if len(active) == (2 if eval_batch else 1):
+                running.set()
+            await release.wait()
+            return f"Lookup result for {label}"
+
+        class Model(GatedModel):
+            async def _agenerate(self, messages, *args, **kwargs):
+                task = next(message.content for message in messages if isinstance(message, HumanMessage))
+                requests.setdefault(task, []).append(list(messages))
+                tool_results = [message for message in messages if isinstance(message, ToolMessage)]
+                if tool_results:
+                    reply = {
+                        "Begin": "Five city names.",
+                        "Work on A": "Revised person name.",
+                        "Work on B": "Original kingdom name.",
+                    }[task]
+                    message = AIMessage(content=[
+                        {"type": "reasoning", "reasoning": f"Continue {task}."},
+                        {"type": "text", "text": reply},
+                    ])
+                else:
+                    root = task == "Begin"
+                    name = root_tool if root else "lookup"
+                    arguments = {"code": EVAL_BATCH} if name == "eval" else {"label": task}
+                    message = AIMessage(
+                        content=[{"type": "reasoning", "reasoning": f"Start {task}."}],
+                        tool_calls=[{"name": name, "args": arguments, "id": f"call-{task}"}],
+                    )
+                return ChatResult(generations=[ChatGeneration(message=message)])
+
+        with tempfile.TemporaryDirectory() as directory:
+            app = steering_test_app(Path(directory), Model(responses=[]), lookup)
+            async with app.run_test(size=(115, 40)) as pilot:
+                main = app.query_one("#prompt", PromptBox)
+                main.value = "Begin"
+                await pilot.press("enter")
+                session = app.core_session
+                chat = app.query_one("#chat-log", ChatLog)
+                try:
+                    try:
+                        await asyncio.wait_for(running.wait(), timeout=6)
+                    except TimeoutError:
+                        self.fail(f"Tool did not start: {active=} {list(requests)=} {session.record['events']=} "
+          f"{[renderable_plain(widget) for widget in chat.children]=}")
+                    self.assertEqual(len(requests["Begin"]), 1)
+                    main.value = "Use five city names instead."
+                    await pilot.press("enter")
+                    await pilot.pause()
+                    receipt = chat.query_one(".steering", Static)
+                    self.assertIn("pending", str(receipt.border_title))
+                    previous = chat.query_one(ActivityTurn)
+                    self.assertLess(list(chat.children).index(previous), list(chat.children).index(receipt))
+
+                    if eval_batch:
+                        await wait_until(lambda: sum(
+                            session.can_steer(row["inspection_id"]) for row in session.inspections()
+                        ) == 2, timeout=8)
+                        target = next(row for row in session.inspections() if row["task"] == "Work on A")
+                        inspector = app.query_one(Inspector)
+                        self.assertTrue(inspector.open(target["inspection_id"]))
+                        await app.query_one(Workspace).open_inspector()
+                        child_log = inspector.query_one(ChatLog)
+                        child_prompt = inspector.query_one("#inspector-steer", PromptBox)
+                        child_prompt.focus()
+                        child_prompt.value = "  Only A should use person names.  "
+                        await pilot.press("enter")
+                        await pilot.pause()
+                        child_receipt = child_log.query_one(".steering", Static)
+                        self.assertIn("pending", str(child_receipt.border_title))
+                        self.assertEqual(len(requests["Work on A"]), 1)
+                        self.assertEqual(len(requests["Work on B"]), 1)
+                finally:
+                    release.set()
+
+                await wait_until(lambda: not app.busy, timeout=12)
+                await pilot.pause()
+                self.assertIs(chat.query_one(".steering"), receipt)
+                self.assertIn("incorporated", str(receipt.border_title))
+                segments = list(chat.query(ActivityTurn))
+                self.assertEqual(len(segments), 2, "Steering should split the mounted Activity")
+                before, after = segments
+                self.assertIs(before, previous)
+                self.assertEqual(before.turn_id, after.turn_id)
+                root_events = session.record["events"]
+                notices = [widget for widget in chat.children if "subagent steering" in str(widget.border_title)]
+                self.assertEqual(len(notices), int(eval_batch))
+                self.assertEqual(list(chat.children)[-3-int(eval_batch):], [before, receipt, *notices, after])
+                if eval_batch:
+                    self.assertIs(child_log.query_one(".steering"), child_receipt)
+                    self.assertIn("incorporated", str(child_receipt.border_title))
+                    self.assertFalse(child_prompt.display)
+                    self.assertEqual(transcript_segments(child_log), [
+                        (["Thinking", "Tools"], []),
+                        (["Thinking"], ["Revised person name."]),
+                    ])
+                    self.assertEqual(len(requests["Work on A"]), 2)
+                    self.assertEqual(len(requests["Work on B"]), 2)
+                    target_message = "  Only A should use person names.  "
+                    self.assertIn(target_message, [message.content for message in requests["Work on A"][1]])
+                    self.assertNotIn(target_message, [message.content for message in requests["Work on B"][1]])
+                    parent_request = requests["Begin"][1]
+                    notice, = [message for message in parent_request if STEERING_NOTICE in message.additional_kwargs]
+                    self.assertIn("apply only to that execution.", notice.content)
+                    self.assertIn("Do not repeat or redelegate the task solely because of this notification.", notice.content)
+                    self.assertTrue(notice.content.endswith(target_message))
+                    result, = [message for message in parent_request if isinstance(message, ToolMessage)]
+                    self.assertLess(parent_request.index(result), parent_request.index(notice))
+                    self.assertIn("Revised person name.", result.content)
+                    self.assertIn("Original kingdom name.", result.content)
+                    self.assertEqual(renderable_plain(notices[0]), notice.content)
+
+                expected = [(["Thinking", "Tools"], []), (["Thinking"], ["Five city names."])]
+                self.assertEqual(transcript_segments(chat), expected)
+                self.assertEqual(len(requests["Begin"]), 2)
+                self.assertIn("Use five city names instead.", [message.content for message in requests["Begin"][1]])
+
+                boundary, = [event for event in root_events if event["type"] == "steering_boundary"]
+                self.assertEqual(boundary["turn_id"], before.turn_id)
+                reasoning = [event for event in root_events if event["type"] == "reasoning"]
+                self.assertLess(root_events.index(reasoning[0]), root_events.index(boundary))
+                self.assertLess(root_events.index(boundary), root_events.index(reasoning[1]))
+                tool_result, = [event for event in root_events if event["type"] == "tool_result"]
+                self.assertLess(root_events.index(tool_result), root_events.index(boundary))
+                if eval_batch:
+                    child_events = session.inspection(target["inspection_id"]).events
+                    child_boundary, = [event for event in child_events if event.kind == "steering_boundary"]
+                    child_reasoning = [event for event in child_events if event.kind == "reasoning"]
+                    self.assertLess(child_events.index(child_reasoning[0]), child_events.index(child_boundary))
+                    self.assertLess(child_events.index(child_boundary), child_events.index(child_reasoning[1]))
+                self.assertEqual(len(boundary["message_ids"]), 1 + int(eval_batch))
+
+                await app._load_session(session.id)
+                await pilot.pause()
+                self.assertIsNot(app.core_session, session)
+                self.assertEqual(transcript_segments(chat), expected)
+                self.assertEqual(len(chat.query(".steering")), 1)
+                self.assertEqual(len([widget for widget in chat.children
+                                      if "subagent steering" in str(widget.border_title)]), int(eval_batch))
+                if eval_batch:
+                    self.assertTrue(inspector.open(target["inspection_id"]))
+                    await pilot.pause()
+                    self.assertEqual(transcript_segments(child_log), [
+                        (["Thinking", "Tools"], []),
+                        (["Thinking"], ["Revised person name."]),
+                    ])
+                    self.assertEqual(len(child_log.query(".steering")), 1)

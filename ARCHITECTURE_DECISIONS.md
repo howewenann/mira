@@ -1098,22 +1098,27 @@ iteration for a terminal text response with pending steering. Replies with
 tool calls, structured results, and existing routing continue through their
 normal lifecycle. The current approval or review still needs its own answer.
 
-Receipt and status share one transcript entry. Native state incorporation
-updates the receipt. Ordered model-stream markers split the Activity at the
-next output, so overlapping response text stays in the preceding Activity
-without changing the logical turn. Cancellation distinguishes an instruction
-known to be undelivered from one whose checkpoint could not be verified.
+Receipt and status share one transcript entry. The invocation metadata
+transformer acknowledges IDs from native state snapshots and associates newly
+incorporated instructions with the next model output in that exact namespace.
+State snapshots include middleware writes with tracing disabled. Chat and
+Inspector publish the boundary as they consume the associated output, after
+draining the preceding response. The next visible activity mounts its segment
+under the same logical turn. Cancellation distinguishes an instruction known
+to be undelivered from one whose checkpoint could not be verified.
 
 On native child completion, confirmed instructions go to its immediate
 parent's inbox in one attributed notification. The exact execution namespace
 derives a stable notification ID. Native task output and checkpoint artifacts
 continue through the task tool. The notification carries explicit metadata
-and appears as a system bubble at the parent's Activity boundary. Recovery
-can reconcile receipts and restore outstanding automatic notifications for
-the interrupted turn.
+and appears as a system bubble at the parent's Activity boundary. It identifies
+the quoted instructions as already applied to the completed child and directs
+the parent to use the returned result. Recovery can reconcile receipts and
+restore outstanding automatic notifications for the interrupted turn.
 
 **Where to check:** [steering middleware](agent/middleware/steering.py),
-[execution inboxes](agent/execution/steering.py), and
+[execution inboxes](agent/execution/steering.py),
+[ordered invocation metadata](core/execution/streams/message_metadata.py), and
 [session steering lifecycle](core/execution/steering.py).
 
 ## Sessions and persistence

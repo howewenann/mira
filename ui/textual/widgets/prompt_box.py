@@ -40,21 +40,22 @@ class PromptBox(TextArea):
             self.paths = paths
 
     def __init__(self, *, id: str = "prompt", local_files: bool = True, **kwargs: object) -> None:
-        super().__init__("", placeholder="prompt", show_line_numbers=False, id=id, **kwargs)
+        super().__init__("", show_line_numbers=False, id=id, **kwargs)
         self.local_files = local_files
         self._history: list[str] = []
         self._history_index: int | None = None
         self._history_draft = ""
         self._untouched_history_entry = False
-        self.running = False
         self.inspection_id = ""
+        self.set_running(False)
 
     def set_running(self, running: bool) -> None:
         self.running = running
-        hint = "Enter to steer  ·  Shift+Enter for newline"
-        if self.id == "prompt":
-            hint += "  ·  Alt+Q to stop"
-        self.placeholder = hint if running else "prompt"
+        action = "steer" if running else "send"
+        hint = f"Enter to {action} · Shift+Enter for newline"
+        if running and self.id == "prompt":
+            hint += " · Alt+Q to stop"
+        self.placeholder = hint
         self.tooltip = hint if running else None
 
     @property

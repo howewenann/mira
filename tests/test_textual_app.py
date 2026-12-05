@@ -710,22 +710,26 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             AIMessage(content="Steered reply."),
             AIMessage(content="Next turn reply."),
         ])
-        graph = create_deep_agent(
-            model=model, subagents=[], context_schema=MiraContext,
-            middleware=[SteeringMiddleware()], checkpointer=make_checkpointer(),
-        )
+        from tracing.middleware_spans import middleware_span_policy
+
+        with middleware_span_policy("hidden"):
+            graph = create_deep_agent(
+                model=model, subagents=[], context_schema=MiraContext,
+                middleware=[SteeringMiddleware()], checkpointer=make_checkpointer(),
+            )
         graph.mira_context_factory = lambda: MiraContext({}, {})
         with tempfile.TemporaryDirectory() as directory:
             app = make_app(workspace=Path(directory), agent=graph, plan_agent=graph)
             async with app.run_test(size=(110, 38)) as pilot:
                 prompt = app.query_one("#prompt", PromptBox)
+                self.assertEqual(prompt.placeholder, "Enter to send \u00b7 Shift+Enter for newline")
                 prompt.value = "Start"
                 await pilot.press("enter")
                 await asyncio.wait_for(dispatched.wait(), timeout=8)
                 try:
                     self.assertFalse(prompt.disabled)
                     self.assertTrue(prompt.has_focus)
-                    self.assertIn("Enter to steer", prompt.placeholder)
+                    self.assertEqual(prompt.placeholder, "Enter to steer \u00b7 Shift+Enter for newline \u00b7 Alt+Q to stop")
 
                     prompt.value = "/set"
                     await pilot.pause()
@@ -767,7 +771,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 self.assertEqual(list(chat.query(".steering")), bubbles)
                 self.assertTrue(all("incorporated" in str(widget.border_title) for widget in bubbles))
-                self.assertEqual(prompt.placeholder, "prompt")
+                self.assertEqual(prompt.placeholder, "Enter to send \u00b7 Shift+Enter for newline")
                 self.assertEqual([(turn.turn_id, turn.state) for turn in chat.query(ActivityTurn)],
                                  [(previous.turn_id, "completed"), (previous.turn_id, "completed")])
                 self.assertLess(list(chat.children).index(previous), list(chat.children).index(steer))
@@ -785,33 +789,70 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("incorporated", str(list(chat.query(".steering"))[0].border_title))
 
     async def test_steering_receipt_preserves_the_stream_already_in_progress(self) -> None:
-        app = make_app()
-        async with app.run_test(size=(110, 38)) as pilot:
-            chat = app.query_one("#chat-log", ChatLog)
-            emitter = FrontendEmitter(app.application.frontend, session_id=app.core_session.id, turn_id="same-turn")
-            emitter.session_state("turn_started")
-            emitter.user_message("Start")
-            emitter.text_delta("First segment")
-            emitter.steering_message("Steer now", "pending", mode="action", message_id="receipt")
-            await pilot.pause()
-            group_before = chat.query_one(ActivityTurn)
-            old_response = chat._assistant_block
-            bubble = chat.query_one(".steering")
-            emitter.text_delta(" still streaming")
-            self.assertIs(chat._assistant_block, old_response)
-            self.assertEqual(old_response.text, "First segment still streaming")
-            self.assertEqual(group_before.state, "running")
-            emitter.model_stream_finished()
-            emitter.steering_message("Steer now", "incorporated", mode="action", message_id="receipt")
-            emitter.steering_boundary([], message_id="receipt")
-            emitter.text_delta("Second segment")
-            await pilot.pause()
-            before, after = list(chat.query(ActivityTurn))
-            self.assertIs(before, group_before)
-            self.assertEqual((before.state, after.state), ("completed", "running"))
-            self.assertEqual(before.turn_id, after.turn_id)
-            self.assertIs(chat.query_one(".steering"), bubble)
-            self.assertEqual(list(chat.children)[-3:], [before, bubble, after])
+        from deepagents import create_deep_agent
+        from langchain_core.messages import AIMessageChunk
+        from langchain_core.outputs import ChatGenerationChunk
+
+        from agent.execution.context import MiraContext
+        from agent.middleware.steering import SteeringMiddleware
+        from session.checkpoint import make_checkpointer
+        from tests.test_steering import GatedModel
+        from tracing.middleware_spans import middleware_span_policy
+
+        release = asyncio.Event()
+        requests = []
+
+        class StreamingModel(GatedModel):
+            async def _astream(self, messages, *args, **kwargs):
+                requests.append(messages)
+                if len(requests) == 1:
+                    yield ChatGenerationChunk(message=AIMessageChunk(content="First segment"))
+                    await release.wait()
+                    yield ChatGenerationChunk(message=AIMessageChunk(content=" still streaming"))
+                else:
+                    yield ChatGenerationChunk(message=AIMessageChunk(content="Second segment"))
+
+        with middleware_span_policy("hidden"):
+            graph = create_deep_agent(
+                model=StreamingModel(responses=[]), subagents=[], context_schema=MiraContext,
+                middleware=[SteeringMiddleware()], checkpointer=make_checkpointer(),
+            )
+        graph.mira_context_factory = lambda: MiraContext({}, {})
+        with tempfile.TemporaryDirectory() as directory:
+            app = make_app(workspace=Path(directory), agent=graph, plan_agent=graph)
+            async with app.run_test(size=(110, 38)) as pilot:
+                chat = app.query_one("#chat-log", ChatLog)
+                prompt = app.query_one("#prompt", PromptBox)
+                prompt.value = "Start"
+                await pilot.press("enter")
+                try:
+                    await wait_until(lambda: chat._assistant_block is not None, timeout=8)
+                    before = chat.query_one(ActivityTurn)
+                    old_response = chat._assistant_block
+                    self.assertEqual(old_response.text, "First segment")
+                    prompt.value = "Steer now"
+                    await pilot.press("enter")
+                    receipt = chat.query_one(".steering")
+                    self.assertIn("pending", str(receipt.border_title))
+                    self.assertEqual(before.state, "running")
+                    self.assertIs(chat._assistant_block, old_response)
+                finally:
+                    release.set()
+
+                await wait_until(lambda: not app.busy, timeout=8)
+                await pilot.pause()
+                segments = list(chat.query(ActivityTurn))
+                self.assertEqual(len(segments), 2, "Steering should split even a live token stream")
+                prior, after = segments
+                self.assertIs(prior, before)
+                self.assertEqual(old_response.text, "First segment still streaming")
+                self.assertEqual(after.final.text, "Second segment")
+                self.assertEqual(before.turn_id, after.turn_id)
+                self.assertIs(chat.query_one(".steering"), receipt)
+                self.assertIn("incorporated", str(receipt.border_title))
+                self.assertEqual(list(chat.children)[-3:], [before, receipt, after])
+                self.assertEqual(len(requests), 2)
+                self.assertIn("Steer now", [message.content for message in requests[1]])
 
     async def test_inspector_steers_same_name_workers_and_preserves_structured_results(self) -> None:
         from deepagents import create_deep_agent
@@ -858,21 +899,24 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
         async def capture_main(messages):
             main_requests.append(messages)
 
-        graph = create_deep_agent(
-            model=GatedModel(on_request=capture_main, responses=[
-                AIMessage(content="", tool_calls=[
-                    {"name": "task", "args": {"description": f"Work on {label}", "subagent_type": "worker"}, "id": label}
-                    for label in ("A", "B")
+        from tracing.middleware_spans import middleware_span_policy
+
+        with middleware_span_policy("hidden"):
+            graph = create_deep_agent(
+                model=GatedModel(on_request=capture_main, responses=[
+                    AIMessage(content="", tool_calls=[
+                        {"name": "task", "args": {"description": f"Work on {label}", "subagent_type": "worker"}, "id": label}
+                        for label in ("A", "B")
+                    ]),
+                    AIMessage(content="Workers complete."),
                 ]),
-                AIMessage(content="Workers complete."),
-            ]),
-            subagents=[{
-                "name": "worker", "description": "Lookup worker", "tools": [lookup],
-                "model": WorkerModel(responses=[]), "middleware": [SteeringMiddleware()],
-                "response_format": WorkerAnswer,
-            }],
-            middleware=[SteeringMiddleware()], context_schema=MiraContext, checkpointer=make_checkpointer(),
-        )
+                subagents=[{
+                    "name": "worker", "description": "Lookup worker", "tools": [lookup],
+                    "model": WorkerModel(responses=[]), "middleware": [SteeringMiddleware()],
+                    "response_format": WorkerAnswer,
+                }],
+                middleware=[SteeringMiddleware()], context_schema=MiraContext, checkpointer=make_checkpointer(),
+            )
         graph.mira_context_factory = lambda: MiraContext({}, {})
 
         with tempfile.TemporaryDirectory() as directory:
@@ -893,8 +937,18 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(inspector.open(targets["Work on A"].id))
                     await app.query_one(Workspace).open_inspector()
                     control = inspector.query_one("#inspector-steer", PromptBox)
+                    inspector.query_one(ChatLog).focus()
+                    await pilot.pause()
+                    self.assertFalse(control.has_focus)
+                    purple_border = [("heavy", Color.parse("#b7a4e8"))] * 4
+                    self.assertEqual(list(control.styles.border), purple_border)
+                    self.assertEqual(control.styles.padding, main.styles.padding)
+                    self.assertEqual(control.placeholder, "Enter to steer \u00b7 Shift+Enter for newline")
                     control.focus()
                     await pilot.pause()
+                    self.assertTrue(control.has_focus)
+                    self.assertEqual(list(control.styles.border), purple_border)
+                    self.assertEqual(control.region.height, 4)
                     control.value = "  A instruction one  "
                     await pilot.press("enter")
                     control.value = "A instruction two"
@@ -928,8 +982,11 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(notices), 2)
                 by_scope = {message.additional_kwargs[STEERING_NOTICE]["namespace"]: message for message in notices}
                 self.assertEqual(set(by_scope), {item.namespace for item in targets.values()})
-                self.assertTrue(all(message.content.startswith('User steering incorporated by subagent "worker" (')
-                                    for message in notices))
+                for message in notices:
+                    self.assertTrue(message.content.startswith("System notification \u2014 Subagent steering"))
+                    self.assertIn('The user directly steered subagent "worker" (', message.content)
+                    self.assertIn("apply only to that execution.", message.content)
+                    self.assertIn("Do not repeat or redelegate the task solely because of this notification.", message.content)
                 self.assertTrue(by_scope[targets["Work on A"].namespace].content.endswith(
                     "\n\n  A instruction one  \n\nA instruction two"
                 ))
@@ -945,8 +1002,16 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                     other = "B" if label == "A" else "A"
                     self.assertFalse(any(f"{other} instruction" in str(message.content) for message in messages))
                 main_log = app.query_one("#chat-log", ChatLog)
-                self.assertEqual(len([widget for widget in main_log.children
-                                      if "subagent steering" in str(widget.border_title)]), 2)
+                bubbles = [widget for widget in main_log.children if "subagent steering" in str(widget.border_title)]
+                self.assertEqual([renderable_plain(widget) for widget in bubbles], [message.content for message in notices])
+                before, after = list(main_log.query(ActivityTurn))
+                receipt = main_log.query_one(".steering")
+                self.assertEqual(list(main_log.children)[-5:], [before, receipt, *bubbles, after])
+                self.assertEqual(before.turn_id, after.turn_id)
+                child_before, child_after = list(log.query(ActivityTurn))
+                self.assertEqual(list(log.children)[-3:], [child_before, b_bubble, child_after])
+                boundary, = [event for event in session.record["events"] if event["type"] == "steering_boundary"]
+                self.assertEqual(boundary["message_ids"][1:], [message.id for message in notices])
                 session._inspections.start("rubric", "Verifier", inspection_type="rubric")
                 self.assertTrue(inspector.open("rubric"))
                 self.assertFalse(control.display)

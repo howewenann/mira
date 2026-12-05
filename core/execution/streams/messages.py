@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from typing import Any
 
 from agent.execution.steering import STEERING_ID_PREFIX
@@ -31,8 +31,7 @@ async def consume_messages(
     *,
     render_normal_tools: bool = True,
     invocation_metadata: MessageInvocationMetadata | None = None,
-    steering_boundary: Callable[[list[str]], None] | None = None,
-    recovered_steering: tuple[str, ...] = (),
+    steering_scope: str = "",
 ) -> None:
     """Consume coordinator messages and fallback provider tool-call chunks.
 
@@ -40,17 +39,11 @@ async def consume_messages(
     tool/task rendering in the runner. Message-level tool-call chunks are kept
     as a provider fallback for live draft UI when exposed by a chat model.
     """
-    steering_ids = list(recovered_steering)
     async for message in messages:
-        identity = message_identity(message, invocation_metadata)
+        identity = message_identity(message, invocation_metadata, steering_scope)
         if identity["message_id"].startswith(STEERING_ID_PREFIX):
-            steering_ids.append(identity["message_id"])
             await _drain_message(message)
             continue
-        if steering_ids:
-            if steering_boundary is not None:
-                steering_boundary(steering_ids)
-            steering_ids = []
         if identity["metadata"].get(EVAL_SUBAGENT_ROW_METADATA):
             await _drain_message(message)
             if result is not None:
@@ -59,7 +52,7 @@ async def consume_messages(
                     result.add_stream_usage(usage)
             continue
         is_success_criteria = (
-            invocation_metadata is not None and invocation_metadata.is_success_criteria(message)
+            invocation_metadata is not None and invocation_metadata.is_success_criteria(message, steering_scope)
         ) or is_success_criteria_metadata_message(message)
         if is_success_criteria:
             await _drain_message(message)
@@ -71,7 +64,7 @@ async def consume_messages(
             continue
 
         is_compaction = (
-            invocation_metadata is not None and invocation_metadata.is_summarization(message)
+            invocation_metadata is not None and invocation_metadata.is_summarization(message, steering_scope)
         ) or is_summarization_metadata_message(message)
         if is_compaction:
             await _consume_compaction_message(message, renderer)
@@ -98,13 +91,16 @@ async def consume_messages(
 
         is_protocol_message = (
             invocation_metadata is not None
-            and invocation_metadata.for_message(message).get("lc_source")
+            and invocation_metadata.for_message(message, steering_scope).get("lc_source")
             == CORRECTION_SOURCE
         ) or is_correction_metadata_message(message)
         if is_protocol_message:
             await _drain_message(message)
             call_renderer(renderer, "model_stream_finished", **identity)
             continue
+
+        if invocation_metadata is not None:
+            invocation_metadata.present_steering(identity["message_id"], steering_scope)
 
         if is_raw_message_stream(message):
             await _consume_ordered_message_stream(
@@ -267,6 +263,7 @@ async def _consume_streamed_text(
 def message_identity(
     message: Any,
     invocation_metadata: MessageInvocationMetadata | None,
+    scope: str = "",
 ) -> dict[str, Any]:
     """Preserve native message identity, metadata, and graph provenance."""
     message_id = getattr(message, "message_id", None) or getattr(message, "id", None)
@@ -275,7 +272,7 @@ def message_identity(
     if not isinstance(metadata, dict):
         metadata = {}
     if invocation_metadata is not None:
-        metadata = {**invocation_metadata.for_message(message), **metadata}
+        metadata = {**invocation_metadata.for_message(message, scope), **metadata}
     return {
         "message_id": str(message_id or ""),
         "namespace": tuple(str(item) for item in namespace) if isinstance(namespace, (list, tuple)) else (),

@@ -701,8 +701,6 @@ async def run_turn(
         steering=steering,
     )
     eval_renderer = EvalSubagentRenderer(event_renderer, inspection)
-    steering_inbox = steering.inbox() if steering is not None else None
-    recovered_notices = tuple(steering_inbox.unpresented_notices()) if steering_inbox is not None else ()
     always_allowed_tools = always_allowed_tools if always_allowed_tools is not None else set()
 
     if resume_interrupts:
@@ -737,7 +735,8 @@ async def run_turn(
 
     while True:
         inspection.begin_pass()
-        message_metadata = MessageInvocationMetadata()
+        message_metadata = MessageInvocationMetadata(steering)
+        inspection.message_metadata = message_metadata
         stream = await agent.astream_events(
             payload,
             config=config,
@@ -785,8 +784,6 @@ async def run_turn(
                     result,
                     render_normal_tools=False,
                     invocation_metadata=message_metadata,
-                    steering_boundary=(lambda ids: steering.present("", ids)) if steering is not None else None,
-                    recovered_steering=recovered_notices,
                 ),
                 consume_tool_calls(
                     stream.tool_calls,
@@ -803,7 +800,6 @@ async def run_turn(
                     inspection,
                 ),
                 capture_output(stream.output(), output),
-                *([steering_inbox.observe(stream.values)] if steering_inbox is not None else []),
             )
         except BaseException as exc:
             render_projected_tool_errors(

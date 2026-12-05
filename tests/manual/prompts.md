@@ -28,7 +28,9 @@ Enter. Send a second instruction before the model continues. Expected results:
 - Each steering bubble appears immediately and shows pending, then incorporated.
   The provisional response finishes above both receipts. Instructions delivered
   together share one subsequent Activity and one logical turn.
-- Shift+Enter inserts a newline. Autocomplete handles Enter while it is open.
+- The idle composer shows `Enter to send · Shift+Enter for newline`.
+  During a run it shows `Enter to steer · Shift+Enter for newline · Alt+Q to stop`.
+  Shift+Enter inserts a newline. Autocomplete handles Enter while it is open.
 - A slash command such as `/settings` stays in the composer while the agent runs.
 
 Request a write in Act with write approval enabled. While the approval is
@@ -42,8 +44,17 @@ resume, the original approval is shown and the cancelled steering is absent.
 Delegate two tasks to the same native subagent. Open the first live Inspector,
 steer it, type an unsent draft, and switch to the second. The draft clears and
 the second composer steers its own execution. A completed child or a rubric
-evaluator opens without the composer. The parent shows one attributed system
-notification per steered child before continuing with the native task results.
+evaluator opens without the composer. The live Inspector composer has a purple
+border on all sides when focused and unfocused. Its placeholder is
+`Enter to steer · Shift+Enter for newline`.
+
+Repeat with two plain-text child tasks in one Eval call. While Eval is running,
+send a main-chat instruction and steer just one child in Inspector. The
+original Activity keeps its reasoning and Eval entry. The receipts appear
+immediately and update in place. After Eval completes, the parent shows one
+notification identifying the completed child and quoting its exact steering.
+A subsequent Activity shows the parent response based on both results. Reopen
+the session and verify the same ordering in Chat and the child Inspector.
 
 Run the standalone probes from the configured workspace to check FIFO
 delivery, native after-model continuation, and parent and child isolation.

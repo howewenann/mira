@@ -168,9 +168,8 @@ async def consume_subagent(
                 capture,
                 tool_renderer=renderer if store is None else capture,
                 result=coordinator.result,
-                steering_boundary=(
-                    (lambda ids: coordinator.steering.present(scope, ids)) if coordinator.steering is not None else None
-                ),
+                invocation_metadata=coordinator.message_metadata,
+                steering_scope=scope,
             ),
             subagent_result(subagent),
         )

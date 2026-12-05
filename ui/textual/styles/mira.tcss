@@ -642,12 +642,16 @@ MCPPanelScreen {
     scrollbar-background: #122023;
 }
 
+PromptBox {
+    border: heavy #5bb8b1;
+    padding: 0 1;
+    background: transparent;
+}
+
 #inspector-steer {
-    display: none;
-    height: 3;
+    height: 4;
     margin: 0 1;
-    border-top: solid #B7A4E8;
-    background: #122023;
+    border: heavy #b7a4e8;
 }
 
 #autocomplete-input {
@@ -701,9 +705,6 @@ MCPPanelScreen {
 
 #prompt {
     height: 5;
-    border: heavy #5bb8b1;
-    padding: 0 1;
-    background: transparent;
 }
 
 #subagents-panel {

@@ -443,8 +443,6 @@ class ChatLog(VerticalScroll):
             self._add_block("system · subagent steering", Text(text), "message system")
         if previous is not None:
             self.begin_turn(previous.turn_id, historical=self._restoring)
-            if not self._restoring:
-                self.mount(self._activity_turn)
 
     def workflow_started(
         self,

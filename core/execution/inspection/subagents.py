@@ -10,9 +10,10 @@ from typing import Any, Callable
 from langgraph.stream import ProtocolEvent, StreamTransformer
 
 from agent.middleware.code_interpreter import EVAL_SUBAGENT_ROW_METADATA
-from agent.execution.steering import STEERING_ID_PREFIX, SteeringRouter
+from agent.execution.steering import SteeringRouter
 from core.context.usage import field as value_field
 from core.execution.inspection.live import InspectionEvent, LiveInspectionStore
+from core.execution.streams.message_metadata import MessageInvocationMetadata
 from core.execution.streams.messages import consume_messages
 from core.execution.streams.output import (
     call_renderer,
@@ -127,14 +128,16 @@ async def capture_child_streams(
     *,
     tool_renderer: Any | None = None,
     result: Any | None = None,
-    steering_boundary: Callable[[list[str]], None] | None = None,
+    invocation_metadata: MessageInvocationMetadata | None = None,
+    steering_scope: str = "",
 ) -> None:
     """Observe native scoped projections without owning child lifecycle."""
     consumers = []
     messages = getattr(subagent, "messages", None)
     if messages is not None:
         consumers.append(consume_messages(
-            messages, capture, render_normal_tools=False, steering_boundary=steering_boundary,
+            messages, capture, render_normal_tools=False,
+            invocation_metadata=invocation_metadata, steering_scope=steering_scope,
         ))
     tool_calls = getattr(subagent, "tool_calls", None)
     if tool_calls is not None:
@@ -174,6 +177,7 @@ class SubagentInspectionCoordinator:
         self.renderer = renderer
         self.recovering = recovering
         self.steering = steering
+        self.message_metadata: MessageInvocationMetadata | None = None
         self._inspection_by_row: dict[str, str] = {}
         self._eval_task_call_ids: set[str] = set()
         self._native_row_by_trigger: dict[str, str] = {}
@@ -535,8 +539,6 @@ class SubagentInspectionCoordinator:
         messages = values.get("messages") if isinstance(values, dict) else None
         if not namespace or not isinstance(messages, list) or not messages:
             return
-        if self.steering is not None and (inbox := self.steering.inbox("|".join(namespace))) is not None:
-            inbox.acknowledge(messages)
         self._pending_snapshots[namespace] = messages
         workflow_inspection_id = self._workflow_inspection_for_namespace(namespace)
         if not workflow_inspection_id:
@@ -895,7 +897,7 @@ class SubagentInspectionCoordinator:
         if not row_id:
             self._pending_message_events[namespace].append(params.get("data"))
             return
-        self._emit_message_delta(row_id, params.get("data"))
+        self._emit_message_delta(row_id, namespace, params.get("data"))
 
     def _drain_pending_message_events(self) -> None:
         for namespace in list(self._pending_message_events):
@@ -904,7 +906,7 @@ class SubagentInspectionCoordinator:
                 continue
             events = self._pending_message_events.pop(namespace)
             for data in events:
-                self._emit_message_delta(row_id, data)
+                self._emit_message_delta(row_id, namespace, data)
 
     def _record_eval_interrupts(
         self,
@@ -960,10 +962,16 @@ class SubagentInspectionCoordinator:
             interrupts = self._pending_interrupts.pop(namespace)
             self._record_eval_interrupts(namespace, interrupts)
 
-    def _emit_message_delta(self, row_id: str, data: Any) -> None:
+    def _emit_message_delta(self, row_id: str, namespace: tuple[str, ...], data: Any) -> None:
         if self.store is None or not isinstance(data, (list, tuple)) or not data:
             return
         payload = data[0]
+        if self.message_metadata is not None:
+            if isinstance(payload, dict):
+                if payload.get("event") == "message-start":
+                    self.message_metadata.present_steering(str(payload.get("message_id") or payload.get("id") or ""), "|".join(namespace))
+            else:
+                self.message_metadata.present_steering(str(getattr(payload, "id", None) or ""), "|".join(namespace))
         if not isinstance(payload, dict):
             return
         if str(payload.get("event") or "") == "error":
@@ -1037,8 +1045,6 @@ class SubagentInspectionCoordinator:
             scope = "|".join(namespace)
             if self.steering.inbox(scope) is not None:
                 self.store.bind_namespace(inspection_id, scope)
-                ids = [str(value_field(message, "id") or "") for message in messages]
-                self.steering.present(scope, [key for key in ids if key.startswith(STEERING_ID_PREFIX)])
 
     def _emit_protocol_assistant(
         self,

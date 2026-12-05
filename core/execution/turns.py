@@ -323,8 +323,6 @@ async def run_user_turn(
                                 phase_recorder, emitter, thread_id, inspections, recovering=resuming,
                             ),
                         )
-                        if resuming:
-                            await steering.confirm_recovered_notices(phase_agent, thread_id)
                 phase_result = await selected_runner(
                     agent=phase_agent,
                     text=request_text,

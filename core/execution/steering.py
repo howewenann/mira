@@ -134,13 +134,6 @@ class SteeringTurn:
                     ))
         return self.router
 
-    async def confirm_recovered_notices(self, agent: Any, thread_id: str) -> None:
-        inbox = self.router.inbox() if self.router is not None else None
-        if inbox is not None and inbox.waiting:
-            messages = await checkpoint_messages(agent, thread_id)
-            if messages is not None:
-                inbox.acknowledge(messages)
-
     async def finish(self, agent: Any, thread_id: str, *, cancelled: bool = False) -> None:
         router, self.router = self.router, None
         self._cancelled = cancelled
