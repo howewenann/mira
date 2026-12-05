@@ -1111,7 +1111,7 @@ On native child completion, confirmed instructions go to its immediate
 parent's inbox in one attributed notification. The exact execution namespace
 derives a stable notification ID. Native task output and checkpoint artifacts
 continue through the task tool. The notification carries explicit metadata
-and appears as a system bubble at the parent's Activity boundary. It identifies
+and appears as an info bubble at the parent's Activity boundary. It identifies
 the quoted instructions as already applied to the completed child and directs
 the parent to use the returned result. Recovery can reconcile receipts and
 restore outstanding automatic notifications for the interrupted turn.

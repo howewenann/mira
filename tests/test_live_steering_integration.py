@@ -11,6 +11,7 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
+from textual.color import Color
 from textual.widgets import Static
 
 from agent.execution.steering import STEERING_NOTICE
@@ -205,7 +206,7 @@ class LiveSteeringIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(before, previous)
                 self.assertEqual(before.turn_id, after.turn_id)
                 root_events = session.record["events"]
-                notices = [widget for widget in chat.children if "subagent steering" in str(widget.border_title)]
+                notices = [widget for widget in chat.children if widget.border_title == "info · subagent steering"]
                 self.assertEqual(len(notices), int(eval_batch))
                 self.assertEqual(list(chat.children)[-3-int(eval_batch):], [before, receipt, *notices, after])
                 if eval_batch:
@@ -223,14 +224,16 @@ class LiveSteeringIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn(target_message, [message.content for message in requests["Work on B"][1]])
                     parent_request = requests["Begin"][1]
                     notice, = [message for message in parent_request if STEERING_NOTICE in message.additional_kwargs]
-                    self.assertIn("apply only to that execution.", notice.content)
-                    self.assertIn("Do not repeat or redelegate the task solely because of this notification.", notice.content)
-                    self.assertTrue(notice.content.endswith(target_message))
+                    self.assertIn("has already been incorporated and applies only to that subagent execution.", notice.content)
+                    self.assertIn("Do not redelegate solely because of this notification.", notice.content)
+                    self.assertIn(f"Original instruction:\n{target_message}\n\n", notice.content)
                     result, = [message for message in parent_request if isinstance(message, ToolMessage)]
                     self.assertLess(parent_request.index(result), parent_request.index(notice))
                     self.assertIn("Revised person name.", result.content)
                     self.assertIn("Original kingdom name.", result.content)
                     self.assertEqual(renderable_plain(notices[0]), notice.content)
+                    self.assertTrue(notices[0].has_class("info"))
+                    self.assertEqual(notices[0].styles.border_top, ("solid", Color.parse("#6cb6ff")))
 
                 expected = [(["Thinking", "Tools"], []), (["Thinking"], ["Five city names."])]
                 self.assertEqual(transcript_segments(chat), expected)
@@ -257,9 +260,15 @@ class LiveSteeringIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNot(app.core_session, session)
                 self.assertEqual(transcript_segments(chat), expected)
                 self.assertEqual(len(chat.query(".steering")), 1)
-                self.assertEqual(len([widget for widget in chat.children
-                                      if "subagent steering" in str(widget.border_title)]), int(eval_batch))
+                restored_notices = [widget for widget in chat.children
+                                    if widget.border_title == "info · subagent steering"]
+                self.assertEqual(len(restored_notices), int(eval_batch))
                 if eval_batch:
+                    restored_before, restored_after = chat.query(ActivityTurn)
+                    self.assertLess(list(chat.children).index(restored_before), list(chat.children).index(restored_notices[0]))
+                    self.assertLess(list(chat.children).index(restored_notices[0]), list(chat.children).index(restored_after))
+                    self.assertEqual(renderable_plain(restored_notices[0]), notice.content)
+                    self.assertEqual(restored_notices[0].styles.border_top, ("solid", Color.parse("#6cb6ff")))
                     self.assertTrue(inspector.open(target["inspection_id"]))
                     await pilot.pause()
                     self.assertEqual(transcript_segments(child_log), [

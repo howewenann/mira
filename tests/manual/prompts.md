@@ -52,9 +52,10 @@ Repeat with two plain-text child tasks in one Eval call. While Eval is running,
 send a main-chat instruction and steer just one child in Inspector. The
 original Activity keeps its reasoning and Eval entry. The receipts appear
 immediately and update in place. After Eval completes, the parent shows one
-notification identifying the completed child and quoting its exact steering.
-A subsequent Activity shows the parent response based on both results. Reopen
-the session and verify the same ordering in Chat and the child Inspector.
+blue info notification identifying the completed child and quoting its exact
+steering. A subsequent Activity shows the parent response based on both
+results. Reopen the session and verify the same ordering in Chat and the
+child Inspector.
 
 Run the standalone probes from the configured workspace to check FIFO
 delivery, native after-model continuation, and parent and child isolation.

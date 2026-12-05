@@ -983,14 +983,14 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 by_scope = {message.additional_kwargs[STEERING_NOTICE]["namespace"]: message for message in notices}
                 self.assertEqual(set(by_scope), {item.namespace for item in targets.values()})
                 for message in notices:
-                    self.assertTrue(message.content.startswith("System notification \u2014 Subagent steering"))
-                    self.assertIn('The user directly steered subagent "worker" (', message.content)
-                    self.assertIn("apply only to that execution.", message.content)
-                    self.assertIn("Do not repeat or redelegate the task solely because of this notification.", message.content)
-                self.assertTrue(by_scope[targets["Work on A"].namespace].content.endswith(
-                    "\n\n  A instruction one  \n\nA instruction two"
-                ))
-                self.assertTrue(by_scope[targets["Work on B"].namespace].content.endswith("\n\nB instruction\nx"))
+                    self.assertTrue(message.content.startswith('The user steered subagent "worker" ('))
+                    self.assertIn("applies only to that subagent execution.", message.content)
+                self.assertIn(
+                    "Original instruction:\n  A instruction one  \n\nA instruction two\n\n",
+                    by_scope[targets["Work on A"].namespace].content,
+                )
+                self.assertIn("Original instruction:\nB instruction\nx\n\n",
+                              by_scope[targets["Work on B"].namespace].content)
                 results = [message for message in main_requests[1] if isinstance(message, ToolMessage)]
                 self.assertEqual({message.tool_call_id: message.content for message in results},
                                  {"A": '{"label":"A"}', "B": '{"label":"B"}'})
@@ -1002,7 +1002,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                     other = "B" if label == "A" else "A"
                     self.assertFalse(any(f"{other} instruction" in str(message.content) for message in messages))
                 main_log = app.query_one("#chat-log", ChatLog)
-                bubbles = [widget for widget in main_log.children if "subagent steering" in str(widget.border_title)]
+                bubbles = [widget for widget in main_log.children if widget.border_title == "info · subagent steering"]
                 self.assertEqual([renderable_plain(widget) for widget in bubbles], [message.content for message in notices])
                 before, after = list(main_log.query(ActivityTurn))
                 receipt = main_log.query_one(".steering")
@@ -1015,6 +1015,83 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 session._inspections.start("rubric", "Verifier", inspection_type="rubric")
                 self.assertTrue(inspector.open("rubric"))
                 self.assertFalse(control.display)
+
+    async def test_legacy_steering_and_generic_system_notifications_use_info_styling(self) -> None:
+        from agent.execution.steering import STEERING_NOTICE
+        from session.context import append_event
+
+        legacy_text = (
+            "System notification \u2014 Subagent steering\n\n"
+            'The user directly steered subagent "worker" (abc123) during its execution.\n\n'
+            "Original user steering instruction(s):\n\n  Keep this exact.  "
+        )
+        notice_id = "mira-steer-notice-abc123"
+        metadata = {STEERING_NOTICE: {"namespace": "tools:child", "name": "worker"}}
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            store = SessionStore(workspace / "sessions")
+            record = store.new(session_id="legacy-notice", workspace=workspace)
+            for event in (
+                {"type": "user", "text": "Delegate."},
+                {"type": "reasoning", "text": "Before delegation"},
+                {"type": "steering_notice", "text": legacy_text, "message_id": notice_id,
+                 "status": "incorporated", "metadata": metadata},
+                {"type": "steering_boundary", "message_ids": [notice_id]},
+                {"type": "assistant", "text": "After delegation."},
+            ):
+                append_event(record, {**event, "turn_id": "legacy-turn", "mode": "action"})
+            store.save(record)
+            restored = store.load(record["id"], resume=False, workspace=workspace)
+            app = make_app(workspace=workspace, session=restored, store=store)
+
+            async with app.run_test(size=(110, 38)) as pilot:
+                chat = app.query_one("#chat-log", ChatLog)
+                before, after = list(chat.query(ActivityTurn))
+                notice, = [widget for widget in chat.children
+                           if widget.border_title == "info \u00b7 subagent steering"]
+                self.assertEqual(list(chat.children)[-3:], [before, notice, after])
+                self.assertEqual(renderable_plain(notice), legacy_text)
+
+                session = app.core_session
+                emitter = FrontendEmitter(app.application.frontend, session_id=session.id)
+                with patch.object(app.application.frontend, "emit", wraps=app.application.frontend.emit) as emit:
+                    emitter.system_message("Generic system notice.")
+                self.assertEqual(emit.call_args.args[0].kind, "system")
+                generic = chat.children[-1]
+                self.assertEqual(generic.border_title, "info")
+                self.assertEqual(renderable_plain(generic), "Generic system notice.")
+
+                inspections = session._inspections
+                inspection_id = "parent-inspection"
+                inspections.start(inspection_id, "Parent worker", "Delegate.")
+                inspector = app.query_one(Inspector)
+                self.assertTrue(inspector.open(inspection_id))
+                await app.query_one(Workspace).open_inspector()
+                inspections.append(inspection_id, InspectionEvent("reasoning", text="Before delegation"))
+                inspections.append(inspection_id, InspectionEvent(
+                    "steering_notice", text=legacy_text, message_id=notice_id,
+                    steering_status="incorporated", metadata=metadata,
+                ))
+                inspections.append(inspection_id, InspectionEvent("steering_boundary", message_ids=(notice_id,)))
+                inspections.append(inspection_id, InspectionEvent("assistant", text="After delegation."))
+                await pilot.pause()
+
+                log = inspector.query_one(ChatLog)
+                before, after = list(log.query(ActivityTurn))
+                nested_notice, = [widget for widget in log.children
+                                  if widget.border_title == "info \u00b7 subagent steering"]
+                self.assertEqual(list(log.children)[-3:], [before, nested_notice, after])
+                self.assertEqual(renderable_plain(nested_notice), legacy_text)
+                for bubble in (notice, generic, nested_notice):
+                    self.assertTrue(bubble.has_class("info"))
+                    self.assertEqual(bubble.styles.border_top, ("solid", Color.parse("#6cb6ff")))
+
+            persisted_notice, = [event for event in store.load(
+                record["id"], resume=False, workspace=workspace,
+            )["events"] if event["type"] == "steering_notice"]
+            self.assertEqual(persisted_notice["text"], legacy_text)
+            self.assertEqual(persisted_notice["message_id"], notice_id)
+            self.assertEqual(persisted_notice["metadata"], metadata)
 
     async def test_activity_collapse_resets_previews_in_chat_and_inspector(self) -> None:
         from mira.api import LiveInspection

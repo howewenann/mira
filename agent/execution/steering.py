@@ -163,13 +163,10 @@ class SteeringRouter:
         target.enqueue(HumanMessage(
             id=f"{STEERING_ID_PREFIX}notice-{identity}",
             content=(
-                "System notification — Subagent steering\n\n"
-                f'The user directly steered subagent "{name}" ({identity}) during its execution.\n\n'
-                "The following instruction(s) have already been incorporated into that subagent's "
-                "execution and apply only to that execution.\n\n"
-                "Use the returned subagent result as the outcome of the revised task. "
-                "Do not repeat or redelegate the task solely because of this notification.\n\n"
-                f"Original user steering instruction(s):\n\n{body}"
+                f'The user steered subagent "{name}" ({identity}) during execution.\n\n'
+                f"Original instruction:\n{body}\n\n"
+                "This instruction has already been incorporated and applies only to that subagent execution. "
+                "Use its returned result and continue your task. Do not redelegate solely because of this notification."
             ),
             additional_kwargs={STEERING_NOTICE: {"namespace": namespace, "name": name}},
         ))

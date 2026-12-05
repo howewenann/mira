@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import tempfile
 import unittest
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -103,12 +104,19 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(root.pending([]), [])
         notice, = parent.pending([])
         self.assertEqual(notice.additional_kwargs[STEERING_NOTICE]["namespace"], child_scope)
-        self.assertTrue(notice.content.endswith("\n\n  first\nline  \n\nsecond"))
+        identity = sha256(child_scope.encode()).hexdigest()[:16]
+        self.assertEqual(
+            notice.content,
+            f'The user steered subagent "worker" ({identity}) during execution.\n\n'
+            "Original instruction:\n  first\nline  \n\nsecond\n\n"
+            "This instruction has already been incorporated and applies only to that subagent execution. "
+            "Use its returned result and continue your task. Do not redelegate solely because of this notification.",
+        )
         self.assertNotIn(first, notice.content)
         parent.submit("parent instruction")
         router.complete_child("tools:parent|1", "parent", parent.pending([]))
         top_notice, = root.pending([])
-        self.assertTrue(top_notice.content.endswith("\n\nparent instruction"))
+        self.assertIn("\n\nOriginal instruction:\nparent instruction\n\n", top_notice.content)
         self.assertNotIn("first\nline", top_notice.content)
 
     def test_unverified_cancellation_is_distinct_from_confirmed_cancellation(self):
@@ -363,11 +371,9 @@ class SessionSteeringTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([event.steering_status for event in inspection.events if event.message_id == receipt],
                          ["incorporated"])
         self.assertFalse(inspection.steerable)
-        self.assertEqual(
-            [notice for event in frontend.events if isinstance(event, MessageEvent)
-             and event.phase == "steering_boundary" for notice in event.metadata["notices"]][0].split("\n\n")[-1],
-            "Use the result.",
-        )
+        notice, = [notice for event in frontend.events if isinstance(event, MessageEvent)
+                   and event.phase == "steering_boundary" for notice in event.metadata["notices"]]
+        self.assertIn("\n\nOriginal instruction:\nUse the result.\n\n", notice)
 
 
 class NativeSteeringTests(unittest.IsolatedAsyncioTestCase):

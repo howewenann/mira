@@ -440,7 +440,7 @@ class ChatLog(VerticalScroll):
             self._turns[f"{previous.turn_id}:{identity}"] = self._turns.pop(previous.turn_id)
             self._activity_turn = None
         for text in notices:
-            self._add_block("system · subagent steering", Text(text), "message system")
+            self._add_block("info · subagent steering", Text(text), "message info")
         if previous is not None:
             self.begin_turn(previous.turn_id, historical=self._restoring)
 
@@ -898,8 +898,9 @@ class ChatLog(VerticalScroll):
         self._scroll_to_end()
 
     def system_message(self, text: str, *, kind: str = "system", created_at: str = "") -> None:
-        """Append a system, info, status, warning, or error message."""
+        """Append a notification with its transcript styling."""
         self.finish_stream_phase()
+        kind = "info" if kind == "system" else kind
         title = "mira" if kind == "startup" else kind
         self._add_block(title, Text(text), f"message {kind}", created_at=created_at)
 
