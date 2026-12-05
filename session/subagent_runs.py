@@ -16,6 +16,9 @@ EVENT_KINDS = {
     "tool_result",
     "tool_error",
     "error",
+    "steering",
+    "steering_notice",
+    "steering_boundary",
 }
 
 
@@ -72,6 +75,9 @@ def normalize_runs(value: Any) -> list[dict[str, Any]]:
         finished_at = str(item.get("finished_at") or "")
         if finished_at:
             run["finished_at"] = finished_at
+        for key in ("namespace", "thread_id"):
+            if item.get(key):
+                run[key] = str(item[key])
         runs.append(run)
     return runs
 
@@ -98,6 +104,13 @@ def normalize_run_events(value: Any) -> list[dict[str, Any]]:
             event["args"] = item.get("args")
         if call_id:
             event["call_id"] = call_id
+        if kind in {"steering", "steering_notice"} and item.get("message_id"):
+            event["message_id"] = str(item["message_id"])
+            event["steering_status"] = str(item.get("steering_status") or "unconfirmed")
+            if isinstance(item.get("metadata"), dict):
+                event["metadata"] = item["metadata"]
+        if kind == "steering_boundary" and isinstance(item.get("message_ids"), (list, tuple)):
+            event["message_ids"] = [str(key) for key in item["message_ids"]]
         events.append(event)
     return events
 

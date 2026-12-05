@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from functools import partial
@@ -172,7 +171,6 @@ class MiraApp(App[None]):
         self.busy = False
         self.status_state = "starting"
         self.turn_worker: Any | None = None
-        self._queued_prompts: dict[str, deque[str]] = {}
         self.confirming_interrupt = False
         self._waiting_task: Any | None = None
         self._waiting_generation = 0
@@ -242,6 +240,7 @@ class MiraApp(App[None]):
                     ),
                 )
                 yield Workspace(chat, Inspector(lambda key: self.core_session.inspection(key) if self.core_session else None,
+                                                 steer=self._steer_inspection,
                                 tool_output_chars=self.tool_output_chars, embedded=True, id="inspector"))
         yield TelemetryBar(id="telemetry-row")
 
@@ -251,7 +250,7 @@ class MiraApp(App[None]):
         self.set_interval(0.12, self._tick_animations)
         self._set_status(state="starting")
         self._sync_sidebar_visibility()
-        self.query_one(PromptBox).disabled = True
+        self.query_one("#prompt", PromptBox).disabled = True
         if self.prebuilt is not None:
             self._install_state(self.prebuilt)
             self._notify_startup_issues()
@@ -282,12 +281,12 @@ class MiraApp(App[None]):
             self.system_message(f"startup error: {exc}\nerror report: {error_path}", kind="error")
             self.busy = False
             self._set_status(state="error")
-            self.query_one(PromptBox).disabled = False
+            self.query_one("#prompt", PromptBox).disabled = False
             self.action_focus_prompt()
 
     async def _retry_startup(self) -> None:
         """Retry the complete bootstrap after an initial startup failure."""
-        prompt = self.query_one(PromptBox)
+        prompt = self.query_one("#prompt", PromptBox)
         self.busy = True
         self._main_stream_active = False
         prompt.disabled = True
@@ -311,7 +310,7 @@ class MiraApp(App[None]):
         self.ready = True
         self.busy = False
         self._main_stream_active = False
-        prompt = self.query_one(PromptBox)
+        prompt = self.query_one("#prompt", PromptBox)
         prompt.disabled = False
         prompt.set_history(self.application.prompt_history())
         autocomplete = self.query_one(AutocompleteInput)
@@ -352,12 +351,12 @@ class MiraApp(App[None]):
         )
         return error_path
 
-    @on(PromptBox.Submitted)
+    @on(PromptBox.Submitted, "#prompt")
     async def submit_prompt(self, event: PromptBox.Submitted) -> None:
         """Handle submitted prompt text."""
         text = event.value.strip()
         self._refresh_session_view()
-        prompt = self.query_one(PromptBox)
+        prompt = self.query_one("#prompt", PromptBox)
         if not text:
             prompt.value = ""
             self.action_focus_prompt()
@@ -366,11 +365,7 @@ class MiraApp(App[None]):
             if text.startswith("/"):
                 self._notify_busy_action("using that command")
             elif self.busy and prompt.running and self.core_session is not None:
-                if event.queue:
-                    pending = self._queued_prompts.setdefault(self.core_session.id, deque())
-                    pending.append(text)
-                    self.notify(f"{len(pending)} queued for this chat", title="Queue")
-                elif not self.core_session.steer(text):
+                if not self.core_session.steer(event.value):
                     self.notify(
                         "The agent is between executions. Your draft is still in the prompt.",
                         title="Steering unavailable",
@@ -629,13 +624,6 @@ class MiraApp(App[None]):
         previous_goal_state = (previous_goal.get("id"), previous_goal.get("status"))
         try:
             await operation
-            queue = self._queued_prompts.get(self.core_session.id) if self.core_session is not None else None
-            while queue and self.core_session.recovery is None:
-                self.finish_turn()
-                self.waiting_finished()
-                text = queue.popleft()
-                attachments = self.mcp_manager.attachments_from_text(text) if self.mcp_manager is not None else []
-                await self.core_session.prompt(text, attachments=attachments)
             self._set_status(state="ready")
         except asyncio.CancelledError:
             self.finish_turn(cancelled=True)
@@ -660,7 +648,7 @@ class MiraApp(App[None]):
             self.busy = False
             self.finish_turn()
             self.waiting_finished()
-            prompt = self.query_one(PromptBox)
+            prompt = self.query_one("#prompt", PromptBox)
             prompt.set_running(False)
             prompt.disabled = False
             self.action_focus_prompt()
@@ -706,7 +694,7 @@ class MiraApp(App[None]):
         finally:
             self.turn_worker = None
             self.busy = False
-            prompt = self.query_one(PromptBox)
+            prompt = self.query_one("#prompt", PromptBox)
             prompt.disabled = False
             self.action_focus_prompt()
 
@@ -824,7 +812,7 @@ class MiraApp(App[None]):
             if focus_id:
                 self.set_timer(0.05, lambda: self._restore_interaction_focus(focus_id))
             return
-        prompt = self.query_one(PromptBox)
+        prompt = self.query_one("#prompt", PromptBox)
         if not prompt.is_mounted or prompt.disabled:
             return
         prompt.focus()
@@ -921,7 +909,6 @@ class MiraApp(App[None]):
             self.notify("The saved chat no longer exists.", title="History")
             self._refresh_sessions()
             return
-        self._queued_prompts.pop(item.session_id, None)
         if item.session_id == str(self.session.get("id") or ""):
             await self._handle_new_chat()
         else:
@@ -1062,7 +1049,7 @@ class MiraApp(App[None]):
             self.busy = True
             self._main_stream_active = False
             self._set_status(state="running")
-            self.query_one(PromptBox).disabled = True
+            self.query_one("#prompt", PromptBox).disabled = True
             self.turn_worker = self.run_worker(
                 self._run_turn_for_plan_revision(plan, feedback),
                 name="plan-revision",
@@ -1079,7 +1066,7 @@ class MiraApp(App[None]):
             self.busy = True
             self._main_stream_active = False
             self._set_status(state="running")
-            self.query_one(PromptBox).disabled = True
+            self.query_one("#prompt", PromptBox).disabled = True
             self.turn_worker = self.run_worker(
                 self._run_turn_for_plan(plan),
                 name="plan-implementation",
@@ -1091,7 +1078,7 @@ class MiraApp(App[None]):
             self.system_message("kept the current formal work", kind="muted")
             self.busy = False
             self.turn_worker = None
-            self.query_one(PromptBox).disabled = False
+            self.query_one("#prompt", PromptBox).disabled = False
             self.action_focus_prompt()
             return
         await self._run_operation(self.core_session.create_goal(objective), source="tui.goal")
@@ -1136,7 +1123,7 @@ class MiraApp(App[None]):
             self.busy = True
             self._main_stream_active = False
             self._set_status(state="running")
-            self.query_one(PromptBox).disabled = True
+            self.query_one("#prompt", PromptBox).disabled = True
             self.turn_worker = self.run_worker(
                 self._run_goal_revision(value, feedback),
                 name="goal-revision",
@@ -1153,7 +1140,7 @@ class MiraApp(App[None]):
             self.busy = True
             self._main_stream_active = False
             self._set_status(state="running")
-            self.query_one(PromptBox).disabled = True
+            self.query_one("#prompt", PromptBox).disabled = True
             self.turn_worker = self.run_worker(
                 self._run_turn_for_goal(started),
                 name="goal-implementation",
@@ -1408,7 +1395,7 @@ class MiraApp(App[None]):
         self._sync_artifact_button()
         try:
             self.query_one(Workspace).activate("chat")
-            self.query_one(PromptBox).focus()
+            self.query_one("#prompt", PromptBox).focus()
         except NoMatches:
             return
 
@@ -1467,6 +1454,13 @@ class MiraApp(App[None]):
             )
             block.frontend_event = event
 
+    def steering_boundary(self, event: MessageEvent) -> None:
+        if event.session_id == str(self.session.get("id") or ""):
+            self.query_one(ChatLog).steering_boundary(event.message_id, tuple(event.metadata["notices"]))
+
+    def _steer_inspection(self, inspection_id: str, text: str) -> str | None:
+        return self.core_session.steer(text, inspection_id=inspection_id) if self.core_session else None
+
     def command_output(self, renderable: Any) -> None:
         """Write command output to the chat log."""
         self.trace.command_output(renderable)
@@ -1524,7 +1518,7 @@ class MiraApp(App[None]):
         self.busy = True
         self._main_stream_active = False
         self._set_status(state="running")
-        self.query_one(PromptBox).disabled = True
+        self.query_one("#prompt", PromptBox).disabled = True
         self.turn_worker = self.run_worker(
             self._run_turn_for_plan(started),
             name="plan-resume",
@@ -1585,7 +1579,7 @@ class MiraApp(App[None]):
         self.busy = True
         self._main_stream_active = False
         self._set_status(state="running")
-        self.query_one(PromptBox).disabled = True
+        self.query_one("#prompt", PromptBox).disabled = True
         self.turn_worker = self.run_worker(
             self._run_turn_for_goal(started),
             name="goal-resume",
@@ -1792,7 +1786,7 @@ class MiraApp(App[None]):
             await self._handle_reload_command(full_runtime=full_runtime)
             return False
 
-        prompt = self.query_one(PromptBox)
+        prompt = self.query_one("#prompt", PromptBox)
         prompt_was_disabled = prompt.disabled
         self._reload_in_progress = True
         self._sync_interactivity()
@@ -2005,21 +1999,19 @@ class MiraApp(App[None]):
 
     async def _clear_current_chat(self) -> None:
         await self.core_session.clear()
-        self._queued_prompts.pop(self.core_session.id, None)
         self._refresh_session_view(full=True)
         self._render_current_session()
 
     async def _clear_all_chats(self) -> tuple[int, int]:
         active_id = self.core_session.id
         counts = await self.application.clear_history()
-        self._queued_prompts.clear()
         self._activate_core_session(await self.application.open_session(active_id))
         return counts
 
 
     def _clear_prompt_history(self) -> None:
         self.application.clear_prompt_history()
-        self.query_one(PromptBox).set_history([])
+        self.query_one("#prompt", PromptBox).set_history([])
 
 
     def _render_current_session(self) -> None:
@@ -2171,13 +2163,14 @@ class MiraApp(App[None]):
             return
         if (event.state == "turn_started" and self.busy
                 and isinstance(event.detail, dict) and event.detail.get("steering")):
-            prompt = self.query_one(PromptBox)
+            prompt = self.query_one("#prompt", PromptBox)
             prompt.set_running(True)
             prompt.disabled = False
             if prompt.is_on_screen and not self.query_one(PromptPanel).active and len(self.screen_stack) == 1:
                 prompt.focus()
         elif event.state in {"ready", "cancelling"}:
-            self.query_one(PromptBox).set_running(False)
+            self.query_one("#prompt", PromptBox).set_running(False)
+            self.query_one(Inspector).refresh_steering()
         state = {"turn_started": "running", "cancelling": "cancelling", "ready": "ready"}.get(event.state)
         if state is not None and not (state == "ready" and self.status_state == "error"):
             self._set_status(state=state)
@@ -2553,7 +2546,7 @@ class MiraApp(App[None]):
 
     def _show_inspector(self, inspector: Inspector) -> None:
         """Reuse the established viewport and focus transition for live inspection."""
-        self.run_worker(self._open_inspector_tab(inspector.query_one("#inspector-log", ChatLog)), name="open-inspector")
+        self.run_worker(self._open_inspector_tab(inspector.focus_target), name="open-inspector")
 
     async def _open_inspector_tab(self, focus_target: Any) -> None:
         await self.query_one(Workspace).open_inspector()
@@ -2609,7 +2602,7 @@ class MiraApp(App[None]):
             return
         try:
             inspector = self.query_one(Inspector)
-            prompt = self.query_one(PromptBox)
+            prompt = self.query_one("#prompt", PromptBox)
             workspace = self.query_one(Workspace)
         except NoMatches:
             return
@@ -3073,7 +3066,7 @@ class MiraApp(App[None]):
     ) -> Any:
         """Wait for one prompt while preserving its prior input availability."""
         self.query_one(Workspace).activate("chat")
-        prompt = self.query_one(PromptBox)
+        prompt = self.query_one("#prompt", PromptBox)
         was_disabled = prompt.disabled
         prompt.disabled = True
         try:
@@ -3397,7 +3390,7 @@ class MiraApp(App[None]):
             return
         self._reload_in_progress = True
         self._sync_interactivity()
-        prompt = self.query_one(PromptBox)
+        prompt = self.query_one("#prompt", PromptBox)
         disabled = prompt.disabled
         prompt.disabled = True
         try:
@@ -3478,7 +3471,7 @@ class MiraApp(App[None]):
         """Upload local files through the current project backend and insert refs."""
         references, failures = await self.core_session.upload_files(paths)
         if references:
-            self.query_one(PromptBox).insert_file_references(references)
+            self.query_one("#prompt", PromptBox).insert_file_references(references)
         if failures:
             self.system_message(
                 "Could not add " + "; ".join(failures),
@@ -3644,7 +3637,7 @@ class MiraApp(App[None]):
             self.system_message("session switching needs the core application", kind="warning")
             return
 
-        prompt = self.query_one(PromptBox)
+        prompt = self.query_one("#prompt", PromptBox)
         prompt.disabled = True
         self.busy = True
         self._set_status(state="running")
@@ -3791,7 +3784,7 @@ class MiraApp(App[None]):
 
     def _record_prompt_history(self, text: str) -> None:
         """Remember submitted prompt text and persist it for normal app runs."""
-        self.query_one(PromptBox).remember(text)
+        self.query_one("#prompt", PromptBox).remember(text)
         if not self.persist_prompt_history or self.application is None:
             return
         try:

@@ -75,7 +75,9 @@ class MiraSession:
             return None
         live = self._inspections.get(inspection_id)
         if live is not None:
-            return deepcopy(live)
+            snapshot = deepcopy(live)
+            snapshot.steerable = self.can_steer(inspection_id)
+            return snapshot
         try:
             saved = self.application.store.read(self.application.store.path(self.id))
         except FileNotFoundError:
@@ -183,11 +185,23 @@ class MiraSession:
     def id(self) -> str:
         return str(self.record.get("id") or "")
 
-    def steer(self, text: str) -> str | None:
-        """Submit to the active main-agent execution and return its receipt ID."""
+    def can_steer(self, inspection_id: str) -> bool:
+        """Report whether a native Inspector execution currently accepts input."""
+        item = self._inspections.get(inspection_id)
+        return bool(
+            self.runtime_state == "running" and item and item.namespace
+            and item.status in {"RUNNING", "WAITING"} and self._steering.active(item.namespace)
+        )
+
+    def steer(self, text: str, *, inspection_id: str = "") -> str | None:
+        """Submit to the main agent or one active native Inspector execution."""
         if self.runtime_state != "running":
             return None
-        return self._steering.submit(text)
+        if not inspection_id:
+            return self._steering.submit(text)
+        if self.can_steer(inspection_id):
+            return self._steering.submit(text, self._inspections.get(inspection_id).namespace)
+        return None
 
     async def prompt(self, text: str, **kwargs: Any) -> Any:
         """Execute one complete ACT/PLAN/Goal workflow through the MIRA API."""

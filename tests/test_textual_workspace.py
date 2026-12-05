@@ -260,10 +260,12 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(app.query_one("#btw-input-shell").parent.styles.padding.left, 1)
                 for width in (110, 80, 200):
                     await pilot.resize_terminal(width, 48)
+                    expected_group = "main" if width < 107 else "right"
+                    await wait_until(lambda: all(workspace.views[key].group == expected_group for key in surfaces))
                     await pilot.pause()
                     for key, surface in surfaces.items():
                         self.assertIs(workspace.views[key].surface, surface)
-                        self.assertEqual(workspace.views[key].group, "main" if width < 107 else "right")
+                        self.assertEqual(workspace.views[key].group, expected_group)
                     if width == 110:
                         self.assertFalse(sidebar.display)
                         self.assertEqual(pane.region.width, 36)

@@ -18,26 +18,32 @@ and omit symlink targets outside the approved scope. Without that privilege,
 the real-symlink case is explicitly skipped; deterministic scope filtering
 still runs.
 
-## Live steering and queuing
+## Live steering
 
 Use a disposable workspace and the configured Gemma 4 12B profile. In the TUI,
 ask for a long numbered list of garden names. After the first lines appear,
 type `Change the response. Reply with only MIRA_LIVE_STEER_44.` and press
-Enter. Type `Now reply with MIRA_NEXT_TURN.` and press Ctrl+G while the agent
-is still running. Expected results:
+Enter. Send a second instruction before the model continues. Expected results:
 
-- The steering bubble shows pending, then incorporated. The provisional
-  response and the revised response appear once each in separate bubbles.
-- The queued message appears as a normal user prompt on the next turn. Shift+Enter
-  still inserts a newline. Autocomplete still handles Enter when open.
+- Each steering bubble appears immediately and shows pending, then incorporated.
+  The provisional response finishes above both receipts. Instructions delivered
+  together share one subsequent Activity and one logical turn.
+- Shift+Enter inserts a newline. Autocomplete handles Enter while it is open.
 - A slash command such as `/settings` stays in the composer while the agent runs.
 
 Request a write in Act with write approval enabled. While the approval is
 pending, focus the composer and steer with `After the write, tell me its path.`
 Approve the write. The approval is still required, and the steering reaches
 the next model request. Repeat and stop with Alt+Q before approving. The
-steering bubble shows undelivered, including after reopening the chat. On
+steering bubble shows cancelled when the checkpoint confirms it was undelivered.
+If the checkpoint is unavailable it shows delivery unconfirmed. On
 resume, the original approval is shown and the cancelled steering is absent.
+
+Delegate two tasks to the same native subagent. Open the first live Inspector,
+steer it, type an unsent draft, and switch to the second. The draft clears and
+the second composer steers its own execution. A completed child or a rubric
+evaluator opens without the composer. The parent shows one attributed system
+notification per steered child before continuing with the native task results.
 
 Run the standalone probes from the configured workspace to check FIFO
 delivery, native after-model continuation, and parent and child isolation.
@@ -46,6 +52,7 @@ delivery, native after-model continuation, and parent and child isolation.
 python tests/probes/mira_steering_probe.py
 python tests/probes/mira_steering_after_model_probe.py
 python tests/probes/mira_steering_subagent_probe.py
+python tests/probes/mira_steering_parent_notification_probe.py --scripted-parent
 ```
 
 ## Transient Plan/Act transitions

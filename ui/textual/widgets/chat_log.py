@@ -415,16 +415,36 @@ class ChatLog(VerticalScroll):
     ) -> Static:
         label = {
             "pending": "pending", "incorporated": "incorporated",
-            "undelivered": "undelivered", "unconfirmed": "delivery unconfirmed",
+            "undelivered": "undelivered", "cancelled": "cancelled",
+            "unconfirmed": "delivery unconfirmed",
         }.get(status, status)
         title = f"steer · {label}"
         block = self._steering_blocks.get(message_id)
         if block is None:
+            # Keep any response already in progress inside the preceding Activity.
+            if self._activity_turn is not None and not self._activity_turn.is_attached:
+                self.mount(self._activity_turn)
             block = self._add_block(title, Text(text), "message user steering", created_at=created_at)
             self._steering_blocks[message_id] = block
         else:
             block.border_title = title
         return block
+
+    def steering_boundary(self, identity: str, notices: tuple[str, ...] = ()) -> None:
+        """Close one Activity segment and retain the same logical turn."""
+        self.finish_stream_phase()
+        self.hide_waiting()
+        previous = self._activity_turn
+        if previous is not None:
+            previous.finish()
+            self._turns[f"{previous.turn_id}:{identity}"] = self._turns.pop(previous.turn_id)
+            self._activity_turn = None
+        for text in notices:
+            self._add_block("system · subagent steering", Text(text), "message system")
+        if previous is not None:
+            self.begin_turn(previous.turn_id, historical=self._restoring)
+            if not self._restoring:
+                self.mount(self._activity_turn)
 
     def workflow_started(
         self,
@@ -646,7 +666,10 @@ class ChatLog(VerticalScroll):
         retained_id = str(retained.get("id") or "") if isinstance(retained, dict) else ""
         retained_goal = session.get("current_goal")
         retained_goal_id = str(retained_goal.get("id") or "") if isinstance(retained_goal, dict) else ""
-        for event in session.get("events", ()):
+        events = session.get("events", ())
+        notices = {item.get("message_id"): item["text"] for item in events
+                   if item["type"] == "steering_notice" and item.get("status") == "incorporated"}
+        for event in events:
             turn_id = str(event.get("turn_id") or "")
             self._activity_turn = None
             if turn_id:
@@ -660,6 +683,9 @@ class ChatLog(VerticalScroll):
                     str(event.get("message_id") or event["id"]), event["text"],
                     event["status"], created_at=created_at,
                 )
+            elif event_type == "steering_boundary":
+                messages = event.get("message_ids", ())
+                self.steering_boundary(str(event["id"]), tuple(notices[key] for key in messages if key in notices))
             elif event_type == "assistant":
                 self.assistant_message(event["text"], created_at=created_at)
             elif event_type == "reasoning":

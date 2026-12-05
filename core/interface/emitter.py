@@ -109,6 +109,12 @@ class FrontendEmitter:
             **self._identity(**identity),
         ))
 
+    def steering_boundary(self, notices: list[str], **identity: Any) -> None:
+        self.frontend.emit(MessageEvent(
+            phase="steering_boundary",
+            **self._identity(**identity, metadata={"notices": tuple(notices)}),
+        ))
+
     def reasoning_delta(
         self,
         delta: str,

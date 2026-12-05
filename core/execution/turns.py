@@ -260,8 +260,10 @@ async def run_user_turn(
             session,
             store,
             inspections,
+            thread_id=thread_id,
         )
         poller = asyncio.create_task(poll_compactions(phase_recorder, phase_agent, thread_id))
+        cancelled = False
         try:
             phase_messages = invocation_messages(request_text, supplied_messages)
             transition = mode.get("mode_transition")
@@ -317,8 +319,12 @@ async def run_user_turn(
                         execution_context = replace(execution_context, mode_transition=dict(transition))
                     if steering is not None and isinstance(execution_context, (MiraContext, PlanningToolContext)):
                         execution_context = replace(
-                            execution_context, steering=steering.start(phase_recorder, emitter, thread_id),
+                            execution_context, steering=steering.start(
+                                phase_recorder, emitter, thread_id, inspections, recovering=resuming,
+                            ),
                         )
+                        if resuming:
+                            await steering.confirm_recovered_notices(phase_agent, thread_id)
                 phase_result = await selected_runner(
                     agent=phase_agent,
                     text=request_text,
@@ -340,6 +346,7 @@ async def run_user_turn(
                 if transition and transition.get("thread_id") == thread_id and mode.get("mode_transition") == transition:
                     mode["mode_transition"] = None
         except asyncio.CancelledError:
+            cancelled = True
             recording_emitter.stop_active_tools("cancelled")
             await sync_compaction_safely(phase_recorder, phase_agent, thread_id)
             phase_recorder.interrupted("turn interrupted before completion")
@@ -362,7 +369,7 @@ async def run_user_turn(
         finally:
             try:
                 if steering is not None:
-                    await steering.finish(phase_agent, thread_id)
+                    await steering.finish(phase_agent, thread_id, cancelled=cancelled)
             finally:
                 recording_emitter.close()
                 poller.cancel()

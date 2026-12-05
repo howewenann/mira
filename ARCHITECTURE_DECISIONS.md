@@ -1077,11 +1077,11 @@ recall, migration, or execution completion rules change.
 
 ## Live steering
 
-A MIRA prompt opens an inbox for each active native graph execution. Calls to
-`MiraSession.steer()` target that execution's main agent. The runtime context
-carries its router through approval resumes and native delegation. A child
-uses its exact graph namespace, which includes the task instance identity.
-Child inboxes need to be opened explicitly.
+A MIRA prompt opens a router shared by the main graph and its native subagents.
+`MiraSession.steer()` accepts the main chat or an active Inspector identity.
+The Inspector identity resolves to the exact LangGraph execution namespace,
+including the task instance, and the runtime context carries the router
+through approval resumes and delegation.
 
 `SteeringMiddleware` inserts uniquely identified human messages in receipt
 order before a model call. Its after-model hook requests another model
@@ -1089,16 +1089,19 @@ iteration for a terminal text response with pending steering. Replies with
 tool calls, structured results, and existing routing continue through their
 normal lifecycle. The current approval or review still needs its own answer.
 
-MIRA marks a steering receipt incorporated when a native graph state snapshot
-contains its message ID. Receipt and status share one transcript entry. On
-completion or cancellation, MIRA checks the checkpoint for outstanding
-receipts and closes the inbox. Cold recovery resolves outstanding receipt
-statuses against the saved graph state. Undelivered instructions can be sent
-again explicitly. Each model iteration owns its existing streamed reply.
+Receipt and status share one transcript entry. Native state incorporation
+updates the receipt. Ordered model-stream markers split the Activity at the
+next output, so overlapping response text stays in the preceding Activity
+without changing the logical turn. Cancellation distinguishes an instruction
+known to be undelivered from one whose checkpoint could not be verified.
 
-Textual holds queued prompts in memory for the chat that received them and
-sends them in order after a successful turn. The underlying session steering
-API uses the live graph only.
+On native child completion, confirmed instructions go to its immediate
+parent's inbox in one attributed notification. The exact execution namespace
+derives a stable notification ID. Native task output and checkpoint artifacts
+continue through the task tool. The notification carries explicit metadata
+and appears as a system bubble at the parent's Activity boundary. Recovery
+can reconcile receipts and restore outstanding automatic notifications for
+the interrupted turn.
 
 **Where to check:** [steering middleware](agent/middleware/steering.py),
 [execution inboxes](agent/execution/steering.py), and

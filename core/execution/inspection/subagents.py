@@ -10,6 +10,7 @@ from typing import Any, Callable
 from langgraph.stream import ProtocolEvent, StreamTransformer
 
 from agent.middleware.code_interpreter import EVAL_SUBAGENT_ROW_METADATA
+from agent.execution.steering import STEERING_ID_PREFIX, SteeringRouter
 from core.context.usage import field as value_field
 from core.execution.inspection.live import InspectionEvent, LiveInspectionStore
 from core.execution.streams.messages import consume_messages
@@ -126,12 +127,15 @@ async def capture_child_streams(
     *,
     tool_renderer: Any | None = None,
     result: Any | None = None,
+    steering_boundary: Callable[[list[str]], None] | None = None,
 ) -> None:
     """Observe native scoped projections without owning child lifecycle."""
     consumers = []
     messages = getattr(subagent, "messages", None)
     if messages is not None:
-        consumers.append(consume_messages(messages, capture, render_normal_tools=False))
+        consumers.append(consume_messages(
+            messages, capture, render_normal_tools=False, steering_boundary=steering_boundary,
+        ))
     tool_calls = getattr(subagent, "tool_calls", None)
     if tool_calls is not None:
         consumers.append(
@@ -163,12 +167,13 @@ class SubagentInspectionCoordinator:
         store: LiveInspectionStore | None,
         result: Any | None = None,
         renderer: Any | None = None,
-        *, recovering: bool = False,
+        *, recovering: bool = False, steering: SteeringRouter | None = None,
     ) -> None:
         self.store = store
         self.result = result
         self.renderer = renderer
         self.recovering = recovering
+        self.steering = steering
         self._inspection_by_row: dict[str, str] = {}
         self._eval_task_call_ids: set[str] = set()
         self._native_row_by_trigger: dict[str, str] = {}
@@ -530,6 +535,8 @@ class SubagentInspectionCoordinator:
         messages = values.get("messages") if isinstance(values, dict) else None
         if not namespace or not isinstance(messages, list) or not messages:
             return
+        if self.steering is not None and (inbox := self.steering.inbox("|".join(namespace))) is not None:
+            inbox.acknowledge(messages)
         self._pending_snapshots[namespace] = messages
         workflow_inspection_id = self._workflow_inspection_for_namespace(namespace)
         if not workflow_inspection_id:
@@ -1026,6 +1033,12 @@ class SubagentInspectionCoordinator:
                 for event in _inspection_events_from_message(message):
                     self.store.append(inspection_id, event)
         self._message_counts[namespace] = len(messages)
+        if self.steering is not None:
+            scope = "|".join(namespace)
+            if self.steering.inbox(scope) is not None:
+                self.store.bind_namespace(inspection_id, scope)
+                ids = [str(value_field(message, "id") or "") for message in messages]
+                self.steering.present(scope, [key for key in ids if key.startswith(STEERING_ID_PREFIX)])
 
     def _emit_protocol_assistant(
         self,

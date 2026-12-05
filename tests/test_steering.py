@@ -15,7 +15,7 @@ from langchain.agents.middleware.types import AgentMiddleware, hook_config
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from agent.execution.context import MiraContext
-from agent.execution.steering import SteeringRouter
+from agent.execution.steering import STEERING_NOTICE, SteeringRouter
 from agent.middleware.steering import SteeringMiddleware
 from config.metadata import ModelMetadata
 from config.settings import normalize_settings
@@ -87,6 +87,40 @@ class InboxTests(unittest.TestCase):
         first.close()
         self.assertEqual(events[2:], [(identity, "incorporated") for identity in ids])
         self.assertIsNone(first.submit("late"))
+
+    def test_only_direct_instructions_reach_the_immediate_parent(self):
+        router = SteeringRouter(on_child_status=lambda *_: None)
+        root = router.open("", lambda *_: None)
+        parent = router.child("tools:parent|1")
+        child_scope = "tools:parent|1|tools:child"
+        child = router.child(child_scope)
+        first = child.submit("  first\nline  ")
+        child.submit("second")
+        confirmed = child.pending([])
+        child.submit("unincorporated")
+        router.complete_child(child_scope, "worker", confirmed)
+        router.complete_child(child_scope, "worker", confirmed)
+        self.assertEqual(root.pending([]), [])
+        notice, = parent.pending([])
+        self.assertEqual(notice.additional_kwargs[STEERING_NOTICE]["namespace"], child_scope)
+        self.assertTrue(notice.content.endswith("\n\n  first\nline  \n\nsecond"))
+        self.assertNotIn(first, notice.content)
+        parent.submit("parent instruction")
+        router.complete_child("tools:parent|1", "parent", parent.pending([]))
+        top_notice, = root.pending([])
+        self.assertTrue(top_notice.content.endswith("\n\nparent instruction"))
+        self.assertNotIn("first\nline", top_notice.content)
+
+    def test_unverified_cancellation_is_distinct_from_confirmed_cancellation(self):
+        statuses = []
+        router = SteeringRouter()
+        first = router.open("", lambda _, status: statuses.append(status))
+        other = router.open("child", lambda _, status: statuses.append(status))
+        first.submit("unknown")
+        other.submit("confirmed unsent")
+        first.close(confirmed=False, cancelled=True)
+        other.close(cancelled=True)
+        self.assertEqual(statuses, ["pending", "pending", "unconfirmed", "cancelled"])
 
 
 class SessionSteeringTests(unittest.IsolatedAsyncioTestCase):
@@ -207,12 +241,12 @@ class SessionSteeringTests(unittest.IsolatedAsyncioTestCase):
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-        self.assertIn((pending, "undelivered"), frontend.status_log())
+        self.assertIn((pending, "cancelled"), frontend.status_log())
         self.assertFalse((app.workspace / "recovered.txt").exists())
 
         # Simulate a crash after receipt was saved but before the UI status update.
         event = next(item for item in session.record["events"] if item.get("message_id") == pending)
-        self.assertEqual(event["status"], "undelivered")
+        self.assertEqual(event["status"], "cancelled")
         event["status"] = "pending"
         app.store.save(session.record)
         session = await app.open_session(session.id)
@@ -269,8 +303,143 @@ class SessionSteeringTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Recovery attempts exhausted", result.final_text)
         self.assertIn((pending, "undelivered"), frontend.status_log())
 
+    async def test_eval_native_child_uses_its_inspector_scope_and_preserves_eval_output(self):
+        from langchain_core.tools import tool
+
+        from agent.middleware.code_interpreter import InspectableCodeInterpreterMiddleware
+
+        running, release = asyncio.Event(), asyncio.Event()
+
+        @tool
+        async def lookup() -> str:
+            """Wait for steering before returning an ordinary lookup result."""
+            running.set()
+            await release.wait()
+            return "lookup complete"
+
+        parent = GatedModel(responses=[
+            AIMessage(content="", tool_calls=[{
+                "name": "eval",
+                "args": {"code": "await task({description: 'Inspect via Eval', subagentType: 'worker'})"},
+                "id": "eval",
+            }]),
+            AIMessage(content="Parent complete."),
+        ])
+        child = GatedModel(responses=[
+            AIMessage(content="", tool_calls=[{"name": "lookup", "args": {}, "id": "lookup"}]),
+            AIMessage(content="worker complete"),
+        ])
+        app, session, frontend = await self.start_mira(parent)
+        self.enterContext(patch.object(app, "_refresh_model", AsyncMock()))
+        graph = create_deep_agent(
+            model=parent, context_schema=MiraContext, checkpointer=session.checkpointer,
+            middleware=[SteeringMiddleware(), InspectableCodeInterpreterMiddleware(mode="call")],
+            subagents=[{
+                "name": "worker", "description": "Eval worker", "model": child,
+                "tools": [lookup], "middleware": [SteeringMiddleware()],
+            }],
+        )
+        graph.mira_context_factory = lambda: MiraContext({}, {})
+        session.agent = graph
+        task = asyncio.create_task(session.prompt("Delegate in Eval."))
+        try:
+            await wait_for(running)
+            async with asyncio.timeout(5):
+                while not (targets := [row for row in session.inspections() if session.can_steer(row["inspection_id"])]):
+                    await asyncio.sleep(0.01)
+            target, = targets
+            receipt = session.steer("Use the result.", inspection_id=target["inspection_id"])
+            self.assertIsNotNone(receipt)
+            release.set()
+            result = await asyncio.wait_for(task, timeout=8)
+        finally:
+            release.set()
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self.assertEqual(result.final_text, "Parent complete.")
+        self.assertEqual(result.tool_results, ["<result>worker complete</result>"])
+        inspection = session.inspection(target["inspection_id"])
+        self.assertEqual([event.steering_status for event in inspection.events if event.message_id == receipt],
+                         ["incorporated"])
+        self.assertFalse(inspection.steerable)
+        self.assertEqual(
+            [notice for event in frontend.events if isinstance(event, MessageEvent)
+             and event.phase == "steering_boundary" for notice in event.metadata["notices"]][0].split("\n\n")[-1],
+            "Use the result.",
+        )
+
 
 class NativeSteeringTests(unittest.IsolatedAsyncioTestCase):
+    async def test_completed_child_notice_survives_cold_resume_and_is_injected_once(self):
+        frontend = RecordingFrontend()
+        record = {"events": []}
+        recorder = SessionRecorder(record, SimpleNamespace(save=lambda _: None), "action")
+        emitter = FrontendEmitter(frontend, session_id="session", turn_id="turn")
+        first = SteeringTurn()
+        original = first.start(recorder, emitter, "session")
+        child = original.child("tools:child")
+        child.submit("Keep this exact.")
+        original.complete_child("tools:child", "worker", child.pending([]))
+        notice, = original.inbox().pending([])
+        await first.finish(object(), "session", cancelled=True)
+
+        resumed = SteeringTurn()
+        recovered = resumed.start(recorder, emitter, "session", recovering=True)
+        self.assertEqual([item.id for item in recovered.inbox().pending([])], [notice.id])
+        recovered.inbox().acknowledge([notice])
+        recovered.present("", [notice.id])
+        recovered.present("", [notice.id])
+        self.assertEqual(len([event for event in frontend.events if event.phase == "steering_boundary"]), 1)
+        await resumed.finish(object(), "session")
+
+        reopened = SteeringTurn().start(recorder, emitter, "session", recovering=True)
+        replay = reopened.child("tools:child")
+        replay.submit("Keep this exact.")
+        reopened.complete_child("tools:child", "worker", replay.pending([]))
+        self.assertEqual(reopened.inbox().pending([]), [])
+        self.assertEqual([event["type"] for event in record["events"]], ["steering_notice", "steering_boundary"])
+
+    async def test_failed_child_does_not_forward_confirmed_steering(self):
+        running, release = asyncio.Event(), asyncio.Event()
+        router = SteeringRouter(on_child_status=lambda *_: None)
+        root = router.open("", lambda *_: None)
+
+        async def check_worker(messages):
+            if any(message.content == "Given before failure" for message in messages):
+                raise RuntimeError("child failed after incorporation")
+            running.set()
+            await release.wait()
+
+        model = GatedModel(responses=[AIMessage(content="", tool_calls=[
+            {"name": "task", "args": {"description": "Child", "subagent_type": "worker"}, "id": "work"},
+        ])])
+        graph = create_deep_agent(
+            model=model, context_schema=MiraContext, checkpointer=make_checkpointer(),
+            middleware=[SteeringMiddleware()],
+            subagents=[{
+                "name": "worker", "description": "Independent worker",
+                "model": GatedModel(on_request=check_worker, responses=[AIMessage(content="provisional")]),
+                "middleware": [SteeringMiddleware()],
+            }],
+        )
+        task = asyncio.create_task(graph.ainvoke(
+            {"messages": [HumanMessage("delegate")]}, thread_config("failure"),
+            context=MiraContext({}, {}, steering=router),
+        ))
+        try:
+            await wait_for(running)
+            child_scope, = [scope for scope in router.scopes() if scope]
+            router.inbox(child_scope).submit("Given before failure")
+            release.set()
+            with self.assertRaisesRegex(RuntimeError, "child failed after incorporation"):
+                await asyncio.wait_for(task, timeout=8)
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self.assertEqual(root.pending([]), [])
+
     async def test_late_steering_cannot_override_an_existing_terminal_route(self):
         entered = asyncio.Event()
         release = asyncio.Event()

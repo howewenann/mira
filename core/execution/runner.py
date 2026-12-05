@@ -692,15 +692,17 @@ async def run_turn(
     # request is recovered before approval, while its native child is exposed
     # only by the resumed stream.
     event_renderer = SubagentRequestRenderer(renderer)
+    steering = getattr(planning_context, "steering", None)
     inspection = SubagentInspectionCoordinator(
         inspections,
         result,
         event_renderer,
         recovering=bool(resume_interrupts or resume_incomplete),
+        steering=steering,
     )
     eval_renderer = EvalSubagentRenderer(event_renderer, inspection)
-    steering = getattr(planning_context, "steering", None)
     steering_inbox = steering.inbox() if steering is not None else None
+    recovered_notices = tuple(steering_inbox.unpresented_notices()) if steering_inbox is not None else ()
     always_allowed_tools = always_allowed_tools if always_allowed_tools is not None else set()
 
     if resume_interrupts:
@@ -783,6 +785,8 @@ async def run_turn(
                     result,
                     render_normal_tools=False,
                     invocation_metadata=message_metadata,
+                    steering_boundary=(lambda ids: steering.present("", ids)) if steering is not None else None,
+                    recovered_steering=recovered_notices,
                 ),
                 consume_tool_calls(
                     stream.tool_calls,

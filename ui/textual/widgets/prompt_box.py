@@ -19,13 +19,17 @@ class PromptBox(TextArea):
 
     class Submitted(Message):
         def __init__(
-            self, prompt: "PromptBox", value: str, *, running: bool = False, queue: bool = False,
+            self, prompt: "PromptBox", value: str, *, running: bool = False,
         ) -> None:
             super().__init__()
             self.prompt = prompt
             self.value = value
             self.running = running
-            self.queue = queue
+            self.inspection_id = prompt.inspection_id
+
+        @property
+        def control(self) -> "PromptBox":
+            return self.prompt
 
     class LocalFilesPasted(Message):
         """Explorer files received through an empty Windows paste event."""
@@ -35,17 +39,21 @@ class PromptBox(TextArea):
             self.prompt = prompt
             self.paths = paths
 
-    def __init__(self, **kwargs: object) -> None:
-        super().__init__("", placeholder="prompt", show_line_numbers=False, id="prompt", **kwargs)
+    def __init__(self, *, id: str = "prompt", local_files: bool = True, **kwargs: object) -> None:
+        super().__init__("", placeholder="prompt", show_line_numbers=False, id=id, **kwargs)
+        self.local_files = local_files
         self._history: list[str] = []
         self._history_index: int | None = None
         self._history_draft = ""
         self._untouched_history_entry = False
         self.running = False
+        self.inspection_id = ""
 
     def set_running(self, running: bool) -> None:
         self.running = running
-        hint = "Enter to steer  ·  Ctrl+G to queue  ·  Alt+Q to stop"
+        hint = "Enter to steer  ·  Shift+Enter for newline"
+        if self.id == "prompt":
+            hint += "  ·  Alt+Q to stop"
         self.placeholder = hint if running else "prompt"
         self.tooltip = hint if running else None
 
@@ -95,11 +103,10 @@ class PromptBox(TextArea):
         if callable(completion_handler) and completion_handler(event):
             return
 
-        queue = self.running and event.key == "ctrl+g"
-        if event.key == "enter" or queue:
+        if event.key == "enter":
             event.stop()
             event.prevent_default()
-            self.post_message(self.Submitted(self, self.value, running=self.running, queue=queue))
+            self.post_message(self.Submitted(self, self.value, running=self.running))
             return
 
         if event.key == "shift+enter":
@@ -119,7 +126,7 @@ class PromptBox(TextArea):
 
     async def _on_paste(self, event: events.Paste) -> None:
         """Promote empty Windows CF_HDROP pastes without affecting text paste."""
-        if event.text or sys.platform != "win32" or self.disabled or self.read_only:
+        if not self.local_files or event.text or sys.platform != "win32" or self.disabled or self.read_only:
             # Textual dispatches base handlers automatically; delegate only once.
             event.prevent_default()
             await super()._on_paste(event)

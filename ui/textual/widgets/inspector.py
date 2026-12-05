@@ -1,4 +1,4 @@
-"""Read-only viewport for process-local live inspection transcripts."""
+"""Viewport for live inspection transcripts and scoped steering."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from mira.api import (
     LiveInspection,
 )
 from ui.textual.widgets.chat_log import ChatLog, DEFAULT_TOOL_OUTPUT_CHARS
+from ui.textual.widgets.prompt_box import PromptBox
 
 
 class Inspector(Vertical):
@@ -32,18 +33,22 @@ class Inspector(Vertical):
         self,
         inspection: Callable[[str], LiveInspection | None],
         *,
+        steer: Callable[[str, str], str | None] | None = None,
         tool_output_chars: int = DEFAULT_TOOL_OUTPUT_CHARS,
         embedded: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         self._inspection = inspection
+        self._steer = steer
         self.tool_output_chars = tool_output_chars
         self.embedded = embedded
         self.title = "Inspector"
         self.inspection_id = ""
         self._snapshot: LiveInspection | None = None
         self.workflow_task_id = ""
+        self._steering_notices: dict[str, str] = {}
+        self._prompt: PromptBox | None = None
 
     def compose(self) -> ComposeResult:
         if not self.embedded:
@@ -56,16 +61,50 @@ class Inspector(Vertical):
             classes="inspection-transcript",
         )
 
+    @property
+    def focus_target(self) -> PromptBox | ChatLog:
+        prompt = self._prompt
+        return prompt if prompt is not None and not prompt.disabled else self.query_one(ChatLog)
+
+    def _set_steering(self, available: bool, *, clear: bool = False) -> None:
+        prompt = self._prompt
+        if prompt is None:
+            if not available:
+                return
+            prompt = self._prompt = PromptBox(id="inspector-steer", local_files=False)
+            self.mount(prompt)
+        if clear or not available:
+            prompt.value = ""
+        prompt.inspection_id = self.inspection_id if available else ""
+        prompt.set_running(available)
+        prompt.display = available
+        prompt.disabled = not available
+
+    def refresh_steering(self) -> None:
+        if self.inspection_id:
+            snapshot = self._inspection(self.inspection_id)
+            self._set_steering(bool(self._steer and snapshot and snapshot.steerable))
+
+    @on(PromptBox.Submitted, "#inspector-steer")
+    def submit_steering(self, event: PromptBox.Submitted) -> None:
+        event.stop()
+        if (self._steer is not None and self.inspection_id
+                and event.inspection_id == self.inspection_id and event.value.strip()):
+            if self._steer(self.inspection_id, event.value):
+                event.prompt.value = ""
+
     def open(self, inspection_id: str) -> bool:
         """Replay a detached selection; typed events provide subsequent updates."""
         inspection = self._inspection(inspection_id)
         if inspection is None:
             return False
+        changed_target = self.inspection_id != inspection.id
         self._snapshot = inspection
         self.workflow_task_id = ""
         self.inspection_id = inspection.id
         self._update_header(inspection)
         self._replay()
+        self._set_steering(bool(self._steer and inspection.steerable), clear=changed_target)
         return True
 
     def open_workflow_state(
@@ -78,6 +117,7 @@ class Inspector(Vertical):
         self.inspection_id = ""
         self._snapshot = None
         self.workflow_task_id = ""
+        self._set_steering(False)
         self._set_title(
             f"Inspector · workflow · {name} · Final state"
         )
@@ -90,6 +130,7 @@ class Inspector(Vertical):
         self.inspection_id = ""
         self._snapshot = None
         self.workflow_task_id = str(view.task_id)
+        self._set_steering(False)
         self._set_title(
             f"Inspector · workflow · {view.name}"
         )
@@ -116,10 +157,12 @@ class Inspector(Vertical):
         self.inspection_id = ""
         self._snapshot = None
         self.workflow_task_id = ""
+        self._set_steering(False)
 
     def on_click(self, event: Click) -> None:
         """Give Escape ownership to the Inspector after a non-button click."""
-        if not isinstance(event.widget, Button):
+        widget = event.widget
+        if widget is not None and not isinstance(widget, Button) and self._prompt not in (widget, *widget.ancestors):
             self.query_one("#inspector-log", ChatLog).focus()
 
     @on(Button.Pressed, "#inspector-close")
@@ -140,6 +183,12 @@ class Inspector(Vertical):
                 self._snapshot = inspection
                 self._update_header(inspection)
             self._replay()
+            self.refresh_steering()
+        elif update.operation == "steering":
+            self.refresh_steering()
+        elif update.operation == "tool_call_updated" and update.event is not None:
+            event = update.event
+            self.query_one(ChatLog).tool_call_updated(event.name, event.args, call_id=event.call_id)
         elif update.event is not None:
             self._render_event(update.event)
         if update.operation == "status":
@@ -147,10 +196,12 @@ class Inspector(Vertical):
             if inspection is not None:
                 self._snapshot = inspection
                 self._settle(inspection.status)
+                self._set_steering(bool(self._steer and inspection.steerable))
 
     def _replay(self) -> None:
         log = self.query_one("#inspector-log", ChatLog)
         log.clear_log()
+        self._steering_notices.clear()
         inspection = self._snapshot or self._inspection(self.inspection_id)
         if inspection is None:
             return
@@ -191,6 +242,14 @@ class Inspector(Vertical):
             log.reasoning_delta(event.text)
         elif event.kind == "assistant":
             log.text_delta(event.text)
+        elif event.kind == "steering":
+            log.steering_message(event.message_id, event.text, event.steering_status)
+        elif event.kind == "steering_notice":
+            self._steering_notices[event.message_id] = event.text
+        elif event.kind == "steering_boundary":
+            notices = tuple(self._steering_notices[key] for key in event.message_ids if key in self._steering_notices)
+            if event.message_ids:
+                log.steering_boundary(event.message_ids[0], notices)
         elif event.kind == "tool_call":
             log.tool_call(event.name or "tool", event.args, call_id=event.call_id, start_timing=not log._restoring)
         elif event.kind == "tool_result":

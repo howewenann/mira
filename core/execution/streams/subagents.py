@@ -140,6 +140,9 @@ async def consume_subagent(
     origin = subagent_origin(subagent)
     path = getattr(subagent, "path", ())
     namespace = tuple(str(item) for item in path) if isinstance(path, (list, tuple)) else ()
+    scope = "|".join(namespace)
+    if scope and store is not None:
+        store.bind_namespace(inspection_id, scope)
     metadata = {
         "graph_name": str(getattr(subagent, "graph_name", "") or ""),
     }
@@ -165,6 +168,9 @@ async def consume_subagent(
                 capture,
                 tool_renderer=renderer if store is None else capture,
                 result=coordinator.result,
+                steering_boundary=(
+                    (lambda ids: coordinator.steering.present(scope, ids)) if coordinator.steering is not None else None
+                ),
             ),
             subagent_result(subagent),
         )

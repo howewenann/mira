@@ -22,11 +22,13 @@ class PersistentSubagentRuns:
     def __init__(
         self, renderer: Any, record: dict[str, Any], store: Any,
         inspections: LiveInspectionStore | None = None,
+        *, thread_id: str = "",
     ) -> None:
         self.renderer = renderer
         self.record = record
         self.session_store = store
         self.inspections = inspections
+        self.thread_id = thread_id
         self._metadata: dict[str, dict[str, Any]] = {}
         self._subscriptions: set[str] = set()
         self._pending_snapshots: set[str] = set()
@@ -360,6 +362,8 @@ class PersistentSubagentRuns:
                 "duration_ms": metadata.get("duration_ms"),
                 "output": output,
                 "events": events,
+                "namespace": inspection.namespace,
+                "thread_id": self.thread_id if inspection.namespace else "",
             }
             if status != "RUNNING":
                 candidate["finished_at"] = now
@@ -458,6 +462,7 @@ def inspection_from_run(run: dict[str, Any]) -> LiveInspection:
         title=str(run.get("display_name") or "subagent"),
         inspection_type=str(run.get("inspection_type") or "subagent"),
         status=str(run.get("status") or "CANCELLED"),
+        namespace=str(run.get("namespace") or ""),
         events=[
             InspectionEvent(
                 str(event.get("kind") or ""),
@@ -465,6 +470,10 @@ def inspection_from_run(run: dict[str, Any]) -> LiveInspection:
                 name=str(event.get("name") or ""),
                 args=event.get("args"),
                 call_id=str(event.get("call_id") or ""),
+                message_id=str(event.get("message_id") or ""),
+                steering_status=str(event.get("steering_status") or ""),
+                message_ids=tuple(event.get("message_ids", ())),
+                metadata=dict(event.get("metadata") or {}),
             )
             for event in run.get("events", [])
             if isinstance(event, dict)
@@ -482,6 +491,13 @@ def _event_dict(event: InspectionEvent) -> dict[str, Any]:
         value["args"] = _json_value(event.args)
     if event.call_id:
         value["call_id"] = event.call_id
+    if event.message_id:
+        value["message_id"] = event.message_id
+        value["steering_status"] = event.steering_status
+    if event.message_ids:
+        value["message_ids"] = list(event.message_ids)
+    if event.metadata:
+        value["metadata"] = _json_value(event.metadata)
     return value
 
 

@@ -34,6 +34,9 @@ class TextualFrontend(RendererAdapter):
                 if isinstance(event, RuntimeEvent):
                     if event.kind == "session" and event.state == "turn_started":
                         chat.begin_turn(event.turn_id)
+                elif isinstance(event, MessageEvent) and event.phase == "steering" and event.steering_status != "pending":
+                    # A delivery update belongs to its existing receipt, even after cancellation.
+                    pass
                 elif chat._activity_turn is None or chat._activity_turn.turn_id != event.turn_id:
                     chat.begin_turn(event.turn_id)
         result = super()._call(method, *args, **kwargs)

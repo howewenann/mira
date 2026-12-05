@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from agent.execution.steering import STEERING_ID_PREFIX
@@ -31,6 +31,8 @@ async def consume_messages(
     *,
     render_normal_tools: bool = True,
     invocation_metadata: MessageInvocationMetadata | None = None,
+    steering_boundary: Callable[[list[str]], None] | None = None,
+    recovered_steering: tuple[str, ...] = (),
 ) -> None:
     """Consume coordinator messages and fallback provider tool-call chunks.
 
@@ -38,11 +40,17 @@ async def consume_messages(
     tool/task rendering in the runner. Message-level tool-call chunks are kept
     as a provider fallback for live draft UI when exposed by a chat model.
     """
+    steering_ids = list(recovered_steering)
     async for message in messages:
         identity = message_identity(message, invocation_metadata)
         if identity["message_id"].startswith(STEERING_ID_PREFIX):
+            steering_ids.append(identity["message_id"])
             await _drain_message(message)
             continue
+        if steering_ids:
+            if steering_boundary is not None:
+                steering_boundary(steering_ids)
+            steering_ids = []
         if identity["metadata"].get(EVAL_SUBAGENT_ROW_METADATA):
             await _drain_message(message)
             if result is not None:

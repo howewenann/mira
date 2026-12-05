@@ -99,6 +99,8 @@ class RendererAdapter:
     def _message(self, event: MessageEvent) -> None:
         if event.phase == "steering":
             self._call("steering_message", event, frontend_event=event)
+        elif event.phase == "steering_boundary":
+            self._call("steering_boundary", event, frontend_event=event)
         elif event.phase == "user":
             self._call(
                 "user_message",
