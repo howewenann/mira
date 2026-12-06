@@ -1,6 +1,6 @@
 """Single source of truth for MIRA's package and display version."""
 
-__version__ = "2.15.0"
+__version__ = "2.15.1"
 
 
 def display_version() -> str:
