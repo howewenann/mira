@@ -740,6 +740,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                     continue_boundary.set()
                     await asyncio.wait_for(closed.wait(), timeout=8)
                     self.assertTrue(app.busy)
+                    self.assertFalse(app.core_session.can_steer())
                     prompt.value = "  Keep this exact draft.  "
                     await pilot.press("enter")
                     self.assertEqual(prompt.value, "  Keep this exact draft.  ")
@@ -1060,10 +1061,10 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(message.content.startswith('The user steered subagent "worker" ('))
                     self.assertIn("applies only to that subagent execution.", message.content)
                 self.assertIn(
-                    "Original instruction:\n  A instruction one  \n\nA instruction two\n\n",
+                    "Steering instructions:\n  A instruction one  \n\nA instruction two\n\n",
                     by_scope[targets["Work on A"].namespace].content,
                 )
-                self.assertIn("Original instruction:\nB instruction\nx\n\n",
+                self.assertIn("Steering instruction:\nB instruction\nx\n\n",
                               by_scope[targets["Work on B"].namespace].content)
                 results = [message for message in main_requests[1] if isinstance(message, ToolMessage)]
                 self.assertEqual({message.tool_call_id: message.content for message in results},
@@ -8761,6 +8762,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(panel.display)
                 self.assertEqual(len(buttons), 4)
                 self.assertTrue(buttons[0].has_focus)
+                self.assertTrue(app.query_one("#prompt", PromptBox).disabled)
                 self.assertTrue(all(button.styles.content_align_horizontal == "center" for button in buttons))
                 self.assertTrue(all(button.styles.content_align_vertical == "middle" for button in buttons))
                 self.assertEqual(buttons[0].styles.background, PROMPT_BUTTON_FOCUS_BACKGROUND)

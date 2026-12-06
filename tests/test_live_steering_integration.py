@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
 from textual.color import Color
-from textual.widgets import Static
+from textual.widgets import Button, Static
 
 from agent.execution.steering import STEERING_NOTICE
 from agent.factory import build_agent
@@ -22,7 +22,7 @@ from session.checkpoint import make_checkpointer
 from session.store import SessionStore
 from tests.test_steering import GatedModel
 from tests.test_textual_app import make_app, managed_model_config, renderable_plain, wait_until
-from ui.textual.widgets import ChatLog, Inspector, PromptBox
+from ui.textual.widgets import ChatLog, Inspector, PromptBox, PromptPanel
 from ui.textual.widgets.activity import ActivityDetail, ActivityTurn
 from ui.textual.widgets.workspace import Workspace
 
@@ -75,6 +75,121 @@ class LiveSteeringIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_main_and_one_child_steering_during_parallel_eval(self):
         await self.exercise_tool_steering("eval")
+
+    async def test_main_steering_then_approve_tool(self):
+        await self.exercise_approval_steering("approve")
+
+    async def test_main_steering_then_reject_tool(self):
+        await self.exercise_approval_steering("reject")
+
+    async def test_main_steering_then_cancel_pending_approval(self):
+        await self.exercise_approval_steering("cancel")
+
+    async def exercise_approval_steering(self, decision):
+        """Drive native approval through the same Chat and panel controls as a user."""
+        first_request, release = asyncio.Event(), asyncio.Event()
+        requests = []
+
+        async def capture(messages):
+            requests.append(list(messages))
+            if len(requests) == 1:
+                first_request.set()
+                await release.wait()
+
+        model = GatedModel(on_request=capture, responses=[
+            AIMessage(content="", tool_calls=[{
+                "name": "write_file", "args": {"file_path": "/approved.txt", "content": "ok"},
+                "id": "write-approval",
+            }]),
+            AIMessage(content="Approval handled."),
+        ])
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            target = workspace / "approved.txt"
+            app = steering_test_app(workspace, model)
+            async with app.run_test(size=(115, 40)) as pilot:
+                prompt = app.query_one("#prompt", PromptBox)
+                panel = app.query_one(PromptPanel)
+                chat = app.query_one(ChatLog)
+                start = "Write the file after approval."
+                prompt.value = start
+                await pilot.press("enter")
+                try:
+                    await asyncio.wait_for(first_request.wait(), timeout=8)
+                    prompt.value = "Steer afte"
+                finally:
+                    release.set()
+
+                await wait_until(lambda: panel.active and getattr(app.focused, "id", "") == "prompt-choice-0")
+                self.assertTrue(app.core_session.can_steer())
+                self.assertFalse(prompt.disabled)
+                self.assertEqual(prompt.value, "Steer afte")
+                self.assertFalse(target.exists())
+
+                if decision == "approve":
+                    await pilot.press("e")
+                    await wait_until(lambda: getattr(app.focused, "id", "") == "prompt-panel-editor")
+                    self.assertTrue(prompt.disabled)
+                    self.assertEqual(prompt.value, "Steer afte")
+                    await pilot.press("escape")
+                    await wait_until(lambda: panel.active and getattr(app.focused, "id", "") == "prompt-choice-0")
+                    self.assertFalse(prompt.disabled)
+
+                await pilot.click("#prompt")
+                self.assertTrue(prompt.has_focus)
+                await pilot.press("end", "r", "enter")
+                receipt = chat.query_one(".steering", Static)
+                self.assertIn("Steer after", renderable_plain(receipt))
+                self.assertIn("pending", str(receipt.border_title))
+                self.assertEqual(prompt.value, "")
+                self.assertTrue(prompt.has_focus)
+                self.assertTrue(panel.active)
+                self.assertEqual(len(requests), 1)
+                self.assertFalse(target.exists())
+                prompt.value = "  Keep this unsent draft.  "
+
+                if decision == "cancel":
+                    await pilot.press("alt+q")
+                else:
+                    label = "Allow once" if decision == "approve" else "Reject"
+                    button = next(b for b in panel.query(Button) if str(b.label).startswith(label))
+                    button.focus()
+                    await pilot.press("enter")
+
+                await wait_until(lambda: not app.busy, timeout=8)
+                await pilot.pause()
+                self.assertFalse(panel.active)
+                self.assertFalse(panel.display)
+                self.assertFalse(app.core_session.can_steer())
+                self.assertTrue(prompt.has_focus)
+                self.assertFalse(prompt.running)
+                self.assertEqual(prompt.value, "  Keep this unsent draft.  ")
+                self.assertIs(chat.query_one(".steering", Static), receipt)
+                status = "cancelled" if decision == "cancel" else "incorporated"
+                self.assertIn(status, str(receipt.border_title))
+                event, = [e for e in app.core_session.record["events"] if e["type"] == "steering"]
+                self.assertEqual((event["text"], event["status"]), ("Steer after", status))
+
+                if decision == "cancel":
+                    self.assertEqual(len(requests), 1)
+                    checkpoint = await app.core_session.agent.aget_state({
+                        "configurable": {"thread_id": app.core_session.id},
+                    })
+                    approval, = [interrupt.value for task in checkpoint.tasks for interrupt in task.interrupts]
+                    action, = approval["action_requests"]
+                    self.assertEqual(action["name"], "write_file")
+                    self.assertFalse(target.exists())
+                else:
+                    self.assertEqual(len(requests), 2)
+                    tool_result, = [m for m in requests[-1] if isinstance(m, ToolMessage)]
+                    instruction, = [m for m in requests[-1] if m.id == event["message_id"]]
+                    self.assertEqual(tool_result.tool_call_id, "write-approval")
+                    self.assertLess(requests[-1].index(tool_result), requests[-1].index(instruction))
+                    if decision == "approve":
+                        self.assertEqual(target.read_text(encoding="utf-8"), "ok")
+                    else:
+                        self.assertIn("rejected", str(tool_result.content).lower())
+                        self.assertFalse(target.exists())
 
     async def test_steering_without_subsequent_output_does_not_mount_an_empty_activity(self):
         first_request, release = asyncio.Event(), asyncio.Event()
@@ -226,7 +341,7 @@ class LiveSteeringIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     notice, = [message for message in parent_request if STEERING_NOTICE in message.additional_kwargs]
                     self.assertIn("has already been incorporated and applies only to that subagent execution.", notice.content)
                     self.assertIn("Do not redelegate solely because of this notification.", notice.content)
-                    self.assertIn(f"Original instruction:\n{target_message}\n\n", notice.content)
+                    self.assertIn(f"Steering instruction:\n{target_message}\n\n", notice.content)
                     result, = [message for message in parent_request if isinstance(message, ToolMessage)]
                     self.assertLess(parent_request.index(result), parent_request.index(notice))
                     self.assertIn("Revised person name.", result.content)

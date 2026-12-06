@@ -2881,6 +2881,7 @@ class MiraApp(App[None]):
                         action_title(action),
                         action_preview(action),
                         action_choices(interrupt, action, index),
+                        allow_steering=True,
                     )
                     if answer is None:
                         continue
@@ -3010,6 +3011,7 @@ class MiraApp(App[None]):
         choices: list[tuple[str, str]],
         *,
         vertical: bool = False,
+        allow_steering: bool = False,
     ) -> str | None:
         """Show a choice prompt in the main window."""
         return await self._with_prompt_lock(
@@ -3018,7 +3020,8 @@ class MiraApp(App[None]):
                 message,
                 choices,
                 vertical=vertical,
-            )
+            ),
+            allow_steering=allow_steering,
         )
 
     async def _prompt_text(
@@ -3030,7 +3033,7 @@ class MiraApp(App[None]):
     ) -> str | None:
         """Show a text prompt in the main window."""
         if foreground_owned:
-            return await self._wait_with_prompt_disabled(
+            return await self._wait_for_prompt_panel(
                 lambda: self.query_one(PromptPanel).ask_text(title, message)
             )
         return await self._with_prompt_lock(
@@ -3057,21 +3060,27 @@ class MiraApp(App[None]):
             )
         )
 
-    async def _with_prompt_lock(self, prompt_waiter: Callable[[], Awaitable[Any]]) -> Any:
-        """Disable the prompt box while an in-window prompt is active."""
+    async def _with_prompt_lock(
+        self, prompt_waiter: Callable[[], Awaitable[Any]], *, allow_steering: bool = False,
+    ) -> Any:
+        """Serialize the panel interaction and manage composer access."""
         return await self.foreground_interrupt(
-            lambda: self._wait_with_prompt_disabled(prompt_waiter)
+            lambda: self._wait_for_prompt_panel(prompt_waiter, allow_steering=allow_steering)
         )
 
-    async def _wait_with_prompt_disabled(
+    async def _wait_for_prompt_panel(
         self,
         prompt_waiter: Callable[[], Awaitable[Any]],
+        *,
+        allow_steering: bool = False,
     ) -> Any:
         """Wait for one prompt while preserving its prior input availability."""
         self.query_one(Workspace).activate("chat")
         prompt = self.query_one("#prompt", PromptBox)
         was_disabled = prompt.disabled
-        prompt.disabled = True
+        if not (allow_steering and prompt.running and self.core_session is not None
+                and self.core_session.can_steer()):
+            prompt.disabled = True
         try:
             return await prompt_waiter()
         finally:

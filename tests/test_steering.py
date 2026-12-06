@@ -120,7 +120,7 @@ class InboxTests(unittest.TestCase):
         self.assertEqual(
             notice.content,
             f'The user steered subagent "worker" ({identity}) during execution.\n\n'
-            "Original instruction:\n  first\nline  \n\nsecond\n\n"
+            "Steering instructions:\n  first\nline  \n\nsecond\n\n"
             "This instruction has already been incorporated and applies only to that subagent execution. "
             "Use its returned result and continue your task. Do not redelegate solely because of this notification.",
         )
@@ -128,7 +128,7 @@ class InboxTests(unittest.TestCase):
         parent.submit("parent instruction")
         router.complete_child("tools:parent|1", "parent", parent.pending([]))
         top_notice, = root.pending([])
-        self.assertIn("\n\nOriginal instruction:\nparent instruction\n\n", top_notice.content)
+        self.assertIn("\n\nSteering instruction:\nparent instruction\n\n", top_notice.content)
         self.assertNotIn("first\nline", top_notice.content)
 
     def test_unverified_cancellation_is_distinct_from_confirmed_cancellation(self):
@@ -385,7 +385,7 @@ class SessionSteeringTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(inspection.steerable)
         notice, = [notice for event in frontend.events if isinstance(event, MessageEvent)
                    and event.phase == "steering_boundary" for notice in event.metadata["notices"]]
-        self.assertIn("\n\nOriginal instruction:\nUse the result.\n\n", notice)
+        self.assertIn("\n\nSteering instruction:\nUse the result.\n\n", notice)
 
 
 class NativeSteeringTests(unittest.IsolatedAsyncioTestCase):

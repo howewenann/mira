@@ -163,11 +163,12 @@ class SteeringRouter:
             return
         identity = sha256(namespace.encode()).hexdigest()[:16]
         body = "\n\n".join(str(message.content) for message in instructions)
+        label = "Steering instruction" if len(instructions) == 1 else "Steering instructions"
         target.enqueue(HumanMessage(
             id=f"{STEERING_ID_PREFIX}notice-{identity}",
             content=(
                 f'The user steered subagent "{name}" ({identity}) during execution.\n\n'
-                f"Original instruction:\n{body}\n\n"
+                f"{label}:\n{body}\n\n"
                 "This instruction has already been incorporated and applies only to that subagent execution. "
                 "Use its returned result and continue your task. Do not redelegate solely because of this notification."
             ),

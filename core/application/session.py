@@ -185,11 +185,15 @@ class MiraSession:
     def id(self) -> str:
         return str(self.record.get("id") or "")
 
-    def can_steer(self, inspection_id: str) -> bool:
-        """Report whether a native Inspector execution currently accepts input."""
+    def can_steer(self, inspection_id: str = "") -> bool:
+        """Report whether Main or the selected native execution accepts steering."""
+        if self.runtime_state != "running":
+            return False
+        if not inspection_id:
+            return self._steering.active()
         item = self._inspections.get(inspection_id)
         return bool(
-            self.runtime_state == "running" and item and item.namespace
+            item and item.namespace
             and item.status in {"RUNNING", "WAITING"} and self._steering.active(item.namespace)
         )
 

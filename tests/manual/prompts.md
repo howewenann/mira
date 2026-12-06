@@ -34,12 +34,18 @@ Enter. Send a second instruction before the model continues. Expected results:
 - A slash command such as `/settings` stays in the composer while the agent runs.
 
 Request a write in Act with write approval enabled. While the approval is
-pending, focus the composer and steer with `After the write, tell me its path.`
-Approve the write. The approval is still required, and the steering reaches
-the next model request. Repeat and stop with Alt+Q before approving. The
-steering bubble shows cancelled when the checkpoint confirms it was undelivered.
-If the checkpoint is unavailable it shows delivery unconfirmed. On
-resume, the original approval is shown and the cancelled steering is absent.
+pending, focus the composer and press Enter to steer with
+`After the approval decision, report the file path.` The steering receipt
+shows pending, the approval buttons remain available, and the file is still
+absent. Leave an unsent draft, then choose **Allow once**. Repeat with
+**Reject** and confirm the file is only written when allowed. In both cases
+the steering reaches the next model request and the unsent draft stays in the
+composer.
+
+Repeat and press Alt+Q before choosing an approval response. The steering
+receipt shows cancelled when the checkpoint confirms it was undelivered. If
+the checkpoint is unavailable it shows delivery unconfirmed. On resume, the
+original approval is shown and the cancelled steering is absent.
 
 Delegate two tasks to the same native subagent. Open the first live Inspector,
 steer it, type an unsent draft, and switch to the second. The draft clears and
@@ -53,9 +59,9 @@ send a main-chat instruction and steer just one child in Inspector. The
 original Activity keeps its reasoning and Eval entry. The receipts appear
 immediately and update in place. After Eval completes, the parent shows one
 blue info notification identifying the completed child and quoting its exact
-steering. A subsequent Activity shows the parent response based on both
-results. Reopen the session and verify the same ordering in Chat and the
-child Inspector.
+steering under `Steering instruction:` or `Steering instructions:`. A subsequent
+Activity shows the parent response based on both results. Reopen the session
+and verify the same ordering in Chat and the child Inspector.
 
 If Enter is pressed after steering closes, the draft stays in the composer.
 It becomes a new prompt only after you explicitly submit it again. Use
@@ -69,6 +75,7 @@ delivery, native completion routing, and parent and child isolation.
 python tests/probes/mira_steering_probe.py
 python tests/probes/mira_steering_after_model_probe.py
 python tests/probes/mira_steering_completion_probe.py --require-complete
+python -m tests.probes.mira_steering_approval_probe --direct
 python tests/probes/mira_steering_subagent_probe.py
 python tests/probes/mira_steering_parent_notification_probe.py --scripted-parent
 ```
