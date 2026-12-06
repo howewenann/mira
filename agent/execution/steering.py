@@ -96,8 +96,11 @@ class SteeringInbox:
                     and message.additional_kwargs.get(STEERING_NAMESPACE) == self.namespace):
                 self._incorporated.setdefault(message.id, message)
 
-    def close(self, *, confirmed: bool = True, cancelled: bool = False) -> None:
+    def close(
+        self, *, messages: Sequence[BaseMessage] = (), confirmed: bool = True, cancelled: bool = False,
+    ) -> None:
         self._closed = True
+        self.acknowledge(messages)
         status: SteeringStatus = (
             "unconfirmed" if not confirmed else ("cancelled" if cancelled else "undelivered")
         )
@@ -145,8 +148,8 @@ class SteeringRouter:
         inbox = self.inbox(namespace)
         if not namespace or inbox is None or not inbox.active or self.on_child_status is None or self._closing:
             return
+        inbox.close(messages=messages)
         instructions = inbox.direct_instructions(messages)
-        inbox.close()
         if self.on_child_active is not None:
             self.on_child_active(namespace)
         if not instructions:

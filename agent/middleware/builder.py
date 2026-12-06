@@ -65,8 +65,8 @@ def build_agent_middleware(
     summarization_tool_middleware = MiraCompactionMiddleware(summarization_middleware)
     middleware: list[Any] = [
         *build_repeated_tool_call_middleware(settings),
-        # After-model hooks run in reverse order. Honor correction and rubric
-        # routing before using steering to extend an otherwise final response.
+        # After hooks run in reverse registration order. Continuation hooks
+        # must run before steering commits the execution to completion.
         SteeringMiddleware(),
         *([TodoListMiddleware()] if planning_todos_enabled(settings) else []),
         summarization_middleware,

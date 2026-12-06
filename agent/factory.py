@@ -451,8 +451,12 @@ def subagents_with_execution_context(subagents: list[Any]) -> list[Any]:
         middleware = list(spec.get("middleware") or [])
         if not any(isinstance(item, ExecutionContextMiddleware) for item in middleware):
             middleware.append(ExecutionContextMiddleware())
-        if not any(isinstance(item, SteeringMiddleware) for item in middleware):
-            middleware.insert(0, SteeringMiddleware())
+        # Native after-agent hooks reverse the registration order. Keep any
+        # supplied steering instance ahead of hooks that can continue the child.
+        steering = next((item for item in middleware if isinstance(item, SteeringMiddleware)), None)
+        if steering is not None:
+            middleware.remove(steering)
+        middleware.insert(0, steering if steering is not None else SteeringMiddleware())
         copied["middleware"] = middleware
         prepared.append(copied)
     return prepared

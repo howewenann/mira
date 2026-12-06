@@ -1094,9 +1094,19 @@ through approval resumes and delegation.
 
 `SteeringMiddleware` inserts uniquely identified human messages in receipt
 order before a model call. Its after-model hook requests another model
-iteration for a terminal text response with pending steering. Replies with
-tool calls, structured results, and existing routing continue through their
-normal lifecycle. The current approval or review still needs its own answer.
+iteration for a terminal text response with pending steering. At the final
+after-agent hook, steering checks the same model response for late arrivals.
+It routes back through the native model loop or stops accepting input in the
+same event-loop step, before delivery callbacks run. A private checkpointed
+message ID identifies that response across exit hooks and resumes. Structured
+responses, terminal tools, and explicit stops retain their completion behavior.
+The current approval or review still needs its own answer.
+
+LangChain runs after hooks in reverse registration order. Main graphs and
+MIRA-owned subagent specs register steering before continuation hooks so
+Correction and Rubric can route back to the model with the inbox still open.
+Owned compiled and forked workers retain that order when DeepAgents builds
+their graphs.
 
 Receipt and status share one transcript entry. The invocation metadata
 transformer acknowledges IDs from native state snapshots and associates newly

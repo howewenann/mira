@@ -8,8 +8,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from agent.execution.steering import SteeringRouter
 from agent.middleware import PlanningStageEnforcementMiddleware
 from agent.factory import ACT_SYSTEM_PROMPT
+from agent.middleware.steering import SteeringMiddleware
 from agent.planning.tool_context import PlanningToolContext
 from agent.resources.defaults.tools.finalize_goal import finalize_goal
 from agent.resources.defaults.tools.finalize_plan import finalize_plan
@@ -264,12 +266,15 @@ class CriteriaFirstPipelineTests(unittest.IsolatedAsyncioTestCase):
         graph = create_agent(
             model=model,
             tools=[prepare_plan, finalize_plan],
-            middleware=[PlanningStageEnforcementMiddleware()],
+            middleware=[SteeringMiddleware(), PlanningStageEnforcementMiddleware()],
             context_schema=PlanningToolContext,
             checkpointer=InMemorySaver(),
         )
         config = {"configurable": {"thread_id": "criteria-first-plan"}}
-        context = PlanningToolContext(service)
+        router = SteeringRouter()
+        statuses = []
+        inbox = router.open("", lambda message, status: statuses.append((message.id, status)))
+        context = PlanningToolContext(service, steering=router)
 
         interrupted = await graph.ainvoke(
             {
@@ -289,6 +294,8 @@ class CriteriaFirstPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(model.bound_tool_choice, "required")
         service.generate.assert_awaited_once()
 
+        steering_id = inbox.submit("Arrives while Plan review is open.")
+        self.assertIsNotNone(steering_id)
         completed = await graph.ainvoke(
             Command(resume={"action": "close"}),
             config=config,
@@ -297,6 +304,8 @@ class CriteriaFirstPipelineTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertNotIn("unexpected post-finalizer inference", str(completed["messages"]))
         self.assertEqual(model.i, 2)
+        self.assertEqual(statuses, [(steering_id, "pending"), (steering_id, "undelivered")])
+        self.assertFalse(inbox.active)
 
     async def test_goal_prepare_then_finalizer_has_one_finalization_inference(self) -> None:
         criteria = "- Exact Goal criterion."
@@ -336,12 +345,15 @@ class CriteriaFirstPipelineTests(unittest.IsolatedAsyncioTestCase):
         graph = create_agent(
             model=model,
             tools=[prepare_goal, finalize_goal],
-            middleware=[PlanningStageEnforcementMiddleware()],
+            middleware=[SteeringMiddleware(), PlanningStageEnforcementMiddleware()],
             context_schema=PlanningToolContext,
             checkpointer=InMemorySaver(),
         )
         config = {"configurable": {"thread_id": "criteria-first-goal"}}
-        context = PlanningToolContext(service)
+        router = SteeringRouter()
+        statuses = []
+        inbox = router.open("", lambda message, status: statuses.append((message.id, status)))
+        context = PlanningToolContext(service, steering=router)
 
         interrupted = await graph.ainvoke(
             {
@@ -360,6 +372,8 @@ class CriteriaFirstPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(model.bound_tool_choice, "required")
         service.generate.assert_awaited_once()
 
+        steering_id = inbox.submit("Arrives while Goal review is open.")
+        self.assertIsNotNone(steering_id)
         completed = await graph.ainvoke(
             Command(resume={"action": "close"}),
             config=config,
@@ -368,6 +382,8 @@ class CriteriaFirstPipelineTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertNotIn("unexpected post-finalizer inference", str(completed["messages"]))
         self.assertEqual(model.i, 2)
+        self.assertEqual(statuses, [(steering_id, "pending"), (steering_id, "undelivered")])
+        self.assertFalse(inbox.active)
 
     async def test_prepare_plan_uses_same_success_criteria_service_for_both_settings(self) -> None:
         staged = []

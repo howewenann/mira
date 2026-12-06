@@ -72,6 +72,18 @@ def thread_config(thread_id: str) -> dict[str, Any]:
 
 
 class InboxTests(unittest.TestCase):
+    def test_close_rejects_reentrant_submission_from_acknowledgement(self):
+        rejected = []
+
+        def record(_, status):
+            if status == "incorporated":
+                rejected.append(inbox.submit("Too late"))
+
+        inbox = SteeringRouter().open("", record)
+        inbox.submit("Confirmed at completion")
+        inbox.close(messages=inbox.pending([]))
+        self.assertEqual(rejected, [None])
+
     def test_fifo_staging_requires_state_confirmation_and_is_execution_local(self):
         events = []
         first = SteeringRouter().open("", lambda message, status: events.append((message.id, status)))

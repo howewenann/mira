@@ -687,6 +687,80 @@ def mcp_activity_snapshot(
 
 
 class TextualAppTests(unittest.IsolatedAsyncioTestCase):
+    async def test_steering_rejected_at_completion_keeps_the_chat_draft(self) -> None:
+        from deepagents import create_deep_agent
+        from langchain_core.messages import HumanMessage
+
+        from agent.execution.context import MiraContext
+        from agent.middleware.steering import SteeringMiddleware
+        from session.checkpoint import make_checkpointer
+        from tests.test_steering import GatedModel
+
+        at_boundary, continue_boundary = asyncio.Event(), asyncio.Event()
+        closed, finish = asyncio.Event(), asyncio.Event()
+        after_agent = SteeringMiddleware.aafter_agent
+        requests = []
+
+        async def observe_request(messages):
+            requests.append(messages)
+
+        async def hold_after_completion(middleware, state, runtime):
+            if len(requests) == 1:
+                at_boundary.set()
+                await continue_boundary.wait()
+            result = await after_agent(middleware, state, runtime)
+            if not (result or {}).get("jump_to"):
+                closed.set()
+                await finish.wait()
+            return result
+
+        model = GatedModel(
+            responses=[AIMessage("Provisional reply."), AIMessage("Steered reply.")],
+            on_request=observe_request,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(SteeringMiddleware, "aafter_agent", hold_after_completion):
+                graph = create_deep_agent(
+                    model=model, context_schema=MiraContext,
+                    middleware=[SteeringMiddleware()], checkpointer=make_checkpointer(),
+                )
+            graph.mira_context_factory = lambda: MiraContext({}, {})
+            app = make_app(workspace=Path(directory), agent=graph, plan_agent=graph)
+            async with app.run_test(size=(110, 38)) as pilot:
+                prompt = app.query_one("#prompt", PromptBox)
+                prompt.value = "Begin"
+                await pilot.press("enter")
+                try:
+                    await asyncio.wait_for(at_boundary.wait(), timeout=8)
+                    prompt.value = "Late steering"
+                    await pilot.press("enter")
+                    chat = app.query_one(ChatLog)
+                    receipt = chat.query_one(".steering")
+                    self.assertIn("pending", str(receipt.border_title))
+                    continue_boundary.set()
+                    await asyncio.wait_for(closed.wait(), timeout=8)
+                    self.assertTrue(app.busy)
+                    prompt.value = "  Keep this exact draft.  "
+                    await pilot.press("enter")
+                    self.assertEqual(prompt.value, "  Keep this exact draft.  ")
+                finally:
+                    continue_boundary.set()
+                    finish.set()
+                await wait_until(lambda: not app.busy, timeout=8)
+                self.assertEqual(prompt.value, "  Keep this exact draft.  ")
+                self.assertEqual(len(requests), 2)
+                self.assertEqual([m.content for m in requests[-1] if isinstance(m, HumanMessage)],
+                                 ["Begin", "Late steering"])
+                for replaying in (False, True):
+                    if replaying:
+                        app._activate_core_session(app.core_session)
+                        await pilot.pause()
+                    before, after = chat.query(ActivityTurn)
+                    receipt = chat.query_one(".steering")
+                    self.assertIn("incorporated", str(receipt.border_title))
+                    self.assertEqual(list(chat.children)[-3:], [before, receipt, after])
+                    self.assertEqual(before.turn_id, after.turn_id)
+
     async def test_running_prompt_steers_and_keeps_native_keyboard_controls(self) -> None:
         from deepagents import create_deep_agent
 

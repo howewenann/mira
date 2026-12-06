@@ -57,12 +57,18 @@ steering. A subsequent Activity shows the parent response based on both
 results. Reopen the session and verify the same ordering in Chat and the
 child Inspector.
 
+If Enter is pressed after steering closes, the draft stays in the composer.
+It becomes a new prompt only after you explicitly submit it again. Use
+`python -m unittest tests.test_steering_completion` for timing-sensitive checks
+at the acceptance boundary.
+
 Run the standalone probes from the configured workspace to check FIFO
-delivery, native after-model continuation, and parent and child isolation.
+delivery, native completion routing, and parent and child isolation.
 
 ```powershell
 python tests/probes/mira_steering_probe.py
 python tests/probes/mira_steering_after_model_probe.py
+python tests/probes/mira_steering_completion_probe.py --require-complete
 python tests/probes/mira_steering_subagent_probe.py
 python tests/probes/mira_steering_parent_notification_probe.py --scripted-parent
 ```
