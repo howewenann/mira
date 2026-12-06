@@ -10,22 +10,6 @@ Screen {
     text-style: bold;
 }
 
-#new-chat {
-    width: 7;
-    min-width: 7;
-    height: 1;
-    padding: 0;
-    border: none;
-    background: transparent;
-    color: #7ce3dc;
-    text-style: bold;
-}
-
-#new-chat:focus {
-    background: #1b3036;
-    color: #eef7f8;
-}
-
 #sessions {
     width: 1fr;
     height: 1fr;

@@ -21,10 +21,11 @@ primitives.
 
 ## Workspace navigation
 
-MIRA starts with the left navigation rail and main Chat. The speech bubble
-toggles real saved chat history; the folder toggles the workspace file tree.
-The wrench opens Settings on General. History retains New, Rename, Pin/Unpin,
-Delete, and session switching. Its row menu opens to the right of that row.
+MIRA starts with the left navigation rail and main Chat. At the top, ➕ starts a
+new chat, 💬 toggles saved chat history, and 📁 toggles the workspace file tree.
+New Chat keeps the previous conversation in History and leaves the sidebar as
+it was. At the bottom, 🔧 opens Settings on General. You can switch, rename,
+pin, unpin, and delete chats in History. Each row's menu opens to its right.
 Normal and rename rows display creation time in your local timezone, falling
 back to update time only for legacy invalid/missing creation timestamps. Sorting
 still uses last activity, with pinned conversations first.

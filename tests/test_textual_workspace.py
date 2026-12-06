@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 from rich.console import Console
 from textual.events import Paste
-from textual.widgets import Button, OptionList, Static, TextArea
+from textual.widgets import Button, DirectoryTree, OptionList, Static, TextArea
 
 from tests.test_textual_app import (
     make_app, compositor_plain, wait_until, renderable_plain, move_captured_mouse,
@@ -192,6 +192,43 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.query_one(PromptBox).region.height, 3)
             self.assertIn("main: test", compositor_plain(app))
             self.assertFalse(list(app.query("#model-settings-button")))
+
+    async def test_navigation_rail_renders_centered_icons_in_order(self):
+        app = make_app()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            rail = app.query_one("#navigation-rail")
+            self.assertEqual(
+                [child.id for child in rail.children],
+                ["new-chat", "rail-chat", "rail-files", "rail-space", "rail-settings"],
+            )
+            icons = {
+                "new-chat": ("➕", "New Chat"),
+                "rail-chat": ("💬", "Chat History"),
+                "rail-files": (DirectoryTree.ICON_NODE.strip(), "File Explorer"),
+                "rail-settings": ("🔧", "Settings · General"),
+            }
+            self.assertEqual(rail.children[0].region.y, rail.content_region.y)
+            self.assertEqual(rail.children[-1].region.bottom, rail.content_region.bottom)
+            self.assertGreater(rail.query_one("#rail-space").region.height, 0)
+            strips = app.screen._compositor.render_strips()
+            for button in rail.query(Button):
+                with self.subTest(button=button.id):
+                    icon, tooltip = icons[button.id]
+                    self.assertEqual(button.label.plain, icon)
+                    self.assertEqual(button.tooltip, tooltip)
+                    region = button.region
+                    self.assertEqual(region.x, rail.content_region.x)
+                    self.assertEqual(region.width, rail.content_region.width)
+                    self.assertEqual(region.height, 3)
+                    lines = [
+                        strips[y].crop(region.x, region.right).text
+                        for y in range(region.y, region.bottom)
+                    ]
+                    self.assertEqual([line.strip() for line in lines], ["", icon, ""])
+                    left = len(lines[1]) - len(lines[1].lstrip())
+                    right = len(lines[1]) - len(lines[1].rstrip())
+                    self.assertLessEqual(abs(left - right), 1)
 
     async def test_dock_final_file_and_repeated_moves_preserve_widgets(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -677,7 +714,6 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(right.styles.background.hex, "#0C0F10")
 
     async def test_file_tree_expands_real_directories_and_opens_preview(self):
-        from textual.widgets import DirectoryTree
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             folder = root / "source"

@@ -209,15 +209,18 @@ class MiraApp(App[None]):
             yield Button("Issues 0", id="issues-button")
         with Horizontal(id="app-shell"):
             with Vertical(id="navigation-rail"):
+                yield Button("➕", id="new-chat", tooltip="New Chat")
                 yield Button("💬", id="rail-chat", tooltip="Chat History")
                 yield Button(DirectoryTree.ICON_NODE.strip(), id="rail-files", tooltip="File Explorer")
                 yield Static("", id="rail-space")
+                # The spanner is a single code point. Avoid emoji variation selectors
+                # in rail icons. Textual and Windows terminals can disagree on cell
+                # width for those sequences, shifting the rail border.
                 yield Button("🔧", id="rail-settings", tooltip="Settings · General")
             yield Static("", id="rail-panel-gap")
             with Vertical(id="session-sidebar"):
                 with Horizontal(id="session-sidebar-header"):
                     yield Static("HISTORY", id="session-sidebar-title")
-                    yield Button("+ New", id="new-chat")
                     yield Button("×", id="history-collapse", tooltip="Collapse sidebar")
                 with ContentSwitcher(initial="history-panel", id="sidebar-content"):
                     with Vertical(id="history-panel"):
@@ -749,7 +752,7 @@ class MiraApp(App[None]):
 
     @on(Button.Pressed, "#new-chat")
     def press_new_chat(self, event: Button.Pressed) -> None:
-        """Start a fresh saved chat session from the sidebar action."""
+        """Start a fresh saved chat session from the navigation rail."""
         event.stop()
         self.run_worker(self._run_new_chat(), name="new-chat", exclusive=True)
 
@@ -3749,7 +3752,6 @@ class MiraApp(App[None]):
         self.query_one("#side-divider").display = show
         self.query_one("#session-sidebar-title", Static).update("HISTORY" if self.sidebar_kind == "history" else "EXPLORER")
         self.query_one("#sidebar-content", ContentSwitcher).current = "history-panel" if self.sidebar_kind == "history" else "files-panel"
-        self.query_one("#new-chat").display = self.sidebar_kind == "history"
         for key, kind in (("rail-chat", "history"), ("rail-files", "files")):
             self.query_one("#" + key).set_class(show and self.sidebar_kind == kind, "selected")
         workspace.sync_layout()

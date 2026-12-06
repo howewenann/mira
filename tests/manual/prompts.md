@@ -2112,13 +2112,15 @@ model.
 
 ## Textual workspace (approved v34)
 
-Use a disposable workspace and compare with
+Use a disposable workspace. Compare the panel and dock layout with
 `tests/probes/mira_textual_workspace_probe_v34.py`. Check 80×24, 110×32,
 160×48, and 200×48 terminals.
 
 1. Launch MIRA. Expected: full-width teal status/footer, 9-column rail, Chat,
-   collapsed History, and closed dock. Open History and Files from the rail.
-   Check independent complete borders and charcoal sidebar bodies.
+   collapsed History, and closed dock. Check that ➕, 💬, and 📁 are centered at
+   the top of the rail and 🔧 is centered at the bottom, including on hover
+   and focus. Open History and Files from the rail. Check independent complete
+   borders and charcoal sidebar bodies.
    Both panels initially measure 42 columns. Resize History/Files from 36 to
    66 columns and the dock from 36 to 76. The gaps have no
    visible line until hover/drag; releasing then moving away removes teal.
@@ -2161,8 +2163,14 @@ Use a disposable workspace and compare with
    While reload is in progress, try typing, ordinary text paste, Enter, and
    clicking the prompt: no edits, submissions, or prompt focus are allowed.
    After success or failure, normal editing and Enter submission work again.
-8. Visit Models settings, close Settings, then click the rail wrench.
+8. Visit Models settings, close Settings, then click the rail spanner.
    Expected: General opens with no initial keyboard focus.
+9. With a saved conversation open and the sidebar collapsed, click ➕.
+   Expected: a fresh chat opens, the prompt regains focus, and the sidebar
+   stays collapsed. Open History to check that the previous conversation is
+   still listed and the header contains only the title and collapse button.
+   Switch to Files and click ➕ again. Expected: Files stays visible and selected
+   while the fresh chat opens.
 
 ## Rubric evidence offloading probes
 

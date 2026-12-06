@@ -1901,11 +1901,12 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(prompt.value, "beforea pasted once")
 
-    async def test_reload_scopes_block_disabled_prompt_input_and_restore_editing(self) -> None:
+    async def test_reload_scopes_block_prompt_input_and_new_chat(self) -> None:
         for full_runtime in (False, True):
             for fails in (False, True):
                 with self.subTest(full_runtime=full_runtime, fails=fails):
-                    app = make_app()
+                    store = FakeStore()
+                    app = make_app(store=store)
                     entered, release = asyncio.Event(), asyncio.Event()
 
                     async def reload() -> None:
@@ -1922,6 +1923,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                     ):
                         async with app.run_test(size=(100, 30)) as pilot:
                             prompt = app.query_one(PromptBox)
+                            new_chat = app.query_one("#new-chat", Button)
                             prompt.value = "draft"
                             prompt.focus()
                             command = app._run_reload_runtime_command if full_runtime else app._run_reload_command
@@ -1933,6 +1935,8 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                                 self.assertFalse(prompt.has_focus)
                                 self.assertIsNot(app.screen.focused, prompt)
                                 self.assertEqual(app.query_one(AutocompleteInput).styles.tint.a, 0.5)
+                                self.assertTrue(new_chat.disabled)
+                                await pilot.click(new_chat)
                                 await pilot.press("x", "shift+enter", "enter")
                                 app.post_message(Paste(" blocked\ntext"))
                                 await pilot.click(prompt, offset=(3, 1))
@@ -1942,6 +1946,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                                 app.post_message(Paste(" still blocked"))
                                 await pilot.pause()
                                 self.assertEqual(prompt.value, "draft")
+                                self.assertEqual(store.new_sessions, 0)
                                 run_turn.assert_not_awaited()
                             finally:
                                 release.set()
@@ -1949,6 +1954,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(result, not fails)
                             await wait_until(lambda: prompt.has_focus)
                             self.assertFalse(prompt.disabled)
+                            self.assertFalse(new_chat.disabled)
                             self.assertEqual(app.query_one(AutocompleteInput).styles.tint.a, 0)
                             await pilot.press("z", "enter")
                             await wait_until(lambda: run_turn.await_count == 1)
@@ -3168,7 +3174,6 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 renderable_plain(app.query_one("#session-sidebar-title", Static)),
                 "HISTORY",
             )
-            self.assertEqual(app.query_one("#new-chat", Button).label.plain, "+ New")
             self.assertEqual(renderable_plain(app.query_one(StatusBar)).count("MIRA"), 1)
             self.assertEqual(len(app.query("#history-drawer-brand")), 0)
             self.assertEqual(len(app.query("#main-status-brand")), 0)
@@ -3179,44 +3184,88 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(HINTS, startup_text)
 
     async def test_new_chat_button_switches_to_fresh_saved_session(self) -> None:
-        """The flat sidebar action should create a new chat without clearing the old one."""
-        old_session = {
-            "id": "thread-1",
-            "workspace": ".",
-            "created_at": "2026-01-01T00:00:00+00:00",
-            "turns": 2,
-            "events": [{"type": "user", "text": "keep me"}],
-        }
-        store = FakeStore()
-        launch_options = LaunchOptions(llm_direct=True)
-        app = make_app(
-            session=old_session,
-            store=store,
-            config={"llm_direct": True},
-            launch_options=launch_options,
-        )
+        """New Chat starts a saved session while History stays collapsed."""
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            store = SessionStore(workspace / "sessions")
+            old_session = store.new(session_id="thread-1", workspace=workspace)
+            old_session["turns"] = 2
+            old_session["events"] = [{"type": "user", "text": "keep me"}]
+            store.save(old_session)
+            old_path = store.path("thread-1")
+            saved_session = store.read(old_path)
+            launch_options = LaunchOptions(llm_direct=True)
+            app = make_app(
+                workspace=workspace,
+                session=old_session,
+                store=store,
+                config={"llm_direct": True},
+                launch_options=launch_options,
+            )
 
-        async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.pause()
-            runtime_snapshot = app.runtime_snapshot
-            app.query_one("#new-chat", Button).press()
-            await wait_until(lambda: app.core_session.record["id"] == "new-thread-1")
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                runtime_snapshot = app.runtime_snapshot
+                sidebar = app.query_one("#session-sidebar")
+                rail = app.query_one("#navigation-rail")
+                new_chat = rail.query_one("#new-chat", Button)
+                self.assertFalse(sidebar.display)
+                self.assertTrue(new_chat.display)
+                self.assertIn("keep me", compositor_plain(app))
 
-            rendered = "\n".join(renderable_plain(block) for block in app.query_one(ChatLog).children)
-            self.assertEqual(old_session["events"], [{"type": "user", "text": "keep me"}])
-            self.assertEqual(app.core_session.record["turns"], 0)
-            self.assertEqual(app.core_session.record["events"], [])
-            self.assertEqual(store.new_sessions, 1)
-            self.assertIn("started new chat", rendered)
-            self.assertNotIn("keep me", rendered)
-            self.assertTrue(app.query_one(PromptBox).has_focus)
-            self.assertIs(app.launch_options, launch_options)
-            self.assertTrue(app.application.config["llm_direct"])
-            self.assertIs(app.runtime_snapshot, runtime_snapshot)
-            self.assertTrue(app.runtime_snapshot.direct_effective)
+                self.assertTrue(await pilot.click(new_chat))
+                await wait_until(lambda: app.core_session.id != "thread-1")
+                await wait_until(lambda: app.query_one(PromptBox).has_focus)
+
+                rendered = "\n".join(renderable_plain(block) for block in app.query_one(ChatLog).children)
+                self.assertEqual(store.read(old_path), saved_session)
+                self.assertCountEqual(store.session_paths(), [old_path, store.path(app.core_session.id)])
+                self.assertEqual(app.core_session.record["turns"], 0)
+                self.assertEqual(app.core_session.record["events"], [])
+                self.assertIn("started new chat", rendered)
+                self.assertNotIn("keep me", rendered)
+                self.assertTrue(app.history_collapsed)
+                self.assertFalse(sidebar.display)
+                self.assertEqual(app.sidebar_kind, "history")
+                self.assertFalse(list(rail.query(".selected")))
+                self.assertIs(app.launch_options, launch_options)
+                self.assertTrue(app.application.config["llm_direct"])
+                self.assertIs(app.runtime_snapshot, runtime_snapshot)
+                self.assertTrue(app.runtime_snapshot.direct_effective)
+
+                await pilot.click("#rail-chat")
+                await pilot.pause()
+                self.assertCountEqual(
+                    [row.session_id for row in sidebar.query(SessionItem)],
+                    ["thread-1", app.core_session.id],
+                )
+
+    async def test_new_chat_keeps_an_open_sidebar_visible_and_selected(self) -> None:
+        for rail_id, kind in (("rail-chat", "history"), ("rail-files", "files")):
+            with self.subTest(sidebar=kind):
+                app = make_app()
+                async with app.run_test(size=(100, 30)) as pilot:
+                    rail = app.query_one("#navigation-rail")
+                    sidebar = app.query_one("#session-sidebar")
+                    switcher = sidebar.query_one(ContentSwitcher)
+                    tab = rail.query_one(f"#{rail_id}", Button)
+                    new_chat = rail.query_one("#new-chat", Button)
+                    await pilot.click(tab)
+                    self.assertTrue(sidebar.display)
+                    self.assertTrue(new_chat.display)
+                    self.assertEqual(list(rail.query(".selected")), [tab])
+
+                    self.assertTrue(await pilot.click(new_chat))
+                    await wait_until(lambda: app.core_session.id == "new-thread-1")
+
+                    self.assertFalse(app.history_collapsed)
+                    self.assertTrue(sidebar.display)
+                    self.assertEqual(app.sidebar_kind, kind)
+                    self.assertEqual(switcher.current, f"{kind}-panel")
+                    self.assertEqual(list(rail.query(".selected")), [tab])
 
     async def test_new_chat_command_uses_same_session_switch(self) -> None:
-        """The slash command should create a blank saved session like the sidebar action."""
+        """The slash command should create a blank saved session like the rail action."""
         store = FakeStore()
         app = make_app(store=store)
 
@@ -3242,6 +3291,10 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             app.busy = True
             await pilot.pause()
 
+            new_chat = app.query_one("#new-chat", Button)
+            self.assertTrue(new_chat.disabled)
+            await pilot.click(new_chat)
+            app.notify.assert_not_called()
             handled = await app._handle_new_chat()
             await pilot.pause()
 
@@ -3249,7 +3302,6 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(app.core_session.record["id"], "thread-1")
             self.assertEqual(store.new_sessions, 0)
             self.assertEqual(len(app.query_one(ChatLog).children), before)
-            self.assertTrue(app.query_one("#new-chat", Button).disabled)
             self.assertTrue(app.query_one("#model-trigger-main", Button).disabled)
             self.assertTrue(app.query_one(SessionHistory).disabled)
             app.notify.assert_called_once()
@@ -3358,6 +3410,9 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(app.history_collapsed)
             self.assertTrue(sidebar.display)
             self.assertEqual(sidebar.region.width, 42)
+            header = sidebar.query_one("#session-sidebar-header")
+            self.assertEqual([child.id for child in header.children], ["session-sidebar-title", "history-collapse"])
+            self.assertFalse(list(sidebar.query("#new-chat")))
             app.query_one("#history-collapse", Button).press()
             await pilot.pause()
             self.assertTrue(app.history_collapsed)
