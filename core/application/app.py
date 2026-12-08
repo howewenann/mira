@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from contextlib import contextmanager, suppress
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,7 +31,9 @@ from session.goals import current_goal
 from session.plans import current_plan
 
 if TYPE_CHECKING:
+    from agent.teams.transport import InProcessAsyncTaskTransport
     from core.application.session import MiraSession
+    from session.store import SessionStore
 
 
 DEFAULT_TOOL_SPECS = [
@@ -181,6 +184,31 @@ class MiraApplication:
 
     async def open_session(self, session_id: str | None = None, resume: bool = False) -> MiraSession:
         """Load one MIRA session; its ID remains distinct from graph thread IDs."""
+        return await self._open_session(session_id, resume)
+
+    async def _open_team_session(self) -> MiraSession:
+        """Internal opt-in for a new Main session with a process-local team."""
+        from agent.teams.transport import InProcessAsyncTaskTransport
+        from core.application.teams import open_teammate
+
+        session_id = self.new_session_id()
+
+        async def open_member(member):
+            return await open_teammate(self, session_id, member)
+
+        team = InProcessAsyncTaskTransport(open_member)
+        try:
+            return await self._open_session(session_id, team=team)
+        except BaseException:
+            await team.close(persist=False)
+            raise
+
+    async def _open_session(
+        self, session_id: str | None = None, resume: bool = False, *,
+        team: InProcessAsyncTaskTransport | None = None,
+        teammate_store: SessionStore | None = None,
+        frontend: Frontend | None = None,
+    ) -> MiraSession:
         import aiosqlite
 
         from core.application.session import MiraSession
@@ -191,7 +219,8 @@ class MiraApplication:
             raise RuntimeError("MIRA application is shut down")
         if self._runtime_transition:
             raise RuntimeError("MIRA runtime configuration is changing")
-        record = self.store.load(session_id, resume=resume, workspace=self.workspace)
+        store = self.store if teammate_store is None else teammate_store
+        record = store.load(session_id, resume=resume, workspace=self.workspace)
         original_artifacts = (record.get("current_plan"), record.get("current_goal"))
         previous = self._sessions.get(str(record["id"]))
         if previous is not None:
@@ -202,13 +231,13 @@ class MiraApplication:
             context_limit_tokens=self.context_limit_tokens,
             context_limit_source=self.context_limit_source,
         )
-        if not hasattr(self.store, "database_path"):
+        if not hasattr(store, "database_path"):
             session = MiraSession(self, record)
             FrontendEmitter(self.frontend, session_id=session.id).session_state(
                 "opened", {"resume": bool(session_id or resume)}
             )
             return session
-        connection = await aiosqlite.connect(str(self.store.database_path(str(record["id"]))))
+        connection = await aiosqlite.connect(str(store.database_path(str(record["id"]))))
         checkpointer = AsyncSqliteSaver(connection)
         try:
             if self.agent is not None and getattr(self, "action_resources", None) is not None:
@@ -219,6 +248,8 @@ class MiraApplication:
                     metadata=self.agent_metadata,
                     mcp_manager=self.mcp_manager,
                     action_resources=self.action_resources,
+                    team=team,
+                    teammate=teammate_store is not None,
                 )
             else:
                 agent, plan_agent = self.agent, self.plan_agent
@@ -228,6 +259,7 @@ class MiraApplication:
         session = MiraSession(
             self, record, agent=agent, plan_agent=plan_agent,
             checkpointer=checkpointer, semantic_graph=make_session_graph(checkpointer),
+            team=team, teammate_store=teammate_store, frontend=frontend,
         )
         try:
             await session.restore_graph_state()
@@ -235,10 +267,11 @@ class MiraApplication:
             await session.close(persist=False)
             self._sessions.pop(session.id, None)
             raise
-        self.agent, self.plan_agent, self.checkpointer = agent, plan_agent, checkpointer
+        if team is None and teammate_store is None:
+            self.agent, self.plan_agent, self.checkpointer = agent, plan_agent, checkpointer
         if (record.get("current_plan"), record.get("current_goal")) != original_artifacts:
-            self.store.save_metadata(record)
-        FrontendEmitter(self.frontend, session_id=session.id).session_state(
+            store.save_metadata(record)
+        FrontendEmitter(session.frontend, session_id=session.id).session_state(
             "opened",
             {"resume": bool(session_id or resume)},
         )
@@ -629,11 +662,18 @@ def build_agent_pair(
     metadata: Any,
     mcp_manager: Any,
     action_resources: Any,
+    team: InProcessAsyncTaskTransport | None = None,
+    teammate: bool = False,
 ) -> tuple[Any, Any]:
     """Build the shared Act/Plan pair without touching live MCP connections."""
     from agent.factory import build_agent, build_plan_agent
     from agent.resources import build_resources
 
+    if teammate:
+        from config.settings import set_tool_enabled
+
+        settings = set_tool_enabled(config.get("settings") or {}, "task", False)
+        config = {**config, "settings": set_tool_enabled(settings, "eval", False)}
     plan_resources = build_resources(
         workspace,
         create_examples=False,
@@ -643,6 +683,15 @@ def build_agent_pair(
         subagent_discovery=action_resources.subagent_discovery,
         mcp_manager=mcp_manager,
     )
+    if team is not None or teammate:
+        # Team scopes have exactly one native async registration on Main.
+        # Project synchronous subagents keep their normal construction path.
+        action_resources = replace(action_resources, subagents=[
+            spec for spec in action_resources.subagents if not isinstance(spec, dict) or "graph_id" not in spec
+        ])
+        plan_resources = replace(plan_resources, subagents=[
+            spec for spec in plan_resources.subagents if not isinstance(spec, dict) or "graph_id" not in spec
+        ])
     common = {
         "config": config,
         "workspace": workspace,
@@ -651,8 +700,8 @@ def build_agent_pair(
         "mcp_manager": mcp_manager,
     }
     return (
-        build_agent(resources=action_resources, **common),
-        build_plan_agent(resources=plan_resources, **common),
+        build_agent(resources=action_resources, team=team, teammate=teammate, **common),
+        build_plan_agent(resources=plan_resources, teammate=teammate, **common),
     )
 
 

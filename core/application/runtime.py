@@ -40,11 +40,15 @@ async def reconstruct(application: Any, config: dict[str, Any], *, inspect_model
         action_resources = configure_subagents(resources, config)
     pairs = []
     owners = [session for session in application._sessions.values() if session.runtime_state != "closed"]
-    for session in owners or ([] if policy_only else [None]):
+    if not any(session._team is None and session._teammate_store is None for session in owners) and (owners or not policy_only):
+        owners.append(None)
+    for session in owners:
         pair = (None, None) if blocked else build_agent_pair(
             config=config, workspace=application.workspace,
             checkpointer=session.checkpointer if session is not None else application.checkpointer,
             metadata=metadata, mcp_manager=application.mcp_manager, action_resources=action_resources,
+            team=session._team if session is not None else None,
+            teammate=session is not None and session._teammate_store is not None,
         )
         pairs.append((session, pair))
     manager = application.mcp_manager
@@ -67,7 +71,8 @@ async def reconstruct(application: Any, config: dict[str, Any], *, inspect_model
     application.issues = issues
     application.agent_unavailable_message = model_unavailable_message(config) if blocked else ""
     for session, (agent, plan_agent) in pairs:
-        application.agent, application.plan_agent = agent, plan_agent
+        if session is None or (session._team is None and session._teammate_store is None):
+            application.agent, application.plan_agent = agent, plan_agent
         if session is None:
             continue
         if session.recovery is not None:
@@ -81,7 +86,7 @@ async def reconstruct(application: Any, config: dict[str, Any], *, inspect_model
                             rubric_max_iterations=rubric_max_iterations(config.get("settings")))
         ensure_dashboard(session.record, model_name=application.model_name,
                          context_limit_tokens=metadata.context_tokens, context_limit_source=metadata.context_source)
-        application.store.save(session.record)
+        session.store.save(session.record)
     application.effective_model_alias = str(model_assignment(config, MAIN_MODEL) or "") if getattr(application, "agent", None) is not None else ""
     if not policy_only:
         application.reload_workflows()

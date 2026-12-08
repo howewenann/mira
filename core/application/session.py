@@ -15,7 +15,7 @@ from core.execution.inspection.live import InspectionUpdate, LiveInspection, Liv
 from core.execution.inspection.persistence import inspection_from_run
 from core.execution.steering import SteeringTurn, restore_steering_status
 from core.execution.turns import plan_thread_id, run_user_turn
-from core.interface import FrontendEmitter, SessionSnapshot
+from core.interface import Frontend, FrontendEmitter, SessionSnapshot
 from core.interface.events import RuntimeEvent
 from session.dashboard import ensure_dashboard, normalize_dashboard, update_duration
 from session.goals import clear_current_goal, current_goal, pause_current_goal, start_goal_attempt
@@ -23,7 +23,9 @@ from session.plans import clear_current_plan, current_plan, pause_current_plan, 
 from session.subagent_runs import clear_runs
 
 if TYPE_CHECKING:
+    from agent.teams.transport import InProcessAsyncTaskTransport
     from core.application.app import MiraApplication
+    from session.store import SessionStore
 
 
 class MiraSession:
@@ -43,6 +45,8 @@ class MiraSession:
         self, application: MiraApplication, record: dict[str, Any],
         *, agent: Any = None, plan_agent: Any = None, checkpointer: Any = None,
         semantic_graph: Any = None,
+        team: InProcessAsyncTaskTransport | None = None,
+        teammate_store: SessionStore | None = None, frontend: Frontend | None = None,
     ) -> None:
         from core.application.app import initial_mode
 
@@ -52,6 +56,9 @@ class MiraSession:
         self.plan_agent = plan_agent if plan_agent is not None else application.plan_agent
         self.checkpointer = checkpointer
         self.semantic_graph = semantic_graph
+        self._team = team
+        self._teammate_store = teammate_store
+        self._frontend = frontend
         self.mode = initial_mode(
             self.agent,
             self.plan_agent,
@@ -69,6 +76,14 @@ class MiraSession:
         self._inspections = LiveInspectionStore(self._inspection_updated)
         application._sessions[self.id] = self
 
+    @property
+    def store(self) -> SessionStore:
+        return self.application.store if self._teammate_store is None else self._teammate_store
+
+    @property
+    def frontend(self) -> Frontend:
+        return self.application.frontend if self._frontend is None else self._frontend
+
     def inspection(self, inspection_id: str) -> LiveInspection | None:
         """Retrieve a detached live or historical transcript by inspection or run ID."""
         if self.runtime_state == "closed":
@@ -79,7 +94,7 @@ class MiraSession:
             snapshot.steerable = self.can_steer(inspection_id)
             return snapshot
         try:
-            saved = self.application.store.read(self.application.store.path(self.id))
+            saved = self.store.read(self.store.path(self.id))
         except FileNotFoundError:
             return None
         runs = saved.get("runs", ())
@@ -99,7 +114,7 @@ class MiraSession:
 
     def _inspection_updated(self, inspection_id: str, update: InspectionUpdate) -> None:
         # Only the changed item crosses the event boundary, never the transcript.
-        self.application.frontend.emit(RuntimeEvent(
+        self.frontend.emit(RuntimeEvent(
             kind="inspection", state=update.operation, session_id=self.id,
             turn_id=str(self.mode.get("turn_id") or "") if self._active_task else "",
             detail={"inspection_id": inspection_id, "update": deepcopy(update)},
@@ -253,7 +268,7 @@ class MiraSession:
                     self._inspections.restore(deepcopy(inspection))
         self.mode["turn_id"] = str(recovery.get("turn_id") or uuid4().hex)
         emitter = FrontendEmitter(
-            self.application.frontend, session_id=self.id, turn_id=self.mode["turn_id"],
+            self.frontend, session_id=self.id, turn_id=self.mode["turn_id"],
         )
         model_name = str(kwargs.pop("model_name", self.application.model_name) or "")
         context_limit_tokens = kwargs.pop("context_limit_tokens", self.application.context_limit_tokens)
@@ -270,8 +285,8 @@ class MiraSession:
             result = await run_user_turn(
                 agent=self.agent,
                 plan_agent=self.plan_agent,
-                frontend=self.application.frontend,
-                store=self.application.store,
+                frontend=self.frontend,
+                store=self.store,
                 session=self.record,
                 mode=self.mode,
                 text=text,
@@ -347,7 +362,7 @@ class MiraSession:
             return
         self.runtime_state = "cancelling"
         FrontendEmitter(
-            self.application.frontend, session_id=self.id,
+            self.frontend, session_id=self.id,
             turn_id=str(self.mode.get("turn_id") or ""),
         ).session_state("cancelling")
         task.cancel()
@@ -374,7 +389,7 @@ class MiraSession:
                 await synchronize_conversation(source_agent, source_id, target_agent, target_id)
             self.mode.update(proposed)
             await self.persist_graph_state()
-            self.application.store.save(self.record)
+            self.store.save(self.record)
         finally:
             self._transitioning = False
 
@@ -487,8 +502,8 @@ class MiraSession:
         if kind == "goal":
             self.mode["planning_stage"] = None
         await self.persist_graph_state()
-        self.application.store.save(self.record)
-        FrontendEmitter(self.application.frontend, session_id=self.id).artifact(kind, "active", started)
+        self.store.save(self.record)
+        FrontendEmitter(self.frontend, session_id=self.id).artifact(kind, "active", started)
         return started
 
     async def clear_artifact(self, kind: str) -> dict[str, Any] | None:
@@ -505,9 +520,9 @@ class MiraSession:
         if kind == "goal":
             self.mode["goal_context_thread_id"] = None
         await self.persist_graph_state()
-        self.application.store.save(self.record)
+        self.store.save(self.record)
         if value is not None:
-            FrontendEmitter(self.application.frontend, session_id=self.id).artifact(kind, "clear", value)
+            FrontendEmitter(self.frontend, session_id=self.id).artifact(kind, "clear", value)
         return value
 
     def pause_active_artifacts(self) -> None:
@@ -518,7 +533,7 @@ class MiraSession:
         if self.mode.get("executing_plan"):
             self.mode["current_plan"] = pause_current_plan(self.record)
             self.mode["executing_plan"] = False
-        self.application.store.save(self.record)
+        self.store.save(self.record)
 
     def snapshot(self, *, include_transcript: bool = True) -> SessionSnapshot:
         """Return the consumer projection of current authoritative state."""
@@ -581,14 +596,18 @@ class MiraSession:
         if task is not None and not task.done() and task is not asyncio.current_task():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+        if self._team is not None:
+            await self._team.close(persist=persist)
         if persist:
             update_duration(self.record)
-            self.application.store.save(self.record)
+            self.store.save(self.record)
         if self.checkpointer is not None:
             await self.checkpointer.conn.close()
         self.runtime_state = "closed"
         self._inspections.clear()
-        FrontendEmitter(self.application.frontend, session_id=self.id).session_state("closed")
+        if self._teammate_store is not None:
+            self.application._sessions.pop(self.id, None)
+        FrontendEmitter(self.frontend, session_id=self.id).session_state("closed")
 
     async def clear(self) -> None:
         """Clear this conversation's transcript, inspections and native threads."""
@@ -605,7 +624,7 @@ class MiraSession:
                              context_limit_tokens=self.application.context_limit_tokens,
                              context_limit_source=self.application.context_limit_source)
             self._clear_inspections()
-            self.application.store.save(self.record)
+            self.store.save(self.record)
             await self.persist_graph_state()
         finally:
             self._transitioning = False
@@ -619,7 +638,7 @@ class MiraSession:
             artifact = current_plan(self.record) if kind == "plan" else current_goal(self.record)
             if artifact is not None:
                 update_artifact_event_status(self.record, kind, artifact["id"], "closed")
-                self.application.store.save(self.record)
+                self.store.save(self.record)
         finally:
             self._transitioning = False
 
@@ -668,7 +687,7 @@ class MiraSession:
                 if synchronize and agent is not None:
                     with suppress(Exception):
                         if await sync_deepagents_compaction(self.record, agent, thread_id):
-                            self.application.store.save(self.record)
+                            self.store.save(self.record)
             finally:
                 self._transitioning = False
 
@@ -712,12 +731,14 @@ class MiraSession:
 
     async def run_workflow(self, invocation: str, *, inputs: dict[str, Any] | None = None, record_user: bool = True) -> Any:
         """Validate and execute an existing registered workflow command."""
+        from agent.workflows import MiraWorkflowAPI
         from agent.workflows.discovery import validate_runtime_graph, validate_workflow_input
         from core.execution.workflows import execute_workflow
         from session.workflows import PersistentWorkflowHistory
 
         self._begin_transition()
         try:
+            workflows = self.application.workflows if self._teammate_store is None else MiraWorkflowAPI(lambda: self.agent)
             demo = invocation in {"/workflow-demo", "/workflow-demo-phase2"}
             if invocation == "/workflow-demo":
                 from core.execution.workflow_demo import build_workflow_demo
@@ -728,7 +749,7 @@ class MiraSession:
             elif invocation == "/workflow-demo-phase2":
                 from core.execution.workflow_demo_phase2 import build_workflow_demo_phase2
 
-                child = self.application.workflows.agent(name="workflow-demo-agent", tools=[],
+                child = workflows.agent(name="workflow-demo-agent", tools=[],
                     system_prompt="Reply in one short sentence confirming that the Workflow demo agent ran.")
                 graph = build_workflow_demo_phase2(child)
                 inputs = inputs if inputs is not None else {"messages": [{"role": "user", "content": "Confirm that the Workflow Phase 2 demo is running."}]}
@@ -745,7 +766,7 @@ class MiraSession:
                     if spec is None:
                         raise ValueError(f"unknown workflow command: {command}")
                     parsed = inputs
-                graph = spec.factory(self.application.workflows)
+                graph = spec.factory(workflows)
                 model = validate_runtime_graph(spec, graph)
                 inputs = inputs if inputs is not None else parsed
                 validate_workflow_input(model, inputs, spec.usage)
@@ -757,19 +778,19 @@ class MiraSession:
         self._active_task = asyncio.current_task()
         self.runtime_state = "running"
         self.mode["turn_id"] = uuid4().hex
-        emitter = FrontendEmitter(self.application.frontend, session_id=self.id, turn_id=self.mode["turn_id"])
+        emitter = FrontendEmitter(self.frontend, session_id=self.id, turn_id=self.mode["turn_id"])
         history = None
         try:
             if not demo:
-                history = PersistentWorkflowHistory(self.application.frontend, self.record,
-                    self.application.store, command=invocation, record_user=record_user)
+                history = PersistentWorkflowHistory(self.frontend, self.record,
+                    self.store, command=invocation, record_user=record_user)
                 emitter = FrontendEmitter(history, session_id=self.id, turn_id=self.mode["turn_id"])
             emitter.session_state("turn_started")
             return await execute_workflow(
                 graph, inputs, emitter=emitter, session=self,
                 workflow_id=f"workflow-{workflow_name}:{uuid4()}", workflow_name=workflow_name,
                 config={"configurable": {"thread_id": f"workflow:{workflow_name}:{uuid4()}"}},
-                context=None if demo else self.application.workflows.context, action_agent=self.agent,
+                context=None if demo else workflows.context, action_agent=self.agent,
                 inspection_title="workflow-demo-agent" if invocation == "/workflow-demo-phase2" else "",
                 persist_always_allow=self.application.persist_tool_always_allow,
             )
