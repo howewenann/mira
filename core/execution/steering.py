@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from langchain_core.messages import HumanMessage
@@ -30,6 +31,14 @@ class SteeringTurn:
     def submit(self, text: str, namespace: str = "") -> str | None:
         inbox = self.router.inbox(namespace) if self.router is not None else None
         return inbox.submit(text) if inbox is not None else None
+
+    def can_cancel(self, message_id: str, namespace: str = "") -> bool:
+        inbox = self.router.inbox(namespace) if self.router is not None else None
+        return inbox is not None and inbox.can_cancel(message_id)
+
+    def cancel(self, message_id: str, namespace: str = "") -> bool:
+        inbox = self.router.inbox(namespace) if self.router is not None else None
+        return inbox is not None and inbox.cancel(message_id)
 
     def start(
         self, recorder: SessionRecorder, emitter: FrontendEmitter, thread_id: str,
@@ -112,11 +121,18 @@ class SteeringTurn:
             notices = [str(message.content) for message in messages if STEERING_NOTICE in message.additional_kwargs]
             emitter.steering_boundary(notices, event_id=event["id"], message_id=ids[0])
 
+        def handoff(namespace: str, message_ids: tuple[str, ...]) -> None:
+            item = inspections.for_namespace(namespace) if namespace and inspections is not None else None
+            if not namespace or item is not None:
+                # The inbox is already protected. Frontend updates run outside the model hook.
+                asyncio.get_running_loop().call_soon(emitter.steering_handoff, message_ids, item.id if item else "")
+
         self._cancelled = False
         self.router = SteeringRouter(
             on_child_status=child_status,
             on_child_active=child_active,
             on_boundary=boundary,
+            on_handoff=handoff,
         )
         self.router.open("", record)
         if recovering:

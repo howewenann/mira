@@ -85,6 +85,115 @@ class LiveSteeringIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_main_steering_then_cancel_pending_approval(self):
         await self.exercise_approval_steering("cancel")
 
+    async def test_inspector_withdrawal_during_a_tool_stays_in_its_execution(self):
+        running, release, child_dispatched, finish = (asyncio.Event() for _ in range(4))
+        active, requests = set(), {}
+
+        @tool
+        async def lookup(label: str) -> str:
+            """Wait for both child lookups to start, then return the assigned label."""
+            active.add(label)
+            if len(active) == 2:
+                running.set()
+            await release.wait()
+            return label
+
+        class Model(GatedModel):
+            async def _agenerate(self, messages, *args, **kwargs):
+                task = next(message.content for message in messages if isinstance(message, HumanMessage))
+                requests.setdefault(task, []).append(list(messages))
+                if len(requests[task]) == 1:
+                    name, args = ("eval", {"code": EVAL_BATCH}) if task == "Begin" else ("lookup", {"label": task})
+                    answer = AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": task}])
+                else:
+                    if task == "Work on B":
+                        child_dispatched.set()
+                        await finish.wait()
+                    answer = AIMessage(content=f"{task} complete.")
+                return ChatResult(generations=[ChatGeneration(message=answer)])
+
+        with tempfile.TemporaryDirectory() as directory:
+            app = steering_test_app(Path(directory), Model(responses=[]), lookup)
+            async with app.run_test(size=(115, 40)) as pilot:
+                prompt = app.query_one("#prompt", PromptBox)
+                prompt.value = "Begin"
+                await pilot.press("enter")
+                try:
+                    await asyncio.wait_for(running.wait(), timeout=8)
+                    session = app.core_session
+                    await wait_until(lambda: sum(
+                        session.can_steer(row["inspection_id"]) for row in session.inspections()
+                    ) == 2, timeout=8)
+                    targets = {row["task"]: row["inspection_id"] for row in session.inspections()}
+                    a, b = targets["Work on A"], targets["Work on B"]
+                    inspector = app.query_one(Inspector)
+                    log = inspector.query_one(ChatLog)
+                    self.assertTrue(inspector.open(a))
+                    await app.query_one(Workspace).open_inspector()
+                    withdrawn = session.steer("Withdraw A", inspection_id=a)
+                    kept = session.steer("Keep B", inspection_id=b)
+                    parent = session.steer("Keep parent")
+                    self.assertFalse(session.cancel_steering(withdrawn, inspection_id=b))
+                    self.assertFalse(session.cancel_steering(withdrawn))
+                    self.assertFalse(session.cancel_steering(parent, inspection_id=a))
+
+                    await pilot.pause()
+                    a_bubble = log.query_one(".steering", Static)
+                    a_button = a_bubble.query_one(".steering-cancel", Button)
+                    self.assertTrue(a_button.display)
+                    self.assertTrue(await pilot.click(a_button))
+                    self.assertIs(log.query_one(".steering"), a_bubble)
+                    self.assertEqual(str(a_bubble.border_title), "steer \u00b7 cancelled")
+                    self.assertEqual(renderable_plain(a_bubble), "Withdraw A")
+                    self.assertFalse(a_button.display)
+                    self.assertTrue(app.busy)
+
+                    self.assertTrue(inspector.open(b))
+                    await pilot.pause()
+                    b_bubble = log.query_one(".steering", Static)
+                    chat = app.query_one("#chat-log", ChatLog)
+                    parent_bubble = chat.query_one(".steering", Static)
+                    bubbles = {b: b_bubble, "": parent_bubble}
+                    seen_handoffs = {}
+                    handoff = app.steering_handoff
+
+                    def observe(event):
+                        bubble = bubbles[event.detail["inspection_id"]]
+                        button = bubble.query_one(".steering-cancel", Button)
+                        before = str(bubble.border_title), button.display
+                        handoff(event)
+                        seen_handoffs[event.detail["message_ids"]] = (before, button.display)
+
+                    with patch.object(app, "steering_handoff", side_effect=observe):
+                        release.set()
+                        await asyncio.wait_for(child_dispatched.wait(), timeout=8)
+                        self.assertFalse(session.cancel_steering(kept, inspection_id=b))
+                        self.assertTrue(inspector.open(b))
+                        await pilot.pause()
+                        self.assertFalse(log.query(".steering-cancel"))
+                        finish.set()
+                        await wait_until(lambda: not app.busy, timeout=12)
+                    self.assertEqual(seen_handoffs, {
+                        (kept,): (("steer \u00b7 pending", True), False),
+                        (parent,): (("steer \u00b7 pending", True), False),
+                    })
+                finally:
+                    release.set()
+                    finish.set()
+
+                self.assertFalse(any(m.id == withdrawn for m in requests["Work on A"][1]))
+                self.assertTrue(any(m.id == kept for m in requests["Work on B"][1]))
+                notice, = [m for m in requests["Begin"][1] if STEERING_NOTICE in m.additional_kwargs]
+                self.assertIn("Keep B", notice.content)
+                self.assertNotIn("Withdraw A", notice.content)
+
+                await app._load_session(session.id)
+                self.assertTrue(inspector.open(a))
+                await pilot.pause()
+                restored = log.query_one(".steering", Static)
+                self.assertEqual(str(restored.border_title), "steer \u00b7 cancelled")
+                self.assertFalse(log.query(".steering-cancel"))
+
     async def exercise_approval_steering(self, decision):
         """Drive native approval through the same Chat and panel controls as a user."""
         first_request, release = asyncio.Event(), asyncio.Event()

@@ -7,7 +7,9 @@ from typing import Any, Literal, Mapping
 
 from core.interface.events.base import EventIdentity
 
-RuntimeKind = Literal["startup", "waiting", "message_group", "session", "inspection", "configuration"]
+RuntimeKind = Literal[
+    "startup", "waiting", "message_group", "session", "inspection", "configuration", "steering_handoff",
+]
 MCPPhase = Literal["initializing", "initialized", "error"]
 
 
@@ -22,6 +24,7 @@ class RuntimeEvent(EventIdentity):
 
     Inspection states are ``reset``, ``append``, ``delta``, and ``status``.
     Their detail contains ``inspection_id`` and a detached ``InspectionUpdate``.
+    Steering handoff detail contains ``message_ids`` and an optional ``inspection_id``.
     """
 
     kind: RuntimeKind

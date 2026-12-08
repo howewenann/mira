@@ -34,6 +34,7 @@ class Inspector(Vertical):
         inspection: Callable[[str], LiveInspection | None],
         *,
         steer: Callable[[str, str], str | None] | None = None,
+        steering_cancel_action: Callable[[str, str], Callable[[], bool] | None] | None = None,
         tool_output_chars: int = DEFAULT_TOOL_OUTPUT_CHARS,
         embedded: bool = False,
         **kwargs: Any,
@@ -41,6 +42,7 @@ class Inspector(Vertical):
         super().__init__(**kwargs)
         self._inspection = inspection
         self._steer = steer
+        self._steering_cancel_action = steering_cancel_action
         self.tool_output_chars = tool_output_chars
         self.embedded = embedded
         self.title = "Inspector"
@@ -243,7 +245,9 @@ class Inspector(Vertical):
         elif event.kind == "assistant":
             log.text_delta(event.text)
         elif event.kind == "steering":
-            log.steering_message(event.message_id, event.text, event.steering_status)
+            cancel = (self._steering_cancel_action(event.message_id, self.inspection_id)
+                      if event.steering_status == "pending" and self._steering_cancel_action is not None else None)
+            log.steering_message(event.message_id, event.text, event.steering_status, cancel=cancel)
         elif event.kind == "steering_notice":
             self._steering_notices[event.message_id] = event.text
         elif event.kind == "steering_boundary":

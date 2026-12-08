@@ -42,6 +42,14 @@ absent. Leave an unsent draft, then choose **Allow once**. Repeat with
 the steering reaches the next model request and the unsent draft stays in the
 composer.
 
+While a tool or approval is pending, send two steering instructions. Click the
+cross on the first receipt. Its title changes to `steer · cancelled` in place,
+and the second instruction still reaches the model once the tool completes.
+Repeat with both instructions withdrawn. The run and any approval continue.
+The cross disappears at handoff, even if the receipt still says pending.
+Reopen the session and check that the cancelled receipts retain their text
+and show no cross.
+
 Repeat and press Alt+Q before choosing an approval response. The steering
 receipt shows cancelled when the checkpoint confirms it was undelivered. If
 the checkpoint is unavailable it shows delivery unconfirmed. On resume, the
@@ -53,6 +61,10 @@ the second composer steers its own execution. A completed child or a rubric
 evaluator opens without the composer. The live Inspector composer has a purple
 border on all sides when focused and unfocused. Its placeholder is
 `Enter to steer · Shift+Enter for newline`.
+
+While the two children are running tools, withdraw the first child's pending
+instruction in its Inspector and leave the second child's instruction pending.
+Only the second instruction reaches its child and appears in parent notices.
 
 Repeat with two plain-text child tasks in one Eval call. While Eval is running,
 send a main-chat instruction and steer just one child in Inspector. The

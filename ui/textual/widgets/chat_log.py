@@ -13,6 +13,7 @@ from typing import Any
 
 from rich.markup import escape
 from rich.text import Text
+from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.dom import NoScreen
@@ -109,7 +110,7 @@ class ChatLog(VerticalScroll):
         self._startup_spinner_index = 0
         self._startup_loading = False
         self._mcp_activity_widgets: dict[str, MCPActivityCell] = {}
-        self._steering_blocks: dict[str, Static] = {}
+        self._steering_blocks: dict[str, SteeringBubble] = {}
         self._subagent_labels: dict[int, str] = {}
         self._subagent_blocks: dict[str, dict[str, Any]] = {}
         self._subagent_widgets: dict[str, Static] = {}
@@ -412,6 +413,7 @@ class ChatLog(VerticalScroll):
 
     def steering_message(
         self, message_id: str, text: str, status: str, *, created_at: str = "",
+        cancel: Callable[[], bool] | None = None,
     ) -> Static:
         label = {
             "pending": "pending", "incorporated": "incorporated",
@@ -424,11 +426,23 @@ class ChatLog(VerticalScroll):
             # Keep any response already in progress inside the preceding Activity.
             if self._activity_turn is not None and not self._activity_turn.is_attached:
                 self.mount(self._activity_turn)
-            block = self._add_block(title, Text(text), "message user steering", created_at=created_at)
+            block = SteeringBubble(text, cancel)
+            block.border_title = title
+            if timestamp := timestamp_text(created_at):
+                block.border_subtitle = escape(timestamp)
+            self.mount(block)
+            self._scroll_to_end()
             self._steering_blocks[message_id] = block
         else:
             block.border_title = title
+            if status != "pending":
+                block.hide_cancel()
         return block
+
+    def steering_handoff(self, message_ids: tuple[str, ...]) -> None:
+        for message_id in message_ids:
+            if (block := self._steering_blocks.get(message_id)) is not None:
+                block.hide_cancel()
 
     def steering_boundary(self, identity: str, notices: tuple[str, ...] = ()) -> None:
         """Close one Activity segment and retain the same logical turn."""
@@ -2537,6 +2551,36 @@ def pending_result(value: str) -> tuple[str, bool, int | None]:
         )
         return str(payload.get("result") or ""), bool(payload.get("is_error")), duration
     return value, False, None
+
+
+class SteeringBubble(Static):
+    """A steering receipt with an optional inline withdrawal control."""
+
+    def __init__(self, text: str, cancel: Callable[[], bool] | None) -> None:
+        super().__init__(Text(text), classes="message user steering")
+        self._cancel = cancel
+        self._cancel_button = (Button("\u00d7", compact=True, classes="steering-cancel", tooltip="Cancel steering")
+                               if cancel is not None else None)
+
+    def compose(self) -> ComposeResult:
+        yield Static(self.content, classes="steering-content")
+        if self._cancel_button is not None:
+            yield self._cancel_button
+
+    def render(self) -> str:
+        # The inner text widget reserves space beside the control when it is visible.
+        return ""
+
+    def hide_cancel(self) -> None:
+        if self._cancel_button is not None:
+            self._cancel_button.display = False
+            self._cancel = None
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button is self._cancel_button:
+            event.stop()
+            if self._cancel is not None:
+                self._cancel()
 
 
 class AssistantBubble(Vertical):

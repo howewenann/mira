@@ -207,6 +207,19 @@ class MiraSession:
             return self._steering.submit(text, self._inspections.get(inspection_id).namespace)
         return None
 
+    def can_cancel_steering(self, message_id: str, *, inspection_id: str = "") -> bool:
+        if not self.can_steer(inspection_id):
+            return False
+        namespace = self._inspections.get(inspection_id).namespace if inspection_id else ""
+        return self._steering.can_cancel(message_id, namespace)
+
+    def cancel_steering(self, message_id: str, *, inspection_id: str = "") -> bool:
+        """Withdraw one instruction before it is handed off to its native execution."""
+        if not self.can_steer(inspection_id):
+            return False
+        namespace = self._inspections.get(inspection_id).namespace if inspection_id else ""
+        return self._steering.cancel(message_id, namespace)
+
     async def prompt(self, text: str, **kwargs: Any) -> Any:
         """Execute one complete ACT/PLAN/Goal workflow through the MIRA API."""
         if self.runtime_state == "closed":

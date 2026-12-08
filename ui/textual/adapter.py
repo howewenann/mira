@@ -18,6 +18,10 @@ class TextualFrontend(RendererAdapter):
         if isinstance(event, RuntimeEvent) and event.kind == "inspection":
             self.renderer.inspection_updated(event)
             return
+        if isinstance(event, RuntimeEvent) and event.kind == "steering_handoff":
+            with suppress(NoMatches):
+                self.renderer.steering_handoff(event)
+            return
         if isinstance(event, RuntimeEvent) and event.kind == "configuration":
             if self.renderer.application is not None:
                 self.renderer._refresh_runtime_view()

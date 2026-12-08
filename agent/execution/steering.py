@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from hashlib import sha256
 from typing import Any, Literal
 from uuid import uuid4
@@ -25,8 +26,10 @@ class SteeringInbox:
     _pending: dict[str, HumanMessage] = field(default_factory=dict, init=False)
     _incorporated: dict[str, HumanMessage] = field(default_factory=dict, init=False)
     _presented: set[str] = field(default_factory=set, init=False)
+    _handed_off: set[str] = field(default_factory=set, init=False)
     _closed: bool = field(default=False, init=False)
     namespace: str = field(default="", kw_only=True)
+    on_handoff: Callable[[tuple[str, ...]], None] | None = field(default=None, kw_only=True, repr=False)
 
     @property
     def active(self) -> bool:
@@ -58,6 +61,24 @@ class SteeringInbox:
             return []
         present = {message.id for message in messages}
         return [message for key, message in self._pending.items() if key not in present]
+
+    def can_cancel(self, message_id: str) -> bool:
+        message = self._pending.get(message_id)
+        return (self.active and message is not None and message_id not in self._handed_off
+                and STEERING_NOTICE not in message.additional_kwargs)
+
+    def cancel(self, message_id: str) -> bool:
+        # Like submission and before_model, this runs synchronously on the turn's event loop.
+        if not self.can_cancel(message_id):
+            return False
+        self.on_status(self._pending.pop(message_id), "cancelled")
+        return True
+
+    def mark_handed_off(self, messages: Sequence[HumanMessage]) -> None:
+        message_ids = tuple(str(message.id) for message in messages if self.can_cancel(str(message.id)))
+        self._handed_off.update(message_ids)
+        if message_ids and self.on_handoff is not None:
+            self.on_handoff(message_ids)
 
     def acknowledge(self, messages: Sequence[BaseMessage]) -> None:
         if not self._pending:
@@ -121,6 +142,7 @@ class SteeringRouter:
     on_child_status: Callable[[str, HumanMessage, SteeringStatus], None] | None = field(default=None, repr=False)
     on_child_active: Callable[[str], None] | None = field(default=None, repr=False)
     on_boundary: Callable[[str, list[HumanMessage]], None] | None = field(default=None, repr=False)
+    on_handoff: Callable[[str, tuple[str, ...]], None] | None = field(default=None, repr=False)
     _inboxes: dict[str, SteeringInbox] = field(default_factory=dict, init=False)
     _closing: bool = field(default=False, init=False)
 
@@ -129,7 +151,10 @@ class SteeringRouter:
     ) -> SteeringInbox:
         if namespace in self._inboxes:
             raise ValueError(f"Steering inbox already exists for {namespace!r}")
-        inbox = SteeringInbox(on_status, namespace=namespace)
+        inbox = SteeringInbox(
+            on_status, namespace=namespace,
+            on_handoff=partial(self.on_handoff, namespace) if self.on_handoff is not None else None,
+        )
         self._inboxes[namespace] = inbox
         return inbox
 

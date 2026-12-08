@@ -72,6 +72,49 @@ def thread_config(thread_id: str) -> dict[str, Any]:
 
 
 class InboxTests(unittest.TestCase):
+    def test_withdraw_one_pending_instruction_preserves_fifo(self):
+        events = []
+        inbox = SteeringRouter().open("", lambda message, status: events.append((message.id, status)))
+        first, withdrawn, last = [inbox.submit(text) for text in ("first", "withdraw this", "last")]
+
+        self.assertTrue(inbox.cancel(withdrawn))
+        self.assertFalse(inbox.cancel(withdrawn))
+        self.assertEqual([message.id for message in inbox.pending([])], [first, last])
+        self.assertEqual(events, [
+            (first, "pending"), (withdrawn, "pending"), (last, "pending"), (withdrawn, "cancelled"),
+        ])
+        self.assertTrue(inbox.active)
+
+    def test_handoff_blocks_withdrawal_and_keeps_native_retry_eligible(self):
+        statuses, handoffs = [], []
+        router = SteeringRouter(on_handoff=lambda namespace, ids: handoffs.append((namespace, ids)))
+        inbox = router.open("", lambda _, status: statuses.append(status))
+        message_id = inbox.submit("Retry if needed")
+        middleware = SteeringMiddleware()
+
+        with patch.object(middleware, "_inbox", return_value=inbox):
+            first = middleware.before_model({"messages": []}, None)
+            self.assertFalse(inbox.cancel(message_id))
+            self.assertEqual(middleware.before_model({"messages": []}, None), first)
+            self.assertIsNone(middleware.before_model(first, None))
+
+        self.assertEqual([message.id for message in first["messages"]], [message_id])
+        self.assertEqual(handoffs, [("", (message_id,))])
+        self.assertEqual(statuses, ["pending"])
+        inbox.close()
+        self.assertEqual(statuses, ["pending", "undelivered"])
+
+    def test_internal_notice_cannot_be_withdrawn(self):
+        router = SteeringRouter(on_child_status=lambda *_: None)
+        parent = router.open("", lambda *_: None)
+        child = router.child("tools:child")
+        child.submit("Use the child result")
+        router.complete_child(child.namespace, "worker", child.pending([]))
+
+        notice, = parent.pending([])
+        self.assertFalse(parent.cancel(notice.id))
+        self.assertEqual(parent.pending([]), [notice])
+
     def test_close_rejects_reentrant_submission_from_acknowledgement(self):
         rejected = []
 

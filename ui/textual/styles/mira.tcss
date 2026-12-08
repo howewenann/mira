@@ -1025,6 +1025,19 @@ Button.prompt-panel-button:focus {
     border: solid #D6B35A;
 }
 
+.message.steering {
+    layout: horizontal;
+}
+
+.steering-content {
+    width: 1fr;
+}
+
+Button.steering-cancel {
+    width: 3;
+    min-width: 3;
+}
+
 .message.assistant,
 .message.startup,
 .message.workflow-tree-bubble {
@@ -1114,6 +1127,7 @@ Button.assistant-display {
 Button.assistant-copy,
 Button.workflow-value-copy,
 Button.assistant-display,
+Button.steering-cancel,
 Button.workflow-final-state {
     height: 1;
     min-height: 1;
@@ -1137,6 +1151,8 @@ Button.workflow-value-copy:focus,
 Button.workflow-value-copy:hover,
 Button.assistant-display:focus,
 Button.assistant-display:hover,
+Button.steering-cancel:focus,
+Button.steering-cancel:hover,
 Button.workflow-final-state:focus,
 Button.workflow-final-state:hover {
     border: none;

@@ -115,6 +115,12 @@ class FrontendEmitter:
             **self._identity(**identity, metadata={"notices": tuple(notices)}),
         ))
 
+    def steering_handoff(self, message_ids: tuple[str, ...], inspection_id: str) -> None:
+        self.frontend.emit(RuntimeEvent(
+            kind="steering_handoff", detail={"message_ids": message_ids, "inspection_id": inspection_id},
+            **self._identity(),
+        ))
+
     def reasoning_delta(
         self,
         delta: str,

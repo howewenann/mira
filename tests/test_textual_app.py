@@ -687,6 +687,79 @@ def mcp_activity_snapshot(
 
 
 class TextualAppTests(unittest.IsolatedAsyncioTestCase):
+    async def test_withdraw_all_main_steering_during_tool_approval(self) -> None:
+        from langchain_core.messages import ToolMessage
+
+        from tests.test_live_steering_integration import steering_test_app
+        from tests.test_steering import GatedModel
+
+        requests = []
+
+        async def capture(messages):
+            requests.append(list(messages))
+
+        model = GatedModel(on_request=capture, responses=[
+            AIMessage(content="", tool_calls=[{
+                "name": "write_file", "args": {"file_path": "/approved.txt", "content": "ok"},
+                "id": "write-approval",
+            }]),
+            AIMessage(content="Approval handled."),
+        ])
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            app = steering_test_app(workspace, model)
+            async with app.run_test(size=(115, 40)) as pilot:
+                prompt = app.query_one("#prompt", PromptBox)
+                panel = app.query_one(PromptPanel)
+                chat = app.query_one("#chat-log", ChatLog)
+                prompt.value = "Start the work and request approval."
+                await pilot.press("enter")
+                await wait_until(lambda: panel.active, timeout=8)
+                session = app.core_session
+                ids = [session.steer(text) for text in ("withdraw first", "withdraw second")]
+                await pilot.pause()
+                receipts = list(chat.query(".steering"))
+                self.assertEqual(len(receipts), 2)
+                original = [(renderable_plain(b), b.border_subtitle, b.region.height) for b in receipts]
+                children = list(chat.children)
+                self.assertTrue(all(timestamp for _, timestamp, _ in original))
+
+                for receipt, message_id in zip(receipts, ids, strict=True):
+                    button = receipt.query_one(".steering-cancel", Button)
+                    chat.scroll_to_widget(receipt, animate=False, immediate=True)
+                    await pilot.pause()
+                    self.assertEqual(str(button.label), "\u00d7")
+                    self.assertTrue(button.display)
+                    self.assertEqual(button.region.y, receipt.content_region.y)
+                    self.assertEqual(button.region.right, receipt.content_region.right)
+                    self.assertEqual(button.region.height, 1)
+                    self.assertTrue(await pilot.click(button, offset=(1, 0)))
+                    self.assertEqual(str(receipt.border_title), "steer \u00b7 cancelled")
+                    self.assertFalse(button.display)
+                    self.assertFalse(session.cancel_steering(message_id))
+
+                self.assertEqual(list(chat.children), children)
+                self.assertEqual([(renderable_plain(b), b.border_subtitle, b.region.height) for b in receipts], original)
+                self.assertTrue(app.busy)
+                self.assertTrue(panel.active)
+                self.assertEqual(len(requests), 1)
+                target = workspace / "approved.txt"
+                self.assertFalse(target.exists())
+                allow = next(button for button in panel.query(Button) if str(button.label).startswith("Allow once"))
+                await pilot.click(allow)
+                await wait_until(lambda: not app.busy, timeout=8)
+                self.assertEqual(target.read_text(encoding="utf-8"), "ok")
+                self.assertEqual(len(requests), 2)
+                self.assertTrue(any(isinstance(message, ToolMessage) for message in requests[1]))
+                self.assertFalse(any(message.id in ids for message in requests[1]))
+
+                await app._load_session(session.id)
+                await pilot.pause()
+                restored = list(chat.query(".steering"))
+                self.assertEqual([str(b.border_title) for b in restored], ["steer \u00b7 cancelled"] * 2)
+                self.assertEqual([renderable_plain(b) for b in restored], ["withdraw first", "withdraw second"])
+                self.assertFalse(chat.query(".steering-cancel"))
+
     async def test_steering_rejected_at_completion_keeps_the_chat_draft(self) -> None:
         from deepagents import create_deep_agent
         from langchain_core.messages import HumanMessage

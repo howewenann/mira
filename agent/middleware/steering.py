@@ -36,6 +36,7 @@ class SteeringMiddleware(AgentMiddleware[SteeringState, Any, Any]):
         if inbox is not None and inbox.namespace:
             inbox.recover(state["messages"])
         if inbox is not None and (messages := inbox.pending(state["messages"])):
+            inbox.mark_handed_off(messages)
             return {"messages": messages}
         return None
 

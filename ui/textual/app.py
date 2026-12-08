@@ -244,6 +244,7 @@ class MiraApp(App[None]):
                 )
                 yield Workspace(chat, Inspector(lambda key: self.core_session.inspection(key) if self.core_session else None,
                                                  steer=self._steer_inspection,
+                                                 steering_cancel_action=self._steering_cancel_action,
                                 tool_output_chars=self.tool_output_chars, embedded=True, id="inspector"))
         yield TelemetryBar(id="telemetry-row")
 
@@ -1454,8 +1455,18 @@ class MiraApp(App[None]):
         if event.session_id == str(self.session.get("id") or ""):
             block = self.query_one(ChatLog).steering_message(
                 event.message_id, event.text, event.steering_status, created_at=event.created_at,
+                cancel=self._steering_cancel_action(event.message_id) if event.steering_status == "pending" else None,
             )
             block.frontend_event = event
+
+    def steering_handoff(self, event: RuntimeEvent) -> None:
+        if event.session_id != str(self.session.get("id") or ""):
+            return
+        inspection_id = event.detail["inspection_id"]
+        if inspection_id and self.query_one(Inspector).inspection_id != inspection_id:
+            return
+        log = self.query_one("#inspector-log" if inspection_id else "#chat-log", ChatLog)
+        log.steering_handoff(event.detail["message_ids"])
 
     def steering_boundary(self, event: MessageEvent) -> None:
         if event.session_id == str(self.session.get("id") or ""):
@@ -1463,6 +1474,12 @@ class MiraApp(App[None]):
 
     def _steer_inspection(self, inspection_id: str, text: str) -> str | None:
         return self.core_session.steer(text, inspection_id=inspection_id) if self.core_session else None
+
+    def _steering_cancel_action(self, message_id: str, inspection_id: str = "") -> Callable[[], bool] | None:
+        session = self.core_session
+        if session is not None and session.can_cancel_steering(message_id, inspection_id=inspection_id):
+            return partial(session.cancel_steering, message_id, inspection_id=inspection_id)
+        return None
 
     def command_output(self, renderable: Any) -> None:
         """Write command output to the chat log."""
