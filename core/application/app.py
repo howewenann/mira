@@ -31,6 +31,7 @@ from session.goals import current_goal
 from session.plans import current_plan
 
 if TYPE_CHECKING:
+    from agent.teams.registry import TeamRegistry
     from agent.teams.transport import InProcessAsyncTaskTransport
     from core.application.session import MiraSession
     from session.store import SessionStore
@@ -72,6 +73,7 @@ class MiraApplication:
             setattr(self, key, value)
         self.effective_model_alias = str(model_assignment(getattr(self, "config", None), MAIN_MODEL) or "") if getattr(self, "agent", None) is not None else ""
         self._sessions: dict[str, MiraSession] = {}
+        self._team_registries: list[TeamRegistry] = []
         self._closed = False
         self._runtime_transition = False
         self._policy_refresh_generation = 0
@@ -198,10 +200,24 @@ class MiraApplication:
 
         team = InProcessAsyncTaskTransport(open_member)
         try:
-            return await self._open_session(session_id, team=team)
+            session = await self._open_session(session_id, team=team)
         except BaseException:
             await team.close(persist=False)
             raise
+        self._team_registries.append(team.registry)
+        return session
+
+    def _is_private_teammate(self, session_id: str | None) -> bool:
+        """Recognize teammate IDs even after their Main session is replaced."""
+        if not isinstance(session_id, str) or not session_id:
+            return False
+        session = self._sessions.get(session_id)
+        if session is not None and session._teammate_store is not None:
+            return True
+        return any(
+            member.session_id is not None and member.session_id.casefold() == session_id.casefold()
+            for registry in self._team_registries for member in registry.members
+        )
 
     async def _open_session(
         self, session_id: str | None = None, resume: bool = False, *,
@@ -220,6 +236,13 @@ class MiraApplication:
         if self._runtime_transition:
             raise RuntimeError("MIRA runtime configuration is changing")
         store = self.store if teammate_store is None else teammate_store
+        if teammate_store is None:
+            candidate_id = session_id
+            if not candidate_id and resume and self._team_registries:
+                latest = store.latest()
+                candidate_id = latest.parent.name if latest is not None else None
+            if self._is_private_teammate(candidate_id):
+                raise FileNotFoundError("Session is unavailable.")
         record = store.load(session_id, resume=resume, workspace=self.workspace)
         original_artifacts = (record.get("current_plan"), record.get("current_goal"))
         previous = self._sessions.get(str(record["id"]))
@@ -279,7 +302,7 @@ class MiraApplication:
 
     def session_exists(self, session_id: str) -> bool:
         """Return whether an explicit durable session already exists."""
-        if not session_id:
+        if not session_id or self._is_private_teammate(session_id):
             return False
         try:
             return self.store.path(session_id).is_file()
@@ -294,6 +317,8 @@ class MiraApplication:
                 record = self.store.read(path)
             except (OSError, ValueError):
                 continue
+            if self._is_private_teammate(record.get("id")):
+                continue
             summary = {key: deepcopy(record.get(key)) for key in (
                 "id", "title", "custom_title", "pinned", "workspace", "created_at", "updated_at", "turns", "dashboard",
             )}
@@ -304,6 +329,8 @@ class MiraApplication:
 
     def update_session(self, session_id: str, *, title: str | None = None, pinned: bool | None = None) -> None:
         """Rename or pin a saved conversation without changing its recency."""
+        if self._is_private_teammate(session_id):
+            raise FileNotFoundError("Session is unavailable.")
         session = self._sessions.get(session_id)
         record = session.record if session is not None and session.runtime_state != "closed" else self.store.read(self.store.path(session_id))
         if title is not None:
@@ -314,15 +341,18 @@ class MiraApplication:
 
     async def delete_session(self, session_id: str) -> bool:
         """Close a live checkpoint connection before deleting its files."""
+        if self._is_private_teammate(session_id):
+            return False
         session = self._sessions.get(session_id)
         if session is not None:
             await session.close()
         return self.store.delete(session_id)
 
     async def clear_sessions(self) -> int:
-        """Close every checkpoint connection before deleting saved sessions."""
+        """Close public sessions and their teams before deleting saved history."""
         for session in tuple(self._sessions.values()):
-            await session.close()
+            if session._teammate_store is None:
+                await session.close()
         return self.store.clear_all()
 
     def settings(self) -> dict[str, Any]:

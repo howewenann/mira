@@ -6,6 +6,7 @@ import asyncio
 import tempfile
 import unittest
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -204,6 +205,116 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(graph_state["async_tasks"]), 5)
         self.assertEqual(len(main._team.registry.members), 5)
         self.assertEqual(len(main._team._threads), 5)
+
+    async def test_public_session_management_preserves_private_teammate_ownership(self):
+        provisioning = asyncio.Event()
+        finish_provisioning = asyncio.Event()
+        working = asyncio.Event()
+
+        async def script(messages):
+            last = messages[-1]
+            if isinstance(last, HumanMessage) and last.content == "Recruit":
+                return answer("", recruit("Ada", "recruit-a", "Private assignment"))
+            if isinstance(last, HumanMessage) and last.content.startswith("Your name is "):
+                working.set()
+                await asyncio.Future()
+            return answer("Done")
+
+        app = await self.start(script)
+        main = await app._open_team_session()
+        original_open = app._open_session
+
+        async def pause_provisioning(session_id=None, resume=False, **kwargs):
+            if kwargs.get("teammate_store") is not None:
+                provisioning.set()
+                await finish_provisioning.wait()
+            return await original_open(session_id, resume, **kwargs)
+
+        with patch.object(app, "_open_session", side_effect=pause_provisioning):
+            recruitment = asyncio.create_task(main.prompt("Recruit"))
+            try:
+                await asyncio.wait_for(provisioning.wait(), 15)
+                reserved, = main._team.registry.members
+                self.assertNotIn(reserved.session_id, app._sessions)
+                with self.assertRaises(FileNotFoundError):
+                    await app.open_session(reserved.session_id)
+                self.assertFalse(app.store.path(reserved.session_id).exists())
+            finally:
+                finish_provisioning.set()
+                await asyncio.wait_for(recruitment, 15)
+        await asyncio.wait_for(working.wait(), 15)
+        member, = main._team.registry.members
+        child = app._sessions[member.session_id]
+        ordinary_path = app.store.path(child.id)
+        private_path = child.store.path(child.id)
+        self.assertIn("Private assignment", private_path.read_text(encoding="utf-8"))
+
+        with self.subTest(operation="rename and pin"):
+            with self.assertRaises(FileNotFoundError):
+                app.update_session(child.id, title="Exposed", pinned=True)
+            self.assertFalse(ordinary_path.exists())
+            self.assertEqual(child.record["custom_title"], "")
+            self.assertFalse(child.record["pinned"])
+
+        with self.subTest(operation="open"):
+            with self.assertRaises(FileNotFoundError):
+                await app.open_session(child.id)
+            self.assertFalse(ordinary_path.exists())
+            self.assertIs(app._sessions[child.id], child)
+            self.assertEqual(child.runtime_state, "running")
+
+        with self.subTest(operation="delete"):
+            self.assertFalse(await app.delete_session(child.id))
+            self.assertIs(app._sessions[child.id], child)
+            self.assertEqual(child.runtime_state, "running")
+            self.assertEqual(main._team.registry.members, (member,))
+
+        self.assertFalse(app.session_exists(child.id))
+        self.assertEqual([item["id"] for item in app.list_sessions()], [main.id])
+        await main.close()
+        self.assertEqual(child.runtime_state, "closed")
+        self.assertNotIn(child.id, app._sessions)
+        self.assertEqual(member.status, "closed")
+        self.assertTrue(private_path.is_file())
+
+        # Reopening Main replaces its live session object. Its teammate IDs
+        # still belong to the original registry for this application lifetime.
+        await app.open_session(main.id)
+        with self.assertRaises(FileNotFoundError):
+            await app.open_session(child.id.upper())
+        self.assertFalse(ordinary_path.exists())
+        self.assertEqual((await app.open_session(resume=True)).id, main.id)
+
+        # Simulate a history copy written by the old update_session path.
+        app.store.save(deepcopy(child.record))
+        copied_record = ordinary_path.read_bytes()
+        self.assertEqual(app.store.latest(), ordinary_path)
+        self.assertFalse(app.session_exists(child.id))
+        self.assertEqual([item["id"] for item in app.list_sessions()], [main.id])
+        with self.assertRaises(FileNotFoundError):
+            await app.open_session(resume=True)
+        self.assertEqual(ordinary_path.read_bytes(), copied_record)
+
+    async def test_ordinary_sessions_can_be_reopened_renamed_pinned_and_deleted(self):
+        async def script(messages):
+            return answer("Ordinary response")
+
+        app = await self.start(script)
+        session = await app.open_session()
+        self.assertEqual((await session.prompt("Ordinary request")).final_text, "Ordinary response")
+        app.update_session(session.id, title="  Ordinary  conversation  ", pinned=True)
+        reopened = await app.open_session(session.id)
+        self.assertEqual(session.runtime_state, "closed")
+        self.assertIsNot(reopened, session)
+        self.assertTrue(app.session_exists(session.id))
+        history, = app.list_sessions()
+        self.assertEqual(history["custom_title"], "Ordinary conversation")
+        self.assertTrue(history["pinned"])
+        self.assertEqual(history["latest_user_prompt"], "Ordinary request")
+        self.assertTrue(await app.delete_session(session.id))
+        self.assertEqual(reopened.runtime_state, "closed")
+        self.assertFalse(app.session_exists(session.id))
+        self.assertEqual(app.list_sessions(), [])
 
     async def test_invalid_native_launch_rolls_back_session_and_allows_retry(self):
         async def script(messages):

@@ -26,6 +26,7 @@ class _TeammateFrontend(NullFrontend):
 async def open_teammate(application: MiraApplication, main_id: str, member: Teammate) -> MiraSession:
     store = SessionStore(application.store.session_directory(main_id) / "teammates")
     session_id = application.new_session_id()
+    member.session_id = session_id
     try:
         session = await application._open_session(session_id, teammate_store=store, frontend=_TeammateFrontend(member))
     except BaseException:
@@ -33,5 +34,4 @@ async def open_teammate(application: MiraApplication, main_id: str, member: Team
             await session.close(persist=False)
         store.delete(session_id)
         raise
-    member.session_id = session.id
     return session
