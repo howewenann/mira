@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from contextlib import contextmanager, suppress
-from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -31,7 +30,7 @@ from session.goals import current_goal
 from session.plans import current_plan
 
 if TYPE_CHECKING:
-    from agent.teams.registry import Teammate, TeamRegistry
+    from agent.teams.registry import Teammate
     from core.application.session import MiraSession
     from core.application.team_delivery import TeamDelivery
     from session.store import SessionStore
@@ -73,12 +72,12 @@ class MiraApplication:
             setattr(self, key, value)
         self.effective_model_alias = str(model_assignment(getattr(self, "config", None), MAIN_MODEL) or "") if getattr(self, "agent", None) is not None else ""
         self._sessions: dict[str, MiraSession] = {}
-        self._team_registries: list[TeamRegistry] = []
         self._closed = False
         self._runtime_transition = False
         self._policy_refresh_generation = 0
         self._policy_refreshed_generation = 0
         self._agent_refresh_lock = asyncio.Lock()
+        self._session_lifecycle_lock = asyncio.Lock()
         from core.application.mcp import MiraMCP
 
         self.mcp = MiraMCP(self)
@@ -186,27 +185,15 @@ class MiraApplication:
 
     async def open_session(self, session_id: str | None = None, resume: bool = False) -> MiraSession:
         """Load one MIRA session; its ID remains distinct from graph thread IDs."""
-        return await self._open_session(session_id, resume)
+        async with self._session_lifecycle_lock:
+            return await self._open_session(session_id, resume)
 
     async def _open_team_session(self) -> MiraSession:
-        """Internal opt-in for a new Main session with a process-local team."""
-        from core.application.team_delivery import TeamDelivery
-        from core.application.teams import open_teammate
-
-        session_id = self.new_session_id()
-
-        async def open_member(member):
-            return await open_teammate(self, session_id, member, delivery)
-
-        delivery = TeamDelivery(open_member)
-        try:
-            session = await self._open_session(session_id, team_delivery=delivery)
-        except BaseException:
-            await delivery.close(persist=False)
-            raise
-        delivery.main = session
-        self._team_registries.append(delivery.transport.registry)
-        return session
+        """Internal opt-in for a new Main session with a durable team."""
+        async with self._session_lifecycle_lock:
+            session = await self._open_session(self.new_session_id())
+            await session.enable_team()
+            return session
 
     def _is_private_teammate(self, session_id: str | None) -> bool:
         """Recognize teammate IDs even after their Main session is replaced."""
@@ -215,10 +202,13 @@ class MiraApplication:
         session = self._sessions.get(session_id)
         if session is not None and session._teammate_store is not None:
             return True
-        return any(
+        if any(
             member.session_id is not None and member.session_id.casefold() == session_id.casefold()
-            for registry in self._team_registries for member in registry.members
-        )
+            for owner in self._sessions.values() if owner._team is not None
+            for member in owner._team.registry.members
+        ):
+            return True
+        return hasattr(self.store, "private_teammate_ids") and session_id.casefold() in self.store.private_teammate_ids()
 
     async def _open_session(
         self, session_id: str | None = None, resume: bool = False, *,
@@ -230,6 +220,8 @@ class MiraApplication:
         import aiosqlite
 
         from core.application.session import MiraSession
+        from core.application.team_delivery import TeamDelivery
+        from core.application.teams import make_team
         from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
         from session.graph_state import make_session_graph
 
@@ -240,11 +232,13 @@ class MiraApplication:
         store = self.store if teammate_store is None else teammate_store
         if teammate_store is None:
             candidate_id = session_id
-            if not candidate_id and resume and self._team_registries:
+            if not candidate_id and resume and hasattr(store, "database_path"):
                 latest = store.latest()
                 candidate_id = latest.parent.name if latest is not None else None
             if self._is_private_teammate(candidate_id):
                 raise FileNotFoundError("Session is unavailable.")
+            if previous := self._sessions.get(candidate_id):
+                await previous.close()
         record = store.load(session_id, resume=resume, workspace=self.workspace)
         original_artifacts = (record.get("current_plan"), record.get("current_goal"))
         previous = self._sessions.get(str(record["id"]))
@@ -262,9 +256,15 @@ class MiraApplication:
                 "opened", {"resume": bool(session_id or resume)}
             )
             return session
+        saved_team = {}
+        if teammate_store is None:
+            saved_team = TeamDelivery.read(store.session_directory(str(record["id"])) / "team.json")
         connection = await aiosqlite.connect(str(store.database_path(str(record["id"]))))
         checkpointer = AsyncSqliteSaver(connection)
         try:
+            if saved_team.get("enabled"):
+                team_delivery = make_team(self, str(record["id"]))
+                team_delivery.restoring = True
             if self.agent is not None and getattr(self, "action_resources", None) is not None:
                 agent, plan_agent = build_agent_pair(
                     config=self.config,
@@ -280,6 +280,8 @@ class MiraApplication:
                 agent, plan_agent = self.agent, self.plan_agent
         except BaseException:
             await connection.close()
+            if saved_team.get("enabled") and team_delivery is not None:
+                await team_delivery.close(persist=False)
             raise
         session = MiraSession(
             self, record, agent=agent, plan_agent=plan_agent,
@@ -289,6 +291,15 @@ class MiraApplication:
         )
         try:
             await session.restore_graph_state()
+            if saved_team.get("enabled"):
+                team_delivery.main = session
+                session._transitioning = True
+                try:
+                    await team_delivery.restore(saved_team)
+                finally:
+                    session._transitioning = False
+            elif saved_team:
+                session._suppressed_team_inputs = frozenset(saved_team["mail"]["superseded_inputs"])
         except BaseException:
             await session.close(persist=False)
             self._sessions.pop(session.id, None)
@@ -315,12 +326,13 @@ class MiraApplication:
     def list_sessions(self) -> list[dict[str, Any]]:
         """List detached history summaries without transcript or checkpoint contents."""
         summaries = []
+        private_ids = self.store.private_teammate_ids() if hasattr(self.store, "private_teammate_ids") else set()
         for path in self.store.session_paths():
             try:
                 record = self.store.read(path)
             except (OSError, ValueError):
                 continue
-            if self._is_private_teammate(record.get("id")):
+            if str(record.get("id")).casefold() in private_ids:
                 continue
             summary = {key: deepcopy(record.get(key)) for key in (
                 "id", "title", "custom_title", "pinned", "workspace", "created_at", "updated_at", "turns", "dashboard",
@@ -344,19 +356,25 @@ class MiraApplication:
 
     async def delete_session(self, session_id: str) -> bool:
         """Close a live checkpoint connection before deleting its files."""
-        if self._is_private_teammate(session_id):
-            return False
-        session = self._sessions.get(session_id)
-        if session is not None:
-            await session.close()
-        return self.store.delete(session_id)
+        async with self._session_lifecycle_lock:
+            if self._is_private_teammate(session_id):
+                return False
+            session = self._sessions.get(session_id)
+            if session is None and hasattr(self.store, "session_directory"):
+                directory = self.store.session_directory(session_id)
+                session = next((owner for owner in self._sessions.values() if owner._teammate_store is None
+                                and self.store.root / owner.id == directory), None)
+            if session is not None:
+                await session.close()
+            return self.store.delete(session_id)
 
     async def clear_sessions(self) -> int:
         """Close public sessions and their teams before deleting saved history."""
-        for session in tuple(self._sessions.values()):
-            if session._teammate_store is None:
-                await session.close()
-        return self.store.clear_all()
+        async with self._session_lifecycle_lock:
+            for session in tuple(self._sessions.values()):
+                if session._teammate_store is None:
+                    await session.close()
+            return self.store.clear_all()
 
     def settings(self) -> dict[str, Any]:
         """Return detached workspace settings for an editor."""
@@ -567,12 +585,17 @@ class MiraApplication:
                     session._team_delivery.main_available()
 
     def _require_idle(self) -> None:
+        from agent.teams.registry import ACTIVE
+
         if self._closed:
             raise RuntimeError("MIRA application is shut down")
         if self._runtime_transition:
             raise RuntimeError("MIRA runtime configuration is already changing")
         if any(session.runtime_state in {"running", "cancelling"} or session._transitioning for session in self._sessions.values()):
             raise RuntimeError("Finish the active operation before changing runtime configuration")
+        if any(member.status in ACTIVE for session in self._sessions.values() if session._team is not None
+               for member in session._team.registry.members):
+            raise RuntimeError("Finish the active team operation before changing runtime configuration")
 
     async def apply_settings(self, settings: dict[str, Any], *, reset_mcp: bool = False) -> tuple[bool, str]:
         """Persist a configuration change and transactionally rebuild native agents."""
@@ -676,18 +699,28 @@ class MiraApplication:
 
     async def shutdown(self, *, persist_sessions: bool = True) -> None:
         """Close sessions and shared external resources."""
-        if self._closed:
-            return
-        for session in tuple(self._sessions.values()):
-            if session.runtime_state != "closed":
-                await session.close(persist=persist_sessions)
-        mcp_manager = getattr(self, "mcp_manager", None)
-        if mcp_manager is not None:
-            await mcp_manager.shutdown()
         from tracing.bootstrap import shutdown_tracing
 
-        shutdown_tracing()
-        self._closed = True
+        async with self._session_lifecycle_lock:
+            if self._closed:
+                return
+            self._closed = True
+            errors = []
+            try:
+                for session in tuple(self._sessions.values()):
+                    if session.runtime_state != "closed":
+                        try:
+                            await session.close(persist=persist_sessions)
+                        except Exception as exc:
+                            errors.append(exc)
+                if errors:
+                    raise errors[0]
+            finally:
+                try:
+                    if manager := getattr(self, "mcp_manager", None):
+                        await manager.shutdown()
+                finally:
+                    shutdown_tracing()
 
 
 def build_agent_pair(
@@ -719,15 +752,6 @@ def build_agent_pair(
         subagent_discovery=action_resources.subagent_discovery,
         mcp_manager=mcp_manager,
     )
-    if team_delivery is not None:
-        # Team scopes have exactly one native async registration on Main.
-        # Project synchronous subagents keep their normal construction path.
-        action_resources = replace(action_resources, subagents=[
-            spec for spec in action_resources.subagents if not isinstance(spec, dict) or "graph_id" not in spec
-        ])
-        plan_resources = replace(plan_resources, subagents=[
-            spec for spec in plan_resources.subagents if not isinstance(spec, dict) or "graph_id" not in spec
-        ])
     common = {
         "config": config,
         "workspace": workspace,

@@ -310,10 +310,17 @@ def _build_agent(
         from agent.teams.middleware import TeamCommunicationMiddleware, send_message
 
         extra_middleware.append(TeamCommunicationMiddleware(team_delivery, team_member))
-    if team_delivery is not None and team_member is None:
-        from agent.teams.middleware import TeamMiddleware, WithoutTeamCommunication, WithoutTeamMiddleware
+    if not planning and not teammate:
+        project_agents = [spec for spec in subagents if isinstance(spec, dict) and "graph_id" in spec]
+        if team_delivery is not None or project_agents:
+            from agent.teams.middleware import TeamMiddleware
 
-        extra_middleware.append(TeamMiddleware(team_delivery.transport))
+            transport = team_delivery.transport if team_delivery is not None else None
+            extra_middleware.append(TeamMiddleware(transport, project_agents))
+            subagents = [spec for spec in subagents if not isinstance(spec, dict) or "graph_id" not in spec]
+    if team_delivery is not None and team_member is None:
+        from agent.teams.middleware import WithoutTeamCommunication, WithoutTeamMiddleware
+
         subagents = [
             {**spec, "middleware": [*spec.get("middleware", []), WithoutTeamMiddleware(), WithoutTeamCommunication()]}
             if isinstance(spec, dict) and spec.get("mode") == "fork" else spec

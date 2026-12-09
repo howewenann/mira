@@ -9,6 +9,7 @@ from uuid import uuid4
 
 TEAM_MEMBER = "team-member"
 RESERVED_NAMES = frozenset({"main", "everyone", "you", TEAM_MEMBER})
+ACTIVE = frozenset({"recruiting", "starting", "running"})
 
 
 @dataclass(slots=True)
@@ -20,7 +21,9 @@ class Teammate:
     run_id: str | None = None
     session_id: str | None = None
     turn_id: str | None = None
-    status: Literal["recruiting", "starting", "running", "idle", "error", "closed"] = "recruiting"
+    status: Literal[
+        "recruiting", "starting", "running", "idle", "error", "stopped", "interrupted", "waiting", "closed"
+    ] = "recruiting"
 
 
 class TeamRegistry:
@@ -39,6 +42,9 @@ class TeamRegistry:
 
     def by_id(self, member_id: str) -> Teammate | None:
         return next((member for member in self._members.values() if member.id == member_id), None)
+
+    def restore(self, members: list[Teammate]) -> None:
+        self._members = {member.name.casefold(): member for member in members}
 
     def reserve(self, name: str, instructions: str) -> Teammate:
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,29}", name.strip()):

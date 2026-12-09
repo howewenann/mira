@@ -18,11 +18,10 @@ def bind_native_start(
     The cache override belongs to this middleware instance.
     """
     cache = middleware._clients
+    project_client = cache.get_async
 
     def get_async(name: str) -> LangGraphClient:
-        if name != TEAM_MEMBER:
-            raise KeyError(name)
-        return client
+        return client if name == TEAM_MEMBER else project_client(name)
 
     cache.get_async = get_async
     description = next(tool.description for tool in middleware.tools if tool.name == "start_async_task")

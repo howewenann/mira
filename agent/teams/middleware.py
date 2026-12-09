@@ -70,6 +70,7 @@ class TeamCommunicationMiddleware(UnsupportedContentMiddleware):
                 f"{rules}\nTeam message envelopes contain agent mail.\n"
                 f"Current team roster: {self.delivery.roster()}.\n"
                 f"Recent public message routing: {self.delivery.mail.routing_summary()}."
+                f"{self.delivery.lifecycle_context() if self.member is None else ''}"
             )
             request = request.override(
                 system_message=append_to_system_message(request.system_message, guidance),
@@ -91,6 +92,8 @@ class TeamCommunicationMiddleware(UnsupportedContentMiddleware):
             content = self.delivery.send(self.member, session.mode["turn_id"], args["recipient"], args["message"])
         except ValueError as exc:
             return ToolMessage(str(exc), name=send_message.name, tool_call_id=call["id"], status="error")
+        except OSError:
+            return ToolMessage("Team mail could not be saved.", name=send_message.name, tool_call_id=call["id"], status="error")
         return ToolMessage(content, name=send_message.name, tool_call_id=call["id"])
 
 
@@ -107,20 +110,40 @@ async def recruit_teammate(name: str, instructions: str) -> str:
 
 
 class TeamMiddleware(AsyncSubAgentMiddleware):
-    """Keep native task tracking while exposing only the recruitment entry point."""
+    """Keep native task tracking and route local recruits to the owning team."""
 
-    def __init__(self, transport: InProcessAsyncTaskTransport) -> None:
+    def __init__(self, transport: InProcessAsyncTaskTransport | None, project_agents: list[AsyncSubAgent]) -> None:
         spec: AsyncSubAgent = {
             "name": TEAM_MEMBER, "description": "Independent MIRA teammate", "graph_id": TEAM_MEMBER,
         }
-        super().__init__(async_subagents=[spec])
+        super().__init__(async_subagents=[*project_agents, spec] if transport is not None else project_agents)
         self.transport = transport
-        self._start_tool = bind_native_start(self, spec, transport.client)
-        self.tools = [recruit_teammate]
+        if transport is not None:
+            self._start_tool = bind_native_start(self, spec, transport.client)
+            project_tools = AsyncSubAgentMiddleware(async_subagents=project_agents).tools if project_agents else []
+            self.tools = [recruit_teammate, *project_tools]
 
     async def _aobserve_task(self, task):
+        if self.transport is None or task["agent_name"] != TEAM_MEMBER:
+            return await super()._aobserve_task(task)
         with self.transport.observing_initial():
             return await super()._aobserve_task(task)
+
+    async def _apull(self, tasks):
+        # The native checkpoint can lag the committed launch. Recover missing
+        # associations and retire stale ones without replaying the launch tool.
+        native = self.transport.native_tasks() if self.transport is not None else {}
+        restored = {key: task for key, task in native.items() if key not in tasks}
+        current = {key: task for key, task in tasks.items() if key in native}
+        project = await super()._apull({key: task for key, task in tasks.items() if task["agent_name"] != TEAM_MEMBER})
+        observed = await super()._apull({**restored, **current})
+        retired = {key: {**task, "status": "cancelled"} for key, task in tasks.items()
+                   if key not in current and task["agent_name"] == TEAM_MEMBER
+                   and task["status"] in {"pending", "running", "waiting"}}
+        records = {**project.get("async_tasks", {}), **restored, **observed.get("async_tasks", {}), **retired}
+        # TeamDelivery supplies lifecycle context. Keep native status updates
+        # without the duplicate notification or its extra model iteration.
+        return {**project, "async_tasks": records} if records else project
 
     def wrap_tool_call(self, request, handler):
         if request.tool_call["name"] == recruit_teammate.name:
@@ -129,12 +152,14 @@ class TeamMiddleware(AsyncSubAgentMiddleware):
 
     async def awrap_tool_call(self, request, handler):
         call = request.tool_call
-        if call["name"] != recruit_teammate.name:
+        if self.transport is None or call["name"] != recruit_teammate.name:
             return await handler(request)
         call_id = call["id"]
         args = call["args"]
         if args.keys() != {"name", "instructions"}:
             return self._error(call_id, "Supply a name and initial instructions.")
+        if not self.transport.accepting:
+            return self._error(call_id, "Team is closed.")
         try:
             member = self.transport.registry.reserve(args["name"], args["instructions"])
         except ValueError as exc:
@@ -170,7 +195,7 @@ class TeamMiddleware(AsyncSubAgentMiddleware):
                 if isinstance(msg, ToolMessage) and msg.tool_call_id == call_id else msg
                 for msg in messages
             ]
-            self.transport.start(member)
+            self.transport.start(member, tracked)
             started = True
             return replace(result, update={**update, "messages": confirmation})
         except Exception:

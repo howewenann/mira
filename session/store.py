@@ -4,17 +4,34 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
 import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from session.context import normalize_session
 from session.dashboard import normalize_dashboard
 from session.subagent_runs import reconcile_stale_runs
 from session.workflows import reconcile_stale_workflows
+
+
+def write_json_atomically(path: Path, data: Any) -> None:
+    """Replace a JSON file only after its new contents have reached disk."""
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(data, stream, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def new_session_id() -> str:
@@ -96,7 +113,7 @@ class SessionStore:
             record["updated_at"] = datetime.now(timezone.utc).isoformat()
         normalized = normalize_session(record)
         self.session_directory(str(record["id"])).mkdir(parents=True, exist_ok=True)
-        self.path(str(record["id"])).write_text(json.dumps(normalized, indent=2), encoding="utf-8")
+        write_json_atomically(self.path(str(record["id"])), normalized)
         record.clear()
         record.update(normalized)
         if resume_context_pending:
@@ -184,6 +201,16 @@ class SessionStore:
     def database_path(self, session_id: str) -> Path:
         """Return the SQLite checkpoint path inside a session directory."""
         return self.session_directory(session_id) / "checkpoints.db"
+
+    def private_teammate_ids(self) -> set[str]:
+        """Discover private ownership from the nested session directories."""
+        return {
+            child.name.casefold()
+            for path in self.session_paths()
+            if (owned := path.parent / "teammates").is_dir() and not owned.is_symlink()
+            for child in owned.iterdir()
+            if child.is_dir() and not child.is_symlink()
+        }
 
     def clear_compactions(self) -> int:
         """Delete saved DeepAgents conversation-history files for this workspace."""

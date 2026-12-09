@@ -1133,8 +1133,8 @@ restore outstanding automatic notifications for the interrupted turn.
 
 ### Agent Teams delivery
 
-An internally opted-in Main session owns an in-memory team registry and public
-message board. Directed inboxes reference the same board records. The root
+An enabled Main session owns the team registry and public message board.
+Directed inboxes reference the same board records. The root
 team tool checks the native thread and steering router for the current turn
 before taking the sender from its session binding. Announcements are public
 board entries. Agent-authored directed mail enters the addressed Act agent's
@@ -1148,14 +1148,52 @@ completion. Native recruitment continues to observe its initial run. Idle
 Main reuses its normal session prompt path with a five-second coalescing timer
 for directed mail. The timer yields to a human turn, which can pick up the
 pending mail through steering. A waiting Main can receive a single all-idle
-wake for new completions.
+wake after the roster has no active teammates. Failed, stopped and paused
+teammates are unavailable for that check. Lifecycle context describes earlier
+events and gives Main the current roster separately. Failures and explicit
+teammate stops can wake Main once. Recruitment alone never wakes Main. Native
+observations update async task bookkeeping, while team lifecycle notices use
+the registry's transitions and contain status and identity only.
 
 Read Before Reply checks unread mail and publishes the outgoing message in one
-synchronous event-loop step. Steering and wake-up IDs count as presented when
-they reach the final model request after context transformations. Completion
-requeues unpresented mail in sequence. Retries use fresh input IDs while
-preserving the original board record. Read state outlives history compaction
-for the lifetime of the team.
+synchronous event-loop step. The board commit is durable before dispatch.
+Steering and wake-up IDs count as presented at the final model request after
+context transformations. This records the input boundary before calling the
+provider. It cannot establish provider-side execution or exactly-once tool
+effects. An unconfirmed receipt returns to pending in its original order.
+Retries use fresh input IDs and preserve the original board record. A failed
+automatic delivery parks the unread queue and records a lifecycle indication.
+An explicit Main interaction or checkpoint recovery can retry it. The roster
+includes unread counts even when a recipient has finished its invocation.
+
+`team.json` lives next to Main's `session.json` and `checkpoints.db`. Version 1
+stores the enabled flag, active identities and native task/run associations,
+archived membership, Main's last execution and waiting state, pending lifecycle
+notices, and an ordered board with delivery state, receipts and superseded input
+IDs. Each snapshot replaces the prior file atomically. Teammates retain their
+own JSON transcripts and SQLite checkpoints under `teammates/<session-id>/`.
+Public session operations use that nested storage to recognize private IDs
+before Main opens, including after disbanding. Deleting Main or clearing history
+closes owned connections before removing the directory.
+
+Reopening Main rebuilds its per-instance SDK transport and opens the original
+private sessions. An unfinished invocation becomes interrupted. A native
+interactive checkpoint stays available for an explicit answer. A checkpoint
+that requires `/continue` semantics still requires explicit recovery, which can
+repeat side effects if they were not checkpointed. Opening the session leaves
+automatic delivery paused until an explicit interaction. Native task records
+can be reconstructed from committed recruitment associations and stale tasks
+from a previous team are retired when observed.
+
+Main Stop leaves teammates running and suppresses completion-triggered wakes.
+Genuinely new directed mail can start the usual five-second batch if Main has no
+blocking checkpoint or parked delivery. Teammate Stop targets one invocation
+and keeps the member and its checkpoint. A subsequent assignment can wake that
+member when its session is ready. Disband commits the disabled state, closes
+team routing and timers, and cancels owned invocations. Unread deliveries are
+discarded and both the public board and private transcripts stay accessible
+through the owning Main. Enabling again starts an empty roster and preserves
+the board's sequence numbers.
 
 See [team mail](agent/teams/mail.py), [delivery](core/application/team_delivery.py),
 and [native transport](agent/teams/transport.py).
