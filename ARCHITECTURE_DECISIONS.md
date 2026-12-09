@@ -1131,6 +1131,35 @@ restore outstanding automatic notifications for the interrupted turn.
 [ordered invocation metadata](core/execution/streams/message_metadata.py), and
 [session steering lifecycle](core/execution/steering.py).
 
+### Agent Teams delivery
+
+An internally opted-in Main session owns an in-memory team registry and public
+message board. Directed inboxes reference the same board records. The root
+team tool checks the native thread and steering router for the current turn
+before taking the sender from its session binding. Announcements are public
+board entries. Agent-authored directed mail enters the addressed Act agent's
+context, and the team roster shows current status and routing without peer
+message bodies.
+
+Active recipients use their native steering inbox. Idle teammates use a
+trusted SDK run with `multitask_strategy="reject"` on their existing thread
+and SQLite session. A reservation owns the thread from admission through turn
+completion. Native recruitment continues to observe its initial run. Idle
+Main reuses its normal session prompt path with a five-second coalescing timer
+for directed mail. The timer yields to a human turn, which can pick up the
+pending mail through steering. A waiting Main can receive a single all-idle
+wake for new completions.
+
+Read Before Reply checks unread mail and publishes the outgoing message in one
+synchronous event-loop step. Steering and wake-up IDs count as presented when
+they reach the final model request after context transformations. Completion
+requeues unpresented mail in sequence. Retries use fresh input IDs while
+preserving the original board record. Read state outlives history compaction
+for the lifetime of the team.
+
+See [team mail](agent/teams/mail.py), [delivery](core/application/team_delivery.py),
+and [native transport](agent/teams/transport.py).
+
 ## Sessions and persistence
 
 A MIRA session has replayable user-facing history and native graph checkpoints. These serve different purposes.

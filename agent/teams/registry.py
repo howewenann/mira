@@ -34,6 +34,12 @@ class TeamRegistry:
     def members(self) -> tuple[Teammate, ...]:
         return tuple(self._members.values())
 
+    def resolve(self, name: str) -> Teammate | None:
+        return self._members.get(name.strip().casefold())
+
+    def by_id(self, member_id: str) -> Teammate | None:
+        return next((member for member in self._members.values() if member.id == member_id), None)
+
     def reserve(self, name: str, instructions: str) -> Teammate:
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,29}", name.strip()):
             raise ValueError("Use a name of 1–30 letters, digits, underscores or hyphens, starting with a letter.")

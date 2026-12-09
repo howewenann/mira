@@ -47,8 +47,8 @@ async def reconstruct(application: Any, config: dict[str, Any], *, inspect_model
             config=config, workspace=application.workspace,
             checkpointer=session.checkpointer if session is not None else application.checkpointer,
             metadata=metadata, mcp_manager=application.mcp_manager, action_resources=action_resources,
-            team=session._team if session is not None else None,
-            teammate=session is not None and session._teammate_store is not None,
+            team_delivery=session._team_delivery if session is not None else None,
+            team_member=session._team_member if session is not None else None,
         )
         pairs.append((session, pair))
     manager = application.mcp_manager

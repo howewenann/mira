@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import replace
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import HumanMessage
 
 from agent.execution.context import MiraContext
+from agent.execution.steering import SteeringRouter
 from agent.middleware.context_overflow import mark_context_notice_rendered, pop_context_overflow_notice
 from agent.planning.policy import (
     APPROVED_PLAN_EXECUTION_INSTRUCTIONS,
@@ -135,6 +137,7 @@ async def run_user_turn(
     turn_id: str = "",
     inspections: LiveInspectionStore | None = None,
     steering: SteeringTurn | None = None,
+    on_steering_ready: Callable[[SteeringRouter], None] | None = None,
 ) -> TurnResult:
     """Run one submitted MIRA interaction across all immediate native phases."""
     emitter = FrontendEmitter(
@@ -318,11 +321,14 @@ async def run_user_turn(
                     if transition and transition.get("thread_id") == thread_id:
                         execution_context = replace(execution_context, mode_transition=dict(transition))
                     if steering is not None and isinstance(execution_context, (MiraContext, PlanningToolContext)):
-                        execution_context = replace(
-                            execution_context, steering=steering.start(
-                                phase_recorder, emitter, thread_id, inspections, recovering=resuming,
-                            ),
+                        router = steering.start(
+                            phase_recorder, emitter, thread_id, inspections, recovering=resuming,
                         )
+                        execution_context = replace(
+                            execution_context, steering=router,
+                        )
+                        if on_steering_ready is not None and phase_agent is agent:
+                            on_steering_ready(router)
                 phase_result = await selected_runner(
                     agent=phase_agent,
                     text=request_text,

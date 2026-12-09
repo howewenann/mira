@@ -1,0 +1,153 @@
+"""The ordered public board and its directed delivery references."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Literal
+from uuid import uuid4
+
+from langchain_core.messages import BaseMessage, HumanMessage
+
+from agent.execution.steering import STEERING_NAMESPACE, TEAM_MAIL_ID_PREFIX
+from agent.teams.registry import Teammate, TeamRegistry
+
+MAIN = "Main"
+EVERYONE = "everyone"
+READ_BEFORE_REPLY = "Message not sent: new incoming mail from this recipient is pending."
+
+
+@dataclass(slots=True)
+class TeamMessage:
+    id: str
+    sequence: int
+    sender: str
+    recipient: str
+    content: str
+    created_at: datetime
+    origin: str
+    sender_key: str
+    recipient_key: str
+    state: Literal["pending", "accepted", "presented", "board-only"] = "pending"
+    input_id: str | None = None
+    receipt: str | None = None
+    invocation: str | None = None
+
+    def input(self) -> HumanMessage:
+        return HumanMessage(
+            id=f"{TEAM_MAIL_ID_PREFIX}{uuid4().hex}",
+            content=f"Team message #{self.sequence} from {self.sender} (sent {self.created_at.isoformat()}):\n{self.content}",
+            additional_kwargs={STEERING_NAMESPACE: ""},
+        )
+
+    def confirmation(self) -> str:
+        if self.state == "board-only":
+            return f"Announcement #{self.sequence} ({self.id}) published. No agents notified."
+        return f"Message #{self.sequence} ({self.id}) accepted for {self.recipient}. Delivery: {self.state}."
+
+
+class TeamMail:
+    """Serialize publication and freshness checks on the owning event loop."""
+
+    def __init__(self, registry: TeamRegistry) -> None:
+        self.registry = registry
+        self._board: list[TeamMessage] = []
+        self._inboxes: dict[str, dict[str, TeamMessage]] = {}
+        self._duplicates: dict[tuple[str, str, str, str], TeamMessage] = {}
+        self._superseded_inputs: set[str] = set()
+
+    @property
+    def board(self) -> tuple[TeamMessage, ...]:
+        return tuple(self._board)
+
+    def commit(
+        self, sender: Teammate | None, origin: str, recipient: str, content: str,
+    ) -> tuple[TeamMessage, bool]:
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Message must not be empty.")
+        if not isinstance(recipient, str):
+            raise ValueError("Specify a named team recipient.")
+        name = recipient.strip().casefold()
+        sender_key = sender.id if sender else MAIN
+        sender_name = sender.name if sender else MAIN
+        if name == sender_name.casefold():
+            raise ValueError("Choose another recipient.")
+        if name in (MAIN.casefold(), EVERYONE):
+            target_key = target_name = MAIN if name == MAIN.casefold() else EVERYONE
+        elif member := self.registry.resolve(name):
+            target_key, target_name = member.id, member.name
+        else:
+            raise ValueError("Unknown recipient. Use Main, everyone, or a name on the current team roster.")
+
+        # No await or callbacks between the unread check and publication.
+        # Every directed send, including an incoming one, uses this same step.
+        if target_key != EVERYONE and any(
+            mail.sender_key == target_key for mail in self._inboxes.get(sender_key, {}).values()
+        ):
+            raise ValueError(READ_BEFORE_REPLY)
+        identity = sender_key, target_key, origin, content
+        if previous := self._duplicates.get(identity):
+            return previous, False
+        mail = TeamMessage(
+            uuid4().hex, len(self._board) + 1,
+            sender_name, target_name, content, datetime.now(timezone.utc),
+            origin, sender_key, target_key,
+        )
+        if target_key == EVERYONE:
+            mail.state = "board-only"
+        else:
+            self._inboxes.setdefault(target_key, {})[mail.id] = mail
+        self._board.append(mail)
+        self._duplicates[identity] = mail
+        return mail, True
+
+    def pending(self, recipient_key: str) -> list[TeamMessage]:
+        return [mail for mail in self._inboxes.get(recipient_key, {}).values() if mail.state == "pending"]
+
+    def accept(self, mail: TeamMessage, input_id: str, *, invocation: str | None = None) -> None:
+        if mail.input_id is not None:
+            self._superseded_inputs.add(mail.input_id)
+        mail.state, mail.input_id = "accepted", input_id
+        mail.receipt = input_id if invocation is not None else None
+        mail.invocation = invocation
+
+    def bind_invocation(self, recipient_key: str, invocation: str) -> None:
+        for mail in self._inboxes.get(recipient_key, {}).values():
+            if mail.state == "accepted" and mail.invocation is None:
+                mail.invocation = invocation
+
+    def model_input(self, recipient_key: str, messages: Sequence[BaseMessage]) -> list[BaseMessage]:
+        """Count actual presentation in FIFO order, even when context is trimmed."""
+        ids = {message.id for message in messages if isinstance(message, HumanMessage)}
+        inbox = self._inboxes.get(recipient_key, {})
+        blocked = False
+        deferred_ids = set()
+        for mail in tuple(inbox.values()):
+            if not blocked and mail.state == "accepted" and mail.input_id in ids:
+                mail.state = "presented"
+                del inbox[mail.id]
+            else:
+                blocked = True
+                if mail.input_id is not None:
+                    deferred_ids.add(mail.input_id)
+        return [
+            message for message in messages
+            if message.id not in deferred_ids and message.id not in self._superseded_inputs
+        ]
+
+    def settle(self, recipient_key: str) -> None:
+        # A receipt can be incorporated into graph state without surviving to
+        # model input. Only presentation removes the reference from the inbox.
+        for mail in self._inboxes.get(recipient_key, {}).values():
+            mail.state = "pending"
+
+    def routing_summary(self) -> str:
+        recent = []
+        for mail in reversed(self._board):
+            if mail.state != "board-only":
+                recent.append(mail)
+                if len(recent) == 12:
+                    break
+        return ", ".join(
+            f"#{mail.sequence} {mail.sender} to {mail.recipient} ({mail.state})"
+            for mail in reversed(recent)
+        ) or "(none)"

@@ -78,7 +78,8 @@ from config.settings import (
 from tracing.middleware_spans import middleware_span_policy
 
 if TYPE_CHECKING:
-    from agent.teams.transport import InProcessAsyncTaskTransport
+    from agent.teams.registry import Teammate
+    from core.application.team_delivery import TeamDelivery
 
 SETTINGS_INTERRUPTS = "__mira_settings_interrupts__"
 ACTION_EXCLUDED_TOOLS = (
@@ -110,8 +111,8 @@ def build_agent(
     mcp_manager: Any | None = None,
     resources: Any | None = None,
     *,
-    team: InProcessAsyncTaskTransport | None = None,
-    teammate: bool = False,
+    team_delivery: TeamDelivery | None = None,
+    team_member: Teammate | None = None,
 ) -> Any:
     """Build the normal action agent with read/write filesystem access."""
     agent = _build_agent(
@@ -128,8 +129,9 @@ def build_agent(
         mcp_manager=mcp_manager,
         planning=False,
         resources=resources,
-        team=team,
-        teammate=teammate,
+        teammate=team_member is not None,
+        team_delivery=team_delivery,
+        team_member=team_member,
     )
     return agent
 
@@ -190,8 +192,9 @@ def _build_agent(
     mcp_manager: Any | None = None,
     planning: bool = False,
     resources: Any | None = None,
-    team: InProcessAsyncTaskTransport | None = None,
     teammate: bool = False,
+    team_delivery: TeamDelivery | None = None,
+    team_member: Teammate | None = None,
 ) -> Any:
     """Create a DeepAgents agent from shared MIRA wiring.
 
@@ -303,12 +306,16 @@ def _build_agent(
         from agent.teams.middleware import WithoutTaskMiddleware
 
         extra_middleware.append(WithoutTaskMiddleware())
-    if team is not None:
-        from agent.teams.middleware import TeamMiddleware, WithoutTeamMiddleware
+    if team_delivery is not None:
+        from agent.teams.middleware import TeamCommunicationMiddleware, send_message
 
-        extra_middleware.append(TeamMiddleware(team))
+        extra_middleware.append(TeamCommunicationMiddleware(team_delivery, team_member))
+    if team_delivery is not None and team_member is None:
+        from agent.teams.middleware import TeamMiddleware, WithoutTeamCommunication, WithoutTeamMiddleware
+
+        extra_middleware.append(TeamMiddleware(team_delivery.transport))
         subagents = [
-            {**spec, "middleware": [*spec.get("middleware", []), WithoutTeamMiddleware()]}
+            {**spec, "middleware": [*spec.get("middleware", []), WithoutTeamMiddleware(), WithoutTeamCommunication()]}
             if isinstance(spec, dict) and spec.get("mode") == "fork" else spec
             for spec in subagents
         ]
@@ -368,7 +375,13 @@ def _build_agent(
             for spec in subagents
             if (name := _subagent_name(spec))
         ) if "task" in executable_tools else ()
-        _attach_execution_context(agent, executable_tools, subagent_names, Path(workspace))
+        # Mail dispatch requires the root ToolNode's original call ID and
+        # trusted turn. Do not forward it through generic programmatic tools.
+        context_tools = (
+            {name: tool for name, tool in executable_tools.items() if name != send_message.name}
+            if team_delivery is not None else executable_tools
+        )
+        _attach_execution_context(agent, context_tools, subagent_names, Path(workspace))
         _attach_workflow_agents(
             agent,
             WorkflowAgentRegistry(

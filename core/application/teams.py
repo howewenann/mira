@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from agent.teams.registry import Teammate
     from core.application.app import MiraApplication
     from core.application.session import MiraSession
+    from core.application.team_delivery import TeamDelivery
 
 
 class _TeammateFrontend(NullFrontend):
@@ -23,12 +24,17 @@ class _TeammateFrontend(NullFrontend):
             self.member.turn_id = event.turn_id
 
 
-async def open_teammate(application: MiraApplication, main_id: str, member: Teammate) -> MiraSession:
+async def open_teammate(
+    application: MiraApplication, main_id: str, member: Teammate, delivery: TeamDelivery,
+) -> MiraSession:
     store = SessionStore(application.store.session_directory(main_id) / "teammates")
     session_id = application.new_session_id()
     member.session_id = session_id
     try:
-        session = await application._open_session(session_id, teammate_store=store, frontend=_TeammateFrontend(member))
+        session = await application._open_session(
+            session_id, teammate_store=store, frontend=_TeammateFrontend(member),
+            team_delivery=delivery, team_member=member,
+        )
     except BaseException:
         if session := application._sessions.get(session_id):
             await session.close(persist=False)

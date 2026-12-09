@@ -13,6 +13,7 @@ from langchain_core.messages import BaseMessage, HumanMessage
 
 
 STEERING_ID_PREFIX = "mira-steer-"
+TEAM_MAIL_ID_PREFIX = f"{STEERING_ID_PREFIX}team-"
 STEERING_NOTICE = "mira_steering_notice"
 STEERING_NAMESPACE = "mira_steering_namespace"
 SteeringStatus = Literal["pending", "incorporated", "undelivered", "cancelled", "unconfirmed"]
@@ -65,6 +66,7 @@ class SteeringInbox:
     def can_cancel(self, message_id: str) -> bool:
         message = self._pending.get(message_id)
         return (self.active and message is not None and message_id not in self._handed_off
+                and not message_id.startswith(TEAM_MAIL_ID_PREFIX)
                 and STEERING_NOTICE not in message.additional_kwargs)
 
     def cancel(self, message_id: str) -> bool:

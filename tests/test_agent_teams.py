@@ -148,7 +148,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({(msg.name, msg.tool_call_id) for msg in messages},
                          {("recruit_teammate", "recruit-a"), ("recruit_teammate", "recruit-b")})
         self.assertEqual(set(main_state["async_tasks"]), {member.thread_id for member in members.values()})
-        self.assertTrue({"recruit_teammate", "task", "eval"} <= self.model.tool_names[main.id])
+        self.assertTrue({"recruit_teammate", "send_message", "task", "eval"} <= self.model.tool_names[main.id])
         self.assertFalse(NATIVE_TOOLS & self.model.tool_names[main.id])
         for name, member in members.items():
             task = main_state["async_tasks"][member.thread_id]
@@ -160,6 +160,8 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(context.workspace, app.workspace)
             self.assertFalse(set(context.tools) & DELEGATION_TOOLS)
             self.assertFalse(self.model.tool_names[thread_id] & DELEGATION_TOOLS)
+            self.assertIn("send_message", self.model.tool_names[thread_id])
+            self.assertNotIn("send_message", context.tools)
             self.assertIsNone(inherited)
             self.assertIsNone(tool_runtime)
             self.assertEqual(member.status, "running")
@@ -412,6 +414,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         second = await app._open_team_session()
         await app.reload()
         self.assertNotIn("recruit_teammate", executable_tool_registry(app.agent))
+        self.assertNotIn("send_message", executable_tool_registry(app.agent))
         self.assertIn("recruit_teammate", executable_tool_registry(first.agent))
         ordinary = await app.open_session()
         await asyncio.wait_for(asyncio.gather(first.prompt("one"), second.prompt("two"),
@@ -439,11 +442,14 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue({"task", "eval"} <= set(executable_tool_registry(graph)))
             self.assertFalse(NATIVE_TOOLS & set(executable_tool_registry(graph)))
         self.assertIn("recruit_teammate", executable_tool_registry(second.agent))
+        self.assertIn("send_message", executable_tool_registry(second.agent))
         for graph in (second.plan_agent, ordinary.agent, ordinary.plan_agent, app.agent):
             self.assertNotIn("recruit_teammate", executable_tool_registry(graph))
+            self.assertNotIn("send_message", executable_tool_registry(graph))
         for graph in (second_child.agent, second_child.plan_agent):
             self.assertFalse(DELEGATION_TOOLS & set(executable_tool_registry(graph)))
             self.assertTrue({"ls", "read_file", "ask_user"} <= set(executable_tool_registry(graph)))
+        self.assertIn("send_message", executable_tool_registry(second_child.agent))
         self.assertTrue(tool_enabled(app.config, "task"))
         self.assertTrue(tool_enabled(app.config, "eval"))
         self.assertEqual((await ordinary.prompt("Ordinary")).final_text, "Done")
@@ -458,14 +464,17 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
                 "eval": {"code": "console.log('eval executed')"},
                 "start_async_task": {"subagent_type": "team-member", "description": "Bypass"},
                 "recruit_teammate": {"name": "Bypass", "instructions": "Do work"},
+                "send_message": {"recipient": "Main", "message": "Bypass"},
             }
             return [{"name": name, "id": f"denied-{name}", "args": args[name]} for name in names]
 
         async def fork_script(messages):
             if not any(isinstance(msg, ToolMessage) and msg.tool_call_id == "denied-recruit_teammate" for msg in messages):
-                return answer("", *forbidden(("recruit_teammate",)))
-            result = next(msg for msg in messages if isinstance(msg, ToolMessage) and msg.tool_call_id == "denied-recruit_teammate")
-            self.assertEqual(result.status, "error")
+                return answer("", *forbidden(("recruit_teammate", "send_message")))
+            errors = {msg.tool_call_id: msg.status for msg in messages if isinstance(msg, ToolMessage)}
+            self.assertEqual(errors.get("denied-recruit_teammate"), "error")
+            self.assertEqual(errors.get("denied-send_message"), "error")
+            self.assertNotIn("send_message", getattr(get_runtime().context, "tools", {}))
             return answer("Synchronous fork completed")
 
         async def script(messages):
@@ -474,9 +483,14 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
                 return answer("", *forbidden(("start_async_task",)), recruit("Ada", "legitimate"),
                               {"name": "task", "id": "sync-fork", "args": {
                                   "subagent_type": "fork", "description": "Check your tool permissions"}},
-                              {"name": "eval", "id": "eval", "args": {"code": "console.log('Main eval succeeded')"}})
+                              {"name": "eval", "id": "eval", "args": {"code": (
+                                  "console.log('Main eval succeeded'); "
+                                  "console.log('Team mail type:', typeof tools === 'undefined' ? 'undefined' : typeof tools.sendMessage);"
+                              )}})
             if isinstance(last, HumanMessage) and str(last.content).startswith("Your name is "):
                 return answer("", *forbidden(("task", "eval", "start_async_task", "recruit_teammate")))
+            if isinstance(last, HumanMessage) and last.content == "Ordinary forged call":
+                return answer("", *forbidden(("send_message",)))
             return answer("Done")
 
         app = await self.start(script)
@@ -494,6 +508,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results["denied-start_async_task"].status, "error")
         self.assertIn("Synchronous fork completed", results["sync-fork"].content)
         self.assertIn("Main eval succeeded", results["eval"].content)
+        self.assertIn("Team mail type: undefined", results["eval"].content)
         worker = app._sessions[member.session_id]
         worker_state = await state(worker)
         errors = [msg for msg in worker_state["messages"] if isinstance(msg, ToolMessage)]
@@ -502,3 +517,11 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(worker_state.get("async_tasks"))
         self.assertEqual(len(fork.tool_names), 1)
         self.assertNotIn("recruit_teammate", next(iter(fork.tool_names.values())))
+        self.assertNotIn("send_message", next(iter(fork.tool_names.values())))
+        self.assertNotIn("send_message", main.agent.mira_context_factory().tools)
+        self.assertNotIn("send_message", app.workflows.context.tools)
+        self.assertEqual(main._team_delivery.mail.board, ())
+        ordinary = await app.open_session()
+        await ordinary.prompt("Ordinary forged call")
+        denied = next(msg for msg in (await state(ordinary))["messages"] if isinstance(msg, ToolMessage))
+        self.assertEqual((denied.tool_call_id, denied.status), ("denied-send_message", "error"))

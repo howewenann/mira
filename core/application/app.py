@@ -31,9 +31,9 @@ from session.goals import current_goal
 from session.plans import current_plan
 
 if TYPE_CHECKING:
-    from agent.teams.registry import TeamRegistry
-    from agent.teams.transport import InProcessAsyncTaskTransport
+    from agent.teams.registry import Teammate, TeamRegistry
     from core.application.session import MiraSession
+    from core.application.team_delivery import TeamDelivery
     from session.store import SessionStore
 
 
@@ -190,21 +190,22 @@ class MiraApplication:
 
     async def _open_team_session(self) -> MiraSession:
         """Internal opt-in for a new Main session with a process-local team."""
-        from agent.teams.transport import InProcessAsyncTaskTransport
+        from core.application.team_delivery import TeamDelivery
         from core.application.teams import open_teammate
 
         session_id = self.new_session_id()
 
         async def open_member(member):
-            return await open_teammate(self, session_id, member)
+            return await open_teammate(self, session_id, member, delivery)
 
-        team = InProcessAsyncTaskTransport(open_member)
+        delivery = TeamDelivery(open_member)
         try:
-            session = await self._open_session(session_id, team=team)
+            session = await self._open_session(session_id, team_delivery=delivery)
         except BaseException:
-            await team.close(persist=False)
+            await delivery.close(persist=False)
             raise
-        self._team_registries.append(team.registry)
+        delivery.main = session
+        self._team_registries.append(delivery.transport.registry)
         return session
 
     def _is_private_teammate(self, session_id: str | None) -> bool:
@@ -221,8 +222,9 @@ class MiraApplication:
 
     async def _open_session(
         self, session_id: str | None = None, resume: bool = False, *,
-        team: InProcessAsyncTaskTransport | None = None,
         teammate_store: SessionStore | None = None,
+        team_delivery: TeamDelivery | None = None,
+        team_member: Teammate | None = None,
         frontend: Frontend | None = None,
     ) -> MiraSession:
         import aiosqlite
@@ -271,8 +273,8 @@ class MiraApplication:
                     metadata=self.agent_metadata,
                     mcp_manager=self.mcp_manager,
                     action_resources=self.action_resources,
-                    team=team,
-                    teammate=teammate_store is not None,
+                    team_delivery=team_delivery,
+                    team_member=team_member,
                 )
             else:
                 agent, plan_agent = self.agent, self.plan_agent
@@ -282,7 +284,8 @@ class MiraApplication:
         session = MiraSession(
             self, record, agent=agent, plan_agent=plan_agent,
             checkpointer=checkpointer, semantic_graph=make_session_graph(checkpointer),
-            team=team, teammate_store=teammate_store, frontend=frontend,
+            teammate_store=teammate_store, frontend=frontend,
+            team_delivery=team_delivery, team_member=team_member,
         )
         try:
             await session.restore_graph_state()
@@ -290,7 +293,7 @@ class MiraApplication:
             await session.close(persist=False)
             self._sessions.pop(session.id, None)
             raise
-        if team is None and teammate_store is None:
+        if team_delivery is None and teammate_store is None:
             self.agent, self.plan_agent, self.checkpointer = agent, plan_agent, checkpointer
         if (record.get("current_plan"), record.get("current_goal")) != original_artifacts:
             store.save_metadata(record)
@@ -559,6 +562,9 @@ class MiraApplication:
             yield
         finally:
             self._runtime_transition = False
+            for session in self._sessions.values():
+                if session._team is not None:
+                    session._team_delivery.main_available()
 
     def _require_idle(self) -> None:
         if self._closed:
@@ -692,14 +698,14 @@ def build_agent_pair(
     metadata: Any,
     mcp_manager: Any,
     action_resources: Any,
-    team: InProcessAsyncTaskTransport | None = None,
-    teammate: bool = False,
+    team_delivery: TeamDelivery | None = None,
+    team_member: Teammate | None = None,
 ) -> tuple[Any, Any]:
     """Build the shared Act/Plan pair without touching live MCP connections."""
     from agent.factory import build_agent, build_plan_agent
     from agent.resources import build_resources
 
-    if teammate:
+    if team_member is not None:
         from config.settings import set_tool_enabled
 
         settings = set_tool_enabled(config.get("settings") or {}, "task", False)
@@ -713,7 +719,7 @@ def build_agent_pair(
         subagent_discovery=action_resources.subagent_discovery,
         mcp_manager=mcp_manager,
     )
-    if team is not None or teammate:
+    if team_delivery is not None:
         # Team scopes have exactly one native async registration on Main.
         # Project synchronous subagents keep their normal construction path.
         action_resources = replace(action_resources, subagents=[
@@ -730,8 +736,8 @@ def build_agent_pair(
         "mcp_manager": mcp_manager,
     }
     return (
-        build_agent(resources=action_resources, team=team, teammate=teammate, **common),
-        build_plan_agent(resources=plan_resources, teammate=teammate, **common),
+        build_agent(resources=action_resources, team_delivery=team_delivery, team_member=team_member, **common),
+        build_plan_agent(resources=plan_resources, teammate=team_member is not None, **common),
     )
 
 
