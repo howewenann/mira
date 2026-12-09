@@ -15,6 +15,8 @@ from textual.worker import WorkerState
 from config.settings import set_tool_always_allow
 from core.interface.events import RuntimeEvent
 from core.interface.requests import MCPElicitationRequest
+from session.goals import goal_artifact, replace_current_goal
+from session.plans import plan_artifact, replace_current_plan
 from tests import test_agent_teams as teams
 from tests.test_agent_teams import answer, recruit, state
 from tests.test_team_communication import ManualTimer, bounded, inputs, results, send
@@ -167,6 +169,11 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(renderable_plain(notices[developer.id]), "Developer is waiting for approval.")
             self.assertEqual(renderable_plain(notices[reviewer.id]), "Reviewer is waiting for your input.")
             self.assertFalse(any("PRIVATE" in str(event) for event in main.record["events"]))
+            await self.submit(app, pilot, "@Developer @Reviewer Keep the original assignment")
+            await self.until(lambda: len(self.bubbles(app)) == 1)
+            held = main.team_snapshot()["board"][0]["deliveries"]
+            self.assertEqual({key: receipt["state"] for key, receipt in held.items()},
+                             {developer.id: "pending", reviewer.id: "pending"})
 
             steer = inspector.query_one("#inspector-steer", PromptBox)
             for text in ("PRIVATE STEERING FIRST", "PRIVATE STEERING TO CANCEL", "PRIVATE STEERING SECOND"):
@@ -205,6 +212,10 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             await self.choose_private(inspector, pilot, 1)
             await self.until(lambda: reviewer.status == "idle")
             self.assertIn("Two", str(results(seen["Reviewer"])["same"].content))
+            self.assertTrue(any(text.endswith("Keep the original assignment") for text in inputs(seen["Reviewer"])))
+            receipts = main.team_snapshot()["board"][0]["deliveries"]
+            self.assertEqual(receipts[reviewer.id]["state"], "presented")
+            self.assertEqual(receipts[developer.id]["state"], "pending")
             self.assertTrue(any(block["name"] == "ask_user" and "Two" in block["result"]
                                 for block in log._tool_blocks.values()))
             self.assertEqual(main.team_pending_requests(), (approvals.id,))
@@ -226,6 +237,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any(text.endswith("PRIVATE STEERING FIRST") for text in developer_inputs))
             self.assertTrue(any(text.endswith("PRIVATE STEERING SECOND") for text in developer_inputs))
             self.assertFalse(any("PRIVATE STEERING TO CANCEL" in text for text in developer_inputs))
+            self.assertTrue(any(text.endswith("Keep the original assignment") for text in developer_inputs))
             self.assertFalse(any("PRIVATE STEERING" in text for name in ("Main", "Reviewer") for text in inputs(seen[name])))
             self.assertIn("PRIVATE FILE BODY", (app.application.workspace / "team-test.txt").read_text())
             self.assertTrue(any(block["name"] == "write_file" and block["terminal"]
@@ -239,8 +251,11 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             await self.open_member(app, pilot, developer.id)
             self.assertEqual(sum("PRIVATE DEVELOPER RESPONSE" in renderable_plain(w)
                                  for w in log.query(".assistant")), 1)
-            self.assertEqual({message["content"] for message in main.team_snapshot()["board"]},
-                             {"Developer finished.", "Reviewer finished."})
+            board = main.team_snapshot()["board"]
+            self.assertEqual({message["content"] for message in board},
+                             {"Developer finished.", "Reviewer finished.",
+                              "@Developer @Reviewer Keep the original assignment"})
+            self.assertEqual(board[0]["deliveries"][developer.id]["state"], "presented")
 
     async def test_teammate_stop_and_explicit_interactive_recovery(self):
         assignments = []
@@ -403,6 +418,65 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(peer.frontend._answer)
             self.assertEqual(peer.runtime_state, "closed")
 
+    async def test_private_artifact_display_uses_the_owning_session(self):
+        release_display = asyncio.Event()
+        seeded_titles = {"Developer": "Private validation Plan", "Reviewer": "Private review Goal"}
+        artifact_tools = {"Developer": "show_plan", "Reviewer": "show_goal"}
+
+        async def script(messages):
+            prompt = inputs(messages)[0]
+            if prompt.startswith("Your name is "):
+                name = prompt.splitlines()[0].removeprefix("Your name is ").removesuffix(".")
+                await release_display.wait()
+                return answer("", {"name": artifact_tools[name], "id": "show", "args": {}})
+            if "hire-dev" not in results(messages):
+                return answer("", recruit("Developer", "hire-dev"), recruit("Reviewer", "hire-reviewer"))
+            return answer("Main is ready.")
+
+        app, main = await self.launch(script)
+        async with app.run_test(size=(110, 34)) as pilot:
+            await self.submit(app, pilot, "/team")
+            await self.until(lambda: main.team_enabled)
+            await self.submit(app, pilot, "Recruit")
+            await self.until(lambda: not app.busy and len(main._team.recruited_members()) == 2)
+            members = {member.name: member for member in main._team.recruited_members()}
+            developer, reviewer = (main._team.session(members[name]) for name in ("Developer", "Reviewer"))
+            common = {"objective": "Validate input", "success_criteria": "Reject boolean values.",
+                      "rubric_enabled": False, "rubric_iterations": 3}
+            replace_current_plan(developer.record, plan_artifact(
+                plan_id="plan-1", title=seeded_titles["Developer"], context_and_constraints="Scope",
+                key_changes=["Validate"], test_plan=["Try a boolean"], assumptions=["None"], **common,
+            ))
+            replace_current_goal(reviewer.record, goal_artifact(
+                goal_id="goal-1", title=seeded_titles["Reviewer"], **common,
+            ))
+            for child in (developer, reviewer):
+                child.store.save(child.record)
+                names = self.model.tool_names[child.id]
+                self.assertTrue({"show_plan", "show_goal"} <= names)
+                self.assertTrue(names.isdisjoint({"prepare_plan", "prepare_goal", "finalize_plan", "finalize_goal"}))
+
+            inspector = await self.open_member(app, pilot, members["Developer"].id)
+            release_display.set()
+            for name, child, kind in (("Developer", developer, "Plan"), ("Reviewer", reviewer, "Goal")):
+                if name == "Reviewer":
+                    await self.open_member(app, pilot, members[name].id)
+                await bounded(main._team._threads[members[name].thread_id].job)
+                log = inspector.query_one(ChatLog)
+                widgets = log._plan_widgets if kind == "Plan" else log._goal_widgets
+                bubble, = widgets.values()
+                self.assertEqual((bubble.plan if kind == "Plan" else bubble.value)["title"], seeded_titles[name])
+                self.assertFalse(bubble.active)
+                self.assertFalse(bubble.query(Button))
+                self.assertTrue(any(event.get("call_id") == "show" and event.get("output") == f"Current {kind} rendered."
+                                    for event in child.record["events"]))
+                self.assertIsNone(inspector._teammate_panel)
+
+            self.assertEqual(main.team_pending_requests(), ())
+            self.assertFalse(any(title in repr(main.record["events"]) for title in seeded_titles.values()))
+            self.assertIsNone(main.record["current_plan"])
+            self.assertIsNone(main.record["current_goal"])
+
     async def test_cold_teammate_checkpoint_restores_native_mcp_form(self):
         answers = []
         assignments = []
@@ -462,8 +536,10 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             reopened = app.core_session
             reopened._team_delivery._call_later = ManualTimer().call_later
             self.assertEqual(reopened.team_pending_requests(), ())
+            await pilot.pause()
             historical = [renderable_plain(w) for w in app.query_one("#chat-log", ChatLog).query(TeamNotice)]
-            self.assertIn("Developer's request was closed.", historical)
+            self.assertEqual(historical.count("Developer's request was closed."), 1)
+            self.assertNotIn("Developer requested your input.", historical)
             self.assertFalse(any("is waiting" in line for line in historical))
             inspector = await self.open_member(app, pilot, member.id)
             self.assertEqual(inspector.teammate.session_id, child.id)
@@ -782,6 +858,11 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             await self.submit(app, pilot, "/team")
             await self.until(lambda: not reopened.team_enabled)
             self.assertEqual(len(self.bubbles(app)), 7)
+            await self.submit(app, pilot, "Continue alone")
+            await self.until(lambda: not app.busy and len(model_calls) == calls_before_switch + 1)
+            self.assertEqual(model_calls[-1][0], reopened.id)
+            self.assertEqual(sum(renderable_plain(widget) == "NO_UPDATE"
+                                 for widget in app.query_one(ChatLog).query(".assistant")), 2)
             await self.submit(app, pilot, "/team")
             await self.until(lambda: reopened.team_enabled)
             self.assertEqual(set(self.labels(app)), {"Main"})

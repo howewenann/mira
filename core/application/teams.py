@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from core.interface import NullFrontend
 from core.interface.events import FrontendEvent, MessageEvent, RuntimeEvent, ToolEvent
-from core.interface.requests import ApprovalRequest, FrontendRequest, SessionRequest
+from core.interface.requests import ApprovalRequest, ArtifactReviewRequest, FrontendRequest, SessionRequest
 from session.store import SessionStore
 
 if TYPE_CHECKING:
@@ -101,7 +101,10 @@ class _TeammateFrontend(NullFrontend):
 
     async def request(self, request: FrontendRequest) -> Any:
         delivery, member = self.delivery, self.member
-        if not getattr(delivery.main.frontend, "teammate_interactions", False):
+        # Teammate assignments run in Act. They can display retained artifacts,
+        # but only the normal formal workflow can open an artifact review.
+        if (isinstance(request, ArtifactReviewRequest)
+                or not getattr(delivery.main.frontend, "teammate_interactions", False)):
             return await super().request(request)
         if (not isinstance(request, SessionRequest) or request.session_id != member.session_id
                 or request.turn_id != member.turn_id or not member.run_id or delivery._closed
@@ -112,12 +115,14 @@ class _TeammateFrontend(NullFrontend):
         answer = asyncio.get_running_loop().create_future()
         self.pending, self._answer = pending, answer
         member.status = "waiting"
-        notice = None
+        notice_id = None
         answered = False
         try:
             content = "approval" if isinstance(request, ApprovalRequest) else "your input"
-            notice = delivery.public_notice(member.id, f"{member.name} requested {content}.",
-                                            request_id=pending.id, waiting=f"{member.name} is waiting for {content}.")
+            notice_id = delivery.public_notice(
+                member.id, f"{member.name} requested {content}.",
+                request_id=pending.id, waiting=f"{member.name} is waiting for {content}.",
+            )["id"]
             delivery.save()
             response = await answer
             answered = True
@@ -126,8 +131,8 @@ class _TeammateFrontend(NullFrontend):
             answer.cancel()
             self.pending = self._answer = None
             member.status = "running"
-            if notice is not None:
-                delivery.settle_request(notice, member.name, answered)
+            if notice_id is not None:
+                delivery.settle_request(notice_id, pending.id, member, answered)
             if answered:
                 delivery._dispatch(member.id)
 

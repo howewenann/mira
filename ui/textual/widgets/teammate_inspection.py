@@ -106,11 +106,3 @@ class TeammatePrompts(PromptInteractions):
             return message
         getattr(self.log, f"present_{kind}")(artifact, active=False, status=artifact["status"])
         return f"Current {kind.title()} rendered."
-
-    async def review_artifact(self, kind, interrupt, artifact):
-        getattr(self.log, f"present_{kind}")(artifact, active=False, status="proposed")
-        choices = [("i", "Implement"), ("c", "Close"), ("r", "Revise"), ("x", "Clear")]
-        while True:
-            answer = await self.panel.choose(f"Review {kind.title()}", "", choices)
-            if answer is not None:
-                return {"action": {"i": "implement", "c": "close", "r": "revise", "x": "clear"}[answer]}

@@ -130,11 +130,22 @@ class TeamDelivery:
             self.emit("notice", stored.copy())
         return stored
 
-    def settle_request(self, notice: dict, name: str, answered: bool) -> None:
-        notice["text"] = f"{name}'s request was {'answered' if answered else 'closed'}."
-        with suppress(OSError):
-            self.main.store.save(self.main.record)
-        self.emit("notice", notice.copy())
+    def settle_request(self, event_id: int, request_id: str, member: Teammate, answered: bool) -> None:
+        # Saving normalizes the transcript and replaces the appended event.
+        for event in self.main.record["events"]:
+            if event["id"] != event_id:
+                continue
+            metadata = event.get("metadata", {})
+            if (metadata.get("request_id") != request_id or metadata.get("team_member_id") != member.id
+                    or "waiting" not in metadata):
+                return
+            status = "answered" if answered else "closed"
+            event["text"] = f"{member.name}'s request was {status}."
+            event["metadata"] = {key: value for key, value in metadata.items() if key != "waiting"}
+            with suppress(OSError):
+                self.main.store.save(self.main.record)
+            self.emit("notice", event.copy())
+            return
 
     def _public_lifecycle(self, member: Teammate, status: str) -> None:
         messages = {

@@ -1,6 +1,7 @@
 """Durable team lifecycle through scripted MIRA sessions and real SQLite."""
 
 import asyncio
+import json
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from agent.factory import create_deep_agent
 from agent.teams.middleware import TeamMiddleware
 from agent.teams.registry import TEAM_MEMBER
 from core.application.teams import _TeammateFrontend
+from core.interface.events import RuntimeEvent
 from core.interface.requests import AskUserRequest
 from mira import MiraApplication
 from tests import test_agent_teams as teams
@@ -414,6 +416,70 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await bounded(reopened.recover_teammate(ada.id)))
         self.assertEqual(reopened.team_snapshot()["members"][0]["status"], "idle")
         self.assertIn("Two", repr(results(calls[-1])["ask"].content))
+
+    async def test_request_settlement_is_durable_and_isolated(self):
+        notices = asyncio.Queue()
+
+        class InteractionFrontend(teams.Frontend):
+            teammate_interactions = True
+
+            def emit(self, event):
+                super().emit(event)
+                if (isinstance(event, RuntimeEvent) and event.kind == "team_view"
+                        and event.state == "notice" and event.detail["metadata"].get("request_id")):
+                    notices.put_nowait(event.detail)
+
+        async def script(messages):
+            tools = results(messages)
+            if inputs(messages)[0].startswith("Your name is "):
+                if "question" not in tools:
+                    return answer("", {"name": "ask_user", "id": "question",
+                                       "args": {"question": "Choose", "options": ["One", "Two"]}})
+                return answer("Private answer received")
+            if "hire-ada" not in tools:
+                return answer("", recruit("Ada", "hire-ada"), recruit("Lin", "hire-lin"))
+            return answer("Main ready")
+
+        app = await self.start(script)
+        app.frontend = InteractionFrontend()
+        main = await app._open_team_session()
+        main._team_delivery._call_later = ManualTimer().call_later
+        await bounded(main.prompt("Recruit"))
+        for _ in range(2):
+            await bounded(notices.get())
+        ada, lin = (main._team.registry.resolve(name) for name in ("Ada", "Lin"))
+        ada_request, lin_request = (main._team.session(member).frontend.pending for member in (ada, lin))
+        path = main.store.path(main.id)
+
+        def persisted_notices():
+            return {event["metadata"]["request_id"]: event for event in json.loads(
+                path.read_text(encoding="utf-8"))["events"] if event.get("metadata", {}).get("request_id")}
+
+        original = persisted_notices()
+        self.assertTrue(main.respond_to_teammate(ada_request, "Two"))
+        await bounded(main._team._threads[ada.thread_id].job)
+        answered = await bounded(notices.get())
+        self.assertEqual(answered["text"], "Ada's request was answered.")
+        self.assertEqual(persisted_notices()[ada_request.id]["text"], answered["text"])
+        self.assertEqual(persisted_notices()[lin_request.id], original[lin_request.id])
+        self.assertFalse(main.respond_to_teammate(ada_request, "One"))
+        main._team_delivery.settle_request(answered["id"], ada_request.id, ada, False)
+        main._team_delivery.settle_request(original[lin_request.id]["id"], ada_request.id, ada, False)
+        self.assertTrue(notices.empty())
+        self.assertEqual(persisted_notices()[ada_request.id]["text"], answered["text"])
+        self.assertEqual(persisted_notices()[lin_request.id], original[lin_request.id])
+
+        fresh = await self.restart(app)
+        closed = await bounded(notices.get())
+        self.assertEqual(closed["text"], "Lin's request was closed.")
+        self.assertEqual(persisted_notices()[lin_request.id]["text"], closed["text"])
+        reopened = await fresh.open_session(main.id)
+        self.assertEqual(reopened.team_pending_requests(), ())
+        self.assertEqual({event["metadata"]["request_id"]: event["text"] for event in reopened.record["events"]
+                          if event.get("metadata", {}).get("request_id")},
+                         {ada_request.id: answered["text"], lin_request.id: closed["text"]})
+        self.assertEqual({key: event["id"] for key, event in persisted_notices().items()},
+                         {key: event["id"] for key, event in original.items()})
 
     async def test_main_stop_and_teammate_stop_leave_other_invocations_alone(self):
         started = {name: asyncio.Event() for name in ("Ada", "Lin")}

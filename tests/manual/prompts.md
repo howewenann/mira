@@ -2402,3 +2402,52 @@ Reproduce deterministic actual-app exports with
 For color inspection, unset `NO_COLOR` in that test process. Compare with the
 local approved `probe/mira_legacy_transcript_probe.py`; keep its frozen UI copies
 uncommitted and excluded from production code accounting.
+
+## Agent Teams final acceptance
+
+From the MIRA checkout, launch a fresh named session with an already configured
+tool-capable Main model. The commands below use the current checkout and the
+workspace's existing model settings. Use a configured scratch workspace in
+place of `.` if you want to exercise file approval without touching project
+files. Keep the same workspace and session ID when restarting.
+
+```powershell
+conda activate mira
+python -m cli.main --workspace . --session team-acceptance
+```
+
+1. Send `What is 19 plus 23? Answer without tools.` in ordinary chat. Enter
+   `/team`, then open the team, files and history drawers from the left rail.
+   Expect the ordinary conversation to stay visible and the team drawer to
+   start with Main. Repeat with a narrower terminal.
+2. Ask Main to recruit Developer and Reviewer to draft and review a Python
+   `is_valid_age(value)` function. Ask Reviewer to finish an initial
+   ready-only turn, then review Developer's direct message. Ask Developer to
+   send the implementation to Reviewer, and Reviewer to report the verdict to
+   Main. Expect independent working indicators, an idle Reviewer waking on the
+   same private transcript, and a substantive Main answer. Check sender names
+   and inline addresses on the public board. Private natural replies should
+   appear only in the corresponding Inspector.
+3. While teammates are working, submit
+   `@Developer @Reviewer Also check zero, 130 and boolean inputs.`
+   Expect one public message and independent delivery states. Open Developer's
+   Inspector, send two private steering messages during a long-running turn,
+   and cancel one before handoff. Close the Inspector and reopen it. Check the
+   cancelled and incorporated statuses and that Main's prompt stays usable.
+4. Give the two teammates separate reasons to call `ask_user`. Answer the
+   second request first, switch Inspectors, and answer the first. Check that
+   each native tool receives its own answer and that the public notices settle
+   without exposing the question or answer. If available, also exercise a
+   teammate file approval in a scratch workspace and an MCP elicitation form
+   from a configured safe server.
+5. Stop one teammate while the other is working. If the stopped Inspector
+   offers **Restore request** or **Continue**, verify the recovery belongs to
+   the same private session. Before continuing an incomplete operation,
+   review any possible side effects as indicated by the Inspector. Switch to a
+   separate conversation and back while the team is active.
+6. With Main idle, enter `/team`. Cancel the first disband confirmation while
+   a teammate is active, then confirm on the next attempt. Expect the roster
+   and working indicators to close, the public board and settled notices to
+   remain, and ordinary chat to work. Quit and rerun the launch command.
+   Confirm the transcript order, message receipts and settled notice wording
+   after restart. Opening saved history should leave the model idle.
