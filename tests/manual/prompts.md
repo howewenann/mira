@@ -2411,7 +2411,7 @@ the original visual reference and comparison.
 - Enable `/team` and send `Recruit Developer and Reviewer. Ask each teammate to
   use ask_user to request a choice between One and Two and wait for my answer.`
   While both are waiting, send `@Developer Keep this instruction queued.` In
-  Developer's Inspector choose **Stop**, then **Recover**. Expect Developer to
+  Developer's Inspector press `Alt+Q`, confirm, then enter `/recover`. Expect Developer to
   become idle and Reviewer’s request to remain usable. Send `@Developer Reply
   with NEW TEAM TASK, using the queued instruction as context.` Expect the same
   Developer to receive the new assignment and queued message. Completed actions
@@ -2459,10 +2459,11 @@ python -m cli.main --workspace . --session team-acceptance
    without exposing the question or answer. If available, also exercise a
    teammate file approval in a scratch workspace and an MCP elicitation form
    from a configured safe server.
-5. Stop one teammate while the other is working. If the stopped Inspector
-   offers **Restore request** or **Continue**, verify the recovery belongs to
-   the same private session. For an interrupted tool, check the warning names
-   the Inspector buttons and explains that changes may already exist. Check
+5. Press `Alt+Q` in one teammate's Inspector while the other is working.
+   Confirm that only the inspected teammate stops. If the Inspector offers
+   `/continue`, verify it resumes execution or restores the request in the same
+   private session. For an interrupted tool, check the private transcript
+   warning and its explanation that changes may already exist. Check
    affected files or external systems before continuing. Switch to a separate
    conversation and back while the team is active and verify that autocomplete suggestions
    follow the selected conversation.

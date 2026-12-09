@@ -9,16 +9,22 @@ from textual.message import Message
 from textual.widgets import ListItem, ListView, Static
 
 from agent.teams.registry import LEAD
+from ui.shared.terminal.colors import TOOL_COMPLETED_COLOR, TOOL_FAILED_COLOR
 from ui.shared.terminal.spinners import SPINNER_FRAMES
 
 
 LEAD_COLOR = "#5BB8B1"
 TEAM_PALETTE = (
-    "#7FBE72", "#B7A4E8", "#D6B35A", "#78A9E8", "#E58FAA",
+    "#B7A4E8", "#7FBE72", "#D6B35A", "#78A9E8", "#E58FAA",
     "#D9956A", "#7CE3DC", "#8897E8", "#A0B86B", "#D96B66",
 )
 MENTION_COLOR = "#6CB6FF"
 MENTION = re.compile(r"(?<![\w@-])@[A-Za-z][A-Za-z0-9_-]*(?![\w/-]|\.[\w]|://)")
+ROSTER_VALUE_COLORS = {
+    "Idle": "#AEB8BE", "Running": "#7CE3DC", "Error": TOOL_FAILED_COLOR,
+    "Ready": TOOL_COMPLETED_COLOR, "Recovery pending": "#D9956A",
+    "Input recovery pending": "#D9956A",
+}
 
 
 def identity_color(member_id: str, index: int | None) -> str | None:
@@ -69,38 +75,34 @@ class TeamRosterItem(ListItem):
             self.label.update("Team mode is off")
         else:
             self.unread = Static(classes="team-member-unread", markup=False)
-            self.execution = Static(classes="team-member-execution", markup=False)
-            self.health = Static(classes="team-member-health", markup=False)
-            super().__init__(Horizontal(self.label, self.unread, classes="team-member-identity"),
-                             self.execution, self.health, classes="team-member-card")
+            self.execution = Static(classes="team-member-value", markup=False)
+            self.health = Static(classes="team-member-value", markup=False)
+            super().__init__(
+                Horizontal(self.label, self.unread),
+                Horizontal(Static("Status", classes="team-member-field"), self.execution),
+                Horizontal(Static("Health", classes="team-member-field"), self.health),
+                classes="team-member-card",
+            )
             self.update_member(member)
 
     def update_member(self, member: dict) -> None:
         color = identity_color(self.member_id, member.get("recruitment_index"))
+        if color is not None:
+            self.styles.border = ("solid", color)
         self.label.update(Text(member["name"], style=color or ""))
-        self._unread_text = f" · {member['unread']} unread" if member["unread"] else ""
-        self.unread.update(self._unread_text)
-        self._fit_identity()
+        self.unread.update(f"{member['unread']} unread" if member["unread"] else "")
         status = member["status"]
         execution = {"waiting": "Waiting for input", "waiting_for_teammates": "Waiting for teammates",
-                     "error": "Failed"}.get(status, status.capitalize())
+                     "error": "Error"}.get(status, status.capitalize())
         health = {"error": "Error", "interrupted": "Interrupted", "closed": "Closed",
-                  "recruiting": "Unknown", "starting": "Unknown"}.get(status, "Healthy")
+                  "recruiting": "Unknown", "starting": "Unknown"}.get(status, "Ready")
         pending = member["pending"]
         if pending == "interaction":
             health = "Input recovery pending"
         elif pending in {"incomplete", "abandon"}:
             health = "Recovery pending"
-        self.execution.update(execution)
-        self.health.update(health)
-
-    def on_resize(self) -> None:
-        if not self.disabled:
-            self._fit_identity()
-
-    def _fit_identity(self) -> None:
-        if self.content_size.width:
-            self.label.styles.max_width = max(1, self.content_size.width - len(self._unread_text))
+        self.execution.update(Text(execution, style=ROSTER_VALUE_COLORS.get(execution, "")))
+        self.health.update(Text(health, style=ROSTER_VALUE_COLORS.get(health, "")))
 
 
 class TeamRoster(ListView):
@@ -109,6 +111,10 @@ class TeamRoster(ListView):
     def __init__(self) -> None:
         super().__init__(id="team-panel", initial_index=None)
         self._rows: dict[str, TeamRosterItem] = {}
+
+    @property
+    def member_count(self) -> int:
+        return sum(not row.disabled for row in self._rows.values())
 
     def reconcile(self, members: tuple[dict, ...], *, owner_id: str = "") -> None:
         cards = {member["id"]: member for member in members} or {"disabled": None}

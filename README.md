@@ -125,6 +125,8 @@ In team mode, use `@Lead` or pick a teammate from the `@` suggestions. To
 reference a file with the same name, use a quoted reference such as
 `@"Developer"`. Select a teammate in the Team drawer or click its request
 notice to answer requests, steer, stop, or recover it in the private Inspector.
+In that view, press `Alt+Q` to stop the selected teammate or enter
+`/continue` or `/recover` when prompted by a recovery warning.
 
 ## Optional local tracing
 

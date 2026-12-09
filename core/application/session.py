@@ -205,6 +205,9 @@ class MiraSession:
                 "abandon_only": abandon_only,
                 "turn_id": str(self.mode.get("turn_id") or ""),
             }
+            if self._team_member is not None and not interrupts:
+                # Give the private warning the checkpoint evidence for interrupted tool work.
+                recovery["interrupted_tool"] = "tools" in state.next or needs_tool_repair(state)
             break
         self.recovery = recovery
         if recovery is None and (
@@ -731,6 +734,7 @@ class MiraSession:
             stoppable, child.can_steer(), recovery, deepcopy(frontend.pending),
             deepcopy(transcript),
             frontend.stream_event_id, tuple(deepcopy(tuple(frontend.drafts.values()))) if include_transcript else (),
+            interrupted_tool=bool((child.recovery or {}).get("interrupted_tool")),
         )
 
     def steer_teammate(self, member_id: str, run_id: str | None, text: str) -> str | None:

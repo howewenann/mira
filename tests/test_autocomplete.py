@@ -239,7 +239,7 @@ class AutocompleteModelTests(unittest.TestCase):
 
     def test_completion_rows_use_exact_label_styles_without_coloring_content(self) -> None:
         expected = {
-            "team": ("TEAM", "#5BB8B1"),
+            "team": ("TEAM", "#E58FAA"),
             "tool": ("TOOL", "#78d5cf"),
             "mcp_resource": ("RSRC", "#c7a0e8"),
             "file": ("FILE", "#aeb8be"),
@@ -251,7 +251,8 @@ class AutocompleteModelTests(unittest.TestCase):
         for kind, (label, color) in expected.items():
             with self.subTest(kind=kind):
                 row = _completion_row(CompletionItem(kind, "identifier", "value", "description"))
-                self.assertEqual(row.plain, f"{label}  identifier  description")
+                display = "@identifier" if kind == "team" else "identifier"
+                self.assertEqual(row.plain, f"{label}  {display}  description")
                 self.assertTrue(row.no_wrap)
                 self.assertEqual(row.overflow, "ellipsis")
                 self.assertEqual(str(row.spans[0].style), f"bold {color}")

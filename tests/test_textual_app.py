@@ -712,13 +712,18 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             app.history_collapsed = False
             app._sync_sidebar_visibility()
             roster.reconcile(roster_data, owner_id="team")
+            app._sync_sidebar_heading()
             await pilot.pause()
             first = roster._rows[members[0].id]
-            self.assertEqual({row.region.height for row in roster._rows.values()}, {3})
+            self.assertEqual(renderable_plain(app.query_one("#team-member-count")), "11 members")
+            self.assertEqual({row.region.height for row in roster._rows.values()}, {5})
+            self.assertEqual({row.content_region.height for row in roster._rows.values()}, {3})
+            self.assertEqual(TEAM_PALETTE[:2], ("#B7A4E8", "#7FBE72"))
             self.assertEqual([roster._rows[m.id].label.content.style for m in members],
                              [*TEAM_PALETTE, TEAM_PALETTE[0]])
+            self.assertEqual({(style, color.hex) for style, color in first.styles.border}, {("solid", "#B7A4E8")})
             self.assertEqual((renderable_plain(first.execution), renderable_plain(first.health)),
-                             ("Idle", "Healthy"))
+                             ("Idle", "Ready"))
 
             app.query_one("#session-sidebar").styles.width = 36
             roster.reconcile((*roster_data[1:], {**roster_data[0], "status": "interrupted", "pending": "incomplete"}),
@@ -727,8 +732,10 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(roster._rows[members[0].id], first)
             self.assertEqual(first.label.content.style, TEAM_PALETTE[0])
             self.assertEqual((first.label.region.y, first.unread.region.y, first.execution.region.y,
-                              first.health.region.y), (first.region.y, first.region.y, first.region.y + 1, first.region.y + 2))
-            self.assertLessEqual(first.unread.region.right, first.content_region.right)
+                              first.health.region.y), tuple(first.content_region.y + offset for offset in (0, 0, 1, 2)))
+            self.assertEqual(first.unread.region.right, first.content_region.right)
+            self.assertEqual(first.execution.region.right, first.content_region.right)
+            self.assertEqual(first.health.region.right, first.content_region.right)
             self.assertIn("12 unread", renderable_plain(first.unread))
             self.assertEqual((renderable_plain(first.execution), renderable_plain(first.health)),
                              ("Interrupted", "Recovery pending"))
@@ -3666,7 +3673,8 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(sidebar.display)
             self.assertEqual(sidebar.region.width, 42)
             header = sidebar.query_one("#session-sidebar-header")
-            self.assertEqual([child.id for child in header.children], ["session-sidebar-title", "history-collapse"])
+            self.assertEqual([child.id for child in header.children if child.display],
+                             ["session-sidebar-title", "history-collapse"])
             self.assertFalse(list(sidebar.query("#new-chat")))
             app.query_one("#history-collapse", Button).press()
             await pilot.pause()

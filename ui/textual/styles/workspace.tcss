@@ -56,6 +56,8 @@
 #session-sidebar-header { height: 2; min-height: 2; max-height: 2;
   margin: 0; padding: 0 1; background: #0c0f10; border: none; }
 #session-sidebar-title { color: #c2cbd0; text-style: bold; }
+#team-member-count { width: auto; height: 1; color: #c2cbd0; }
+#session-sidebar.team-sidebar #session-sidebar-header { padding: 0 2; }
 #history-collapse { width: 3; min-width: 3; height: 1; min-height: 1;
   border: none; padding: 0; background: transparent; color: #7ce3dc; }
 #sidebar-content, #history-panel, #files-panel { height: 1fr; width: 1fr;
@@ -70,15 +72,17 @@
   scrollbar-color: #5bb8b1; scrollbar-background: #122023; }
 #files-panel DirectoryTree > .tree--cursor { background: #1b3036; }
 #files-panel DirectoryTree:focus > .tree--cursor { background: #21424b; }
-#team-panel { height: 1fr; width: 1fr; border: none; padding: 0 2; background: #1e1e1e; }
+#team-panel { height: 1fr; width: 1fr; border: none; padding: 0 2; background: #0c0f10; }
 #team-panel .team-member-card {
-  height: 3; margin-bottom: 1; padding: 0 1; background: #151f22; }
+  height: 5; margin-bottom: 1; padding: 0 1; border: solid #51696c; background: #15191b; }
 #team-panel > ListItem.--highlight { background: #1b3036; }
-#team-panel .team-member-card Static, #team-panel .team-member-identity {
+#team-panel .team-member-card Static, #team-panel .team-member-card Horizontal {
   height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
-#team-panel .team-member-label { width: auto; max-width: 100%; }
-#team-panel .team-member-unread { width: auto; color: #b8c1c7; }
-#team-panel .team-member-health { color: #b8c1c7; }
+#team-panel .team-member-label, #team-panel .team-member-field { width: 1fr; }
+#team-panel .team-member-label { text-style: bold; }
+#team-panel .team-member-field { color: #aeb8be; }
+#team-panel .team-member-value, #team-panel .team-member-unread { width: auto; }
+#team-panel .team-member-unread { color: #D6B35A; padding-left: 1; }
 #team-activity { height: auto; max-height: 2; padding: 0 1; color: $text-muted; }
 
 /* One 1-cell HIT TARGET between the side-by-side border strokes.

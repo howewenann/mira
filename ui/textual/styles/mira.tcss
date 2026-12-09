@@ -639,10 +639,6 @@ MCPPanelScreen {
     padding: 1 0;
 }
 
-.teammate-action {
-    margin: 0 0 0 1;
-}
-
 .team-notice:hover, .team-notice:focus {
     text-style: underline;
 }
@@ -1107,6 +1103,19 @@ Button.steering-cancel {
 
 .assistant-body-switcher {
     height: auto;
+}
+
+.team-board-title,
+.team-board-timestamp {
+    height: 1;
+}
+
+.team-board-timestamp {
+    text-align: right;
+}
+
+.team-board-message .assistant-actions {
+    margin-top: 0;
 }
 
 .workflow-value-body {

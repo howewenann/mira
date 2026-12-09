@@ -220,6 +220,9 @@ class MiraApp(PromptInteractions, App[None]):
             with Vertical(id="session-sidebar"):
                 with Horizontal(id="session-sidebar-header"):
                     yield Static("HISTORY", id="session-sidebar-title")
+                    count = Static("", id="team-member-count")
+                    count.display = False
+                    yield count
                     yield Button("×", id="history-collapse")
                 with ContentSwitcher(initial="history-panel", id="sidebar-content"):
                     with Vertical(id="history-panel"):
@@ -1420,6 +1423,21 @@ class MiraApp(PromptInteractions, App[None]):
         """Confirm before cancelling a turn or quitting the app."""
         if self.confirming_interrupt:
             return
+        workspace = self.query_one(Workspace)
+        focused = self.screen.focused
+        focus_path = (focused, *focused.ancestors) if focused is not None else ()
+        right = workspace.views.get(workspace.active["right"])
+        dock_focused = (
+            workspace.dock_visible and (
+                workspace.query_one("#right-pane") in focus_path
+                or (right is not None and right.surface in focus_path)
+            )
+        )
+        group = "right" if dock_focused else "main"
+        inspector = workspace.inspector
+        if workspace.active[group] == "inspector" and inspector.teammate is not None:
+            inspector.confirm_teammate_stop()
+            return
         if self.query_one("#prompt-panel", PromptPanel).active:
             self._cancel_turn()
             return
@@ -2172,6 +2190,8 @@ class MiraApp(PromptInteractions, App[None]):
                 lead = {**lead, "status": "waiting"}
             roster = (lead, *members)
         self.query_one(TeamRoster).reconcile(roster, owner_id=self.core_session.id if self.core_session else "")
+        if self.sidebar_kind == "team":
+            self._sync_sidebar_heading()
         self.query_one(TeamActivity).reconcile(members)
         chat.team_enabled = enabled
         recipients = self.core_session.team_recipient_names() if enabled else ()
@@ -3882,12 +3902,21 @@ class MiraApp(PromptInteractions, App[None]):
         reserve = 37 if workspace.keys("right") else 0
         sidebar.styles.width = max(36, min(self.sidebar_width, 66, available - reserve))
         self.query_one("#side-divider").display = show
-        self.query_one("#session-sidebar-title", Static).update(SIDEBAR_TITLES[self.sidebar_kind])
+        self._sync_sidebar_heading()
         self.query_one("#sidebar-content", ContentSwitcher).current = f"{self.sidebar_kind}-panel"
         for key, kind in SIDEBAR_BUTTONS.items():
             self.query_one("#" + key).set_class(show and self.sidebar_kind == kind, "selected")
         workspace.sync_layout()
         self._sync_header_control_visibility()
+
+    def _sync_sidebar_heading(self) -> None:
+        self.query_one("#session-sidebar-title", Static).update(SIDEBAR_TITLES[self.sidebar_kind])
+        count_label = self.query_one("#team-member-count", Static)
+        count_label.display = self.sidebar_kind == "team"
+        self.query_one("#session-sidebar").set_class(count_label.display, "team-sidebar")
+        if count_label.display:
+            count = self.query_one(TeamRoster).member_count
+            count_label.update(f"{count} {'member' if count == 1 else 'members'}")
 
     def begin_divider_drag(self) -> None:
         self._selection_before_drag = self.ALLOW_SELECT

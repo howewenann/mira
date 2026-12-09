@@ -998,12 +998,14 @@ class ChatLog(VerticalScroll):
         self._reasoning_text = ""
         self._scroll_to_end()
 
-    def system_message(self, text: str, *, kind: str = "system", created_at: str = "") -> None:
+    def system_message(
+        self, text: str, *, kind: str = "system", created_at: str = "", transient: bool = False,
+    ) -> Static | TranscriptPreview:
         """Append a notification with its transcript styling."""
         self.finish_stream_phase()
         kind = "info" if kind == "system" else kind
         title = "mira" if kind == "startup" else kind
-        self._add_block(title, Text(text), f"message {kind}", created_at=created_at)
+        return self._add_block(title, Text(text), f"message {kind}", created_at=created_at, transient=transient)
 
     def command_output(self, renderable: Any) -> None:
         """Append command output, including Rich renderables such as tables."""
@@ -2058,12 +2060,10 @@ class ChatLog(VerticalScroll):
         self, text: str, *, created_at: str = "", sender: str = "assistant", team_color: str | None = None,
     ) -> AssistantBubble:
         """Mount an assistant response with its compact Copy footer."""
-        block = AssistantBubble(text, team_mentions=team_color is not None or sender == LEAD or self.private_teammate)
-        block.border_title = escape(sender)
-        if team_color or sender == LEAD:
-            block.styles.border_title_color = team_color or identity_color(LEAD, None)
-        if timestamp := timestamp_text(created_at):
-            block.border_subtitle = escape(timestamp)
+        block = AssistantBubble(
+            text, sender=sender, timestamp=timestamp_text(created_at), team_color=team_color,
+            team_mentions=team_color is not None or sender == LEAD or self.private_teammate,
+        )
         self._mount_message(block)
         self._scroll_to_end()
         return block
@@ -2682,11 +2682,26 @@ class AssistantBubble(Vertical):
 
     FEEDBACK_SECONDS = 1.5
 
-    def __init__(self, text: str, *, team_mentions: bool = False) -> None:
+    def __init__(
+        self, text: str, *, sender: str = "assistant", timestamp: str = "",
+        team_color: str | None = None, team_mentions: bool = False,
+    ) -> None:
         super().__init__(classes="message assistant")
         self.text = text
         self.team_mentions = team_mentions
-        self.border_title = "assistant"
+        self._team_title = self._team_timestamp = None
+        if team_color is not None:
+            self.add_class("team-board-message")
+            self.styles.border = ("solid", team_color)
+            self._team_title = Static(Text(sender, style=f"bold {team_color}"), classes="team-board-title")
+            if timestamp:
+                self._team_timestamp = Static(Text(timestamp, style=team_color), classes="team-board-timestamp")
+        else:
+            self.border_title = escape(sender)
+            if sender == LEAD:
+                self.styles.border_title_color = identity_color(LEAD, None)
+            if timestamp:
+                self.border_subtitle = escape(timestamp)
         self._body = Static(self.renderable, id="assistant-text", classes="assistant-body")
         self._markdown_body = Markdown(text, id="assistant-markdown", classes="assistant-body")
         self._body_switcher = ContentSwitcher(
@@ -2711,9 +2726,13 @@ class AssistantBubble(Vertical):
         return team_message_text(self.text) if self.team_mentions else Text(self.text)
 
     def compose(self) -> Any:
+        if self._team_title is not None:
+            yield self._team_title
         with self._body_switcher:
             yield self._body
             yield self._markdown_body
+        if self._team_timestamp is not None:
+            yield self._team_timestamp
         with Horizontal(classes="assistant-actions"):
             yield self._copy_button
             yield self._display_button

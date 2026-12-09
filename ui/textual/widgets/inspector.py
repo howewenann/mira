@@ -30,13 +30,6 @@ from ui.textual.widgets.prompt_panel import PromptPanel
 from ui.textual.widgets.teammate_inspection import TeammatePrompts, TeammateTranscript
 
 
-class TeammateAction(Button):
-    def __init__(self, label: str, view: TeammateInspection, *, action: str) -> None:
-        super().__init__(label, compact=True, classes="teammate-action")
-        self.view = view
-        self.teammate_operation = action
-
-
 class Inspector(Vertical):
     """Presentation of detached public inspection payloads."""
 
@@ -72,9 +65,9 @@ class Inspector(Vertical):
         self._teammate_log: TeammateTranscript | None = None
         self._teammate_panel: PromptPanel | None = None
         self._teammate_worker: Worker | None = None
-        self._teammate_action_key: tuple | None = None
-        self._teammate_action: TeammateAction | None = None
-        self._teammate_recover: TeammateAction | None = None
+        self._stop_confirmation: PromptPanel | None = None
+        self._recovery_command: TeammateInspection | None = None
+        self._recovery_warning = None
 
     def compose(self) -> ComposeResult:
         if not self.embedded:
@@ -94,7 +87,8 @@ class Inspector(Vertical):
         prompt = self._prompt
         return prompt if prompt is not None and not prompt.disabled else self.query_one(ChatLog)
 
-    def _set_steering(self, available: bool, *, clear: bool = False) -> None:
+    def _set_prompt(self, steerable: bool, *, clear: bool = False, recovery: str = "none") -> None:
+        available = steerable or recovery != "none"
         prompt = self._prompt
         if prompt is None:
             if not available:
@@ -104,7 +98,9 @@ class Inspector(Vertical):
         if clear or not available:
             prompt.value = ""
         prompt.inspection_id = self.inspection_id if available else ""
-        prompt.set_running(available)
+        prompt.set_running(steerable and recovery == "none")
+        if recovery != "none":
+            prompt.placeholder = "Enter /recover" if recovery == "abandon" else "Enter /continue or /recover"
         prompt.display = available
         prompt.disabled = not available
 
@@ -114,15 +110,21 @@ class Inspector(Vertical):
             return
         if self.inspection_id:
             snapshot = self._inspection(self.inspection_id)
-            self._set_steering(bool(self._steer and snapshot and snapshot.steerable))
+            self._set_prompt(bool(self._steer and snapshot and snapshot.steerable))
 
     @on(PromptBox.Submitted, "#inspector-steer")
     def submit_steering(self, event: PromptBox.Submitted) -> None:
         event.stop()
         view = self.teammate
         if view is not None:
-            if (event.inspection_id == self.inspection_id and event.value.strip()
-                    and self._owner.steer_teammate(view.member_id, view.run_id, event.value)):
+            text = event.value.strip()
+            if event.inspection_id != self.inspection_id or not text or self._owner is None:
+                return
+            command = text.split(maxsplit=1)[0].casefold()
+            if command in {"/continue", "/recover"}:
+                self._submit_recovery(view, command, text)
+            elif (view.recovery == "none" and view.steerable
+                  and self._owner.steer_teammate(view.member_id, view.run_id, event.value)):
                 event.prompt.value = ""
             return
         if (self._steer is not None and self.inspection_id
@@ -142,7 +144,7 @@ class Inspector(Vertical):
         self.inspection_id = inspection.id
         self._update_header(inspection)
         self._replay()
-        self._set_steering(bool(self._steer and inspection.steerable), clear=changed_target)
+        self._set_prompt(bool(self._steer and inspection.steerable), clear=changed_target)
         return True
 
     def open_teammate(self, owner: MiraSession, member_id: str) -> bool:
@@ -193,33 +195,16 @@ class Inspector(Vertical):
         previous = self.teammate
         self.teammate = replace(view, transcript={}, drafts=())
         self.inspection_id = f"teammate:{view.main_id}:{view.member_id}:{view.run_id}"
-        self._set_steering(view.steerable, clear=previous is None or previous.run_id != view.run_id)
+        self._set_prompt(
+            view.steerable, recovery=view.recovery,
+            clear=previous is None or (previous.run_id, previous.recovery) != (view.run_id, view.recovery),
+        )
         status = {"waiting": "Waiting for input", "error": "Failed"}.get(view.status, view.status.title())
-        recovery = ""
-        if view.recovery == "incomplete":
-            recovery = "\n\n" + interrupted_tool_warning(resume="Continue", abandon="Recover")
-        elif view.recovery == "interaction":
-            recovery = " · Restore the request or recover to abandon it."
-        elif view.recovery == "abandon":
-            recovery = " · Recover before assigning new work."
-        if view.recovery in {"interaction", "abandon"}:
-            recovery += " Completed actions will not be undone."
         header = self.query_one("#teammate-inspector-header", Horizontal)
         header.display = True
-        header.query_one(Static).update(f"{view.name} · {status}{recovery}")
-        key = (view.main_id, view.member_id, view.run_id, view.stoppable, view.recovery)
-        if key != self._teammate_action_key:
-            self._detach_teammate_action()
-            self._teammate_action_key = key
-            if view.stoppable or view.recovery in {"incomplete", "interaction"}:
-                label = ("Stop" if view.stoppable else "Continue" if view.recovery == "incomplete"
-                         else "Restore request")
-                action = "stop" if view.stoppable else "resume"
-                self._teammate_action = TeammateAction(label, self.teammate, action=action)
-                header.mount(self._teammate_action)
-            if view.recovery != "none":
-                self._teammate_recover = TeammateAction("Recover", self.teammate, action="abandon")
-                header.mount(self._teammate_recover)
+        header.query_one(Static).update(f"{view.name} · {status}")
+        if previous is None or (previous.recovery, previous.interrupted_tool) != (view.recovery, view.interrupted_tool):
+            self._show_recovery_warning(view)
         pending = view.pending
         previous_id = previous.pending.id if previous and previous.pending else None
         if previous is None or previous.status != view.status:
@@ -252,31 +237,95 @@ class Inspector(Vertical):
             if panel.parent is not None:
                 panel.remove()
 
-    @on(Button.Pressed, ".teammate-action")
-    def teammate_action(self, event: Button.Pressed) -> None:
-        event.stop()
-        button = event.button
-        if button not in (self._teammate_action, self._teammate_recover) or self._owner is None:
+    def _show_recovery_warning(self, view: TeammateInspection) -> None:
+        if self._recovery_warning is not None:
+            self._recovery_warning.display = False
+            self._recovery_warning.remove()
+            self._recovery_warning = None
+        if view.recovery == "none":
             return
-        for control in (self._teammate_action, self._teammate_recover):
-            if control is not None:
-                control.disabled = True
-        self.run_worker(self._run_teammate_action(self._owner, button), name="teammate-action")
+        abandon = "- /recover — Abandon unfinished execution without replaying tools."
+        if view.recovery == "abandon":
+            message = "Checkpoint recovery is required before assigning new work.\n\n" + abandon
+        elif view.recovery == "interaction":
+            message = "A saved request is waiting.\n\n- /continue — Restore the request.\n" + abandon
+        elif view.interrupted_tool:
+            message = interrupted_tool_warning()
+        else:
+            message = "Interrupted execution\n\n- /continue — Resume execution.\n" + abandon
+        self._recovery_warning = self.query_one(ChatLog).system_message(message, kind="warning", transient=True)
 
-    async def _run_teammate_action(self, owner: MiraSession, button: TeammateAction) -> None:
-        view = button.view
-        operation = {"stop": owner.stop_teammate, "resume": owner.recover_teammate,
-                     "abandon": owner.abandon_teammate}[button.teammate_operation]
+    def _submit_recovery(self, view: TeammateInspection, command: str, text: str) -> None:
+        if self._recovery_command is not None or self._owner is None:
+            return
+        if text.casefold() != command:
+            self.notify(f"Enter {command} without arguments.", severity="warning")
+            return
+        if view.recovery == "none" or (view.recovery == "abandon" and command == "/continue"):
+            self.notify(f"{command} is unavailable for {view.name} right now.", severity="warning")
+            return
+        self._prompt.value = ""
+        self._recovery_command = view
+        self.run_worker(
+            self._run_teammate_action(self._owner, view, "resume" if command == "/continue" else "abandon"),
+            name="teammate-recovery",
+        )
+
+    def confirm_teammate_stop(self) -> None:
+        view = self.teammate
+        if view is None or not view.stoppable or self._owner is None or self._stop_confirmation is not None:
+            return
+        panel = PromptPanel(id="teammate-stop-confirmation", classes="teammate-prompt")
+        self._stop_confirmation = panel
+        self.run_worker(self._confirm_teammate_stop(self._owner, view, panel), name="confirm-teammate-stop")
+
+    async def _confirm_teammate_stop(self, owner: MiraSession, view: TeammateInspection, panel: PromptPanel) -> None:
+        if panel is not self._stop_confirmation:
+            return
+        request_panel = self._teammate_panel
+        if request_panel is not None:
+            request_panel.display = False
+        focused = self.screen.focused
         try:
-            if await operation(view.member_id, run_id=view.run_id) and button.teammate_operation == "abandon":
+            await self.mount(panel)
+            if panel is not self._stop_confirmation:
+                return
+            answer = await panel.choose(
+                "Cancel Turn?", f"{view.name} is still working. Cancel this turn?",
+                [("y", "Yes (y)"), ("n", "No (n)")],
+            )
+            current = self.teammate
+            if (answer == "y" and self._owner is owner and current is not None and current.stoppable
+                    and (current.member_id, current.run_id) == (view.member_id, view.run_id)):
+                panel.display = False
+                await self._run_teammate_action(owner, view, "stop")
+        finally:
+            if panel.parent is not None:
+                panel.remove()
+            if self._stop_confirmation is panel:
+                self._stop_confirmation = None
+                if request_panel is not None and request_panel is self._teammate_panel:
+                    request_panel.display = request_panel.active
+                if self.display and self.query("#inspector-log"):
+                    target = focused if (
+                        focused is not None and focused.is_mounted and not focused.disabled
+                        and request_panel is self._teammate_panel
+                    ) else self.focus_target
+                    target.focus()
+
+    async def _run_teammate_action(self, owner: MiraSession, view: TeammateInspection, action: str) -> None:
+        operation = {"stop": owner.stop_teammate, "resume": owner.recover_teammate,
+                     "abandon": owner.abandon_teammate}[action]
+        try:
+            if await operation(view.member_id, run_id=view.run_id) and action == "abandon":
                 self.notify("Unfinished execution abandoned. Previous work and conversation history have been preserved.")
         except Exception:
             self.notify(f"Could not complete the action for {view.name}.", severity="error")
         finally:
-            self.refresh_teammate()
-            for control in (self._teammate_action, self._teammate_recover):
-                if control is not None:
-                    control.disabled = False
+            if self._recovery_command is view:
+                self._recovery_command = None
+            if self._owner is owner and self.query("#teammate-inspector-header"):
+                self.refresh_teammate()
 
     def _detach_teammate_prompt(self) -> None:
         if self._teammate_panel is not None:
@@ -286,20 +335,17 @@ class Inspector(Vertical):
             self._teammate_worker.cancel()
             self._teammate_worker = None
 
-    def _detach_teammate_action(self) -> None:
-        for button in (self._teammate_action, self._teammate_recover):
-            if button is not None:
-                button.display = False
-                button.remove()
-        self._teammate_action = None
-        self._teammate_recover = None
-        self._teammate_action_key = None
-
     def _detach_teammate(self) -> None:
         if self.teammate is None:
             return
         self._detach_teammate_prompt()
-        self._detach_teammate_action()
+        if self._stop_confirmation is not None:
+            panel, self._stop_confirmation = self._stop_confirmation, None
+            panel.display = False
+            if panel.parent is not None:
+                panel.remove()
+        self._recovery_command = None
+        self._recovery_warning = None
         self.query_one("#teammate-inspector-header").display = False
         self.query_one(ChatLog).private_teammate = False
         self.teammate = self._owner = self._teammate_log = None
@@ -315,7 +361,7 @@ class Inspector(Vertical):
         self.inspection_id = ""
         self._snapshot = None
         self.workflow_task_id = ""
-        self._set_steering(False)
+        self._set_prompt(False)
         self._set_title(
             f"Inspector · workflow · {name} · Final state"
         )
@@ -329,7 +375,7 @@ class Inspector(Vertical):
         self.inspection_id = ""
         self._snapshot = None
         self.workflow_task_id = str(view.task_id)
-        self._set_steering(False)
+        self._set_prompt(False)
         self._set_title(
             f"Inspector · workflow · {view.name}"
         )
@@ -357,7 +403,7 @@ class Inspector(Vertical):
         self.inspection_id = ""
         self._snapshot = None
         self.workflow_task_id = ""
-        self._set_steering(False)
+        self._set_prompt(False)
 
     def on_click(self, event: Click) -> None:
         """Give Escape ownership to the Inspector after a non-button click."""
@@ -398,7 +444,7 @@ class Inspector(Vertical):
             if inspection is not None:
                 self._snapshot = inspection
                 self._settle(inspection.status)
-                self._set_steering(bool(self._steer and inspection.steerable))
+                self._set_prompt(bool(self._steer and inspection.steerable))
 
     def _replay(self) -> None:
         log = self.query_one("#inspector-log", ChatLog)

@@ -20,7 +20,6 @@ from agent.middleware.file_references import file_reference_token
 from agent.teams.mail import ADDRESS, addressed_prompt
 from ui.textual.commands.help import command_help_entries, command_insertion
 from ui.textual.widgets.prompt_box import PromptBox
-from ui.textual.widgets.team import LEAD_COLOR
 from ui.textual.widgets.workspace_surfaces import ComposerActions
 
 
@@ -677,7 +676,7 @@ def _completion_row(item: CompletionItem) -> Text:
         row.append(item.display, style="#b8c1c7")
         return row
     labels = {
-        "team": ("TEAM", LEAD_COLOR),
+        "team": ("TEAM", "#E58FAA"),
         "tool": ("TOOL", "#78d5cf"),
         "subagent": ("SUBA", "#93A4C3"),
         "mcp_resource": ("RSRC", "#c7a0e8"),
@@ -690,7 +689,7 @@ def _completion_row(item: CompletionItem) -> Text:
     label, color = labels[item.kind]
     row.append(label, style=f"bold {color}")
     row.append("  ")
-    row.append(item.display, style="#e8edef")
+    row.append(f"@{item.display}" if item.kind == "team" else item.display, style="#e8edef")
     if item.description:
         row.append(f"  {item.description}", style="#b8c1c7")
     return row

@@ -57,6 +57,7 @@ class TeammateInspection:
     transcript: dict
     stream_event_id: int
     drafts: tuple[ToolEvent, ...]
+    interrupted_tool: bool = False
 
 
 class _TeammateFrontend(NullFrontend):
