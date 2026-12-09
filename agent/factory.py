@@ -113,6 +113,7 @@ def build_agent(
     *,
     team_delivery: TeamDelivery | None = None,
     team_member: Teammate | None = None,
+    retired_team_threads: frozenset[str] = frozenset(),
 ) -> Any:
     """Build the normal action agent with read/write filesystem access."""
     agent = _build_agent(
@@ -132,6 +133,7 @@ def build_agent(
         teammate=team_member is not None,
         team_delivery=team_delivery,
         team_member=team_member,
+        retired_team_threads=retired_team_threads,
     )
     return agent
 
@@ -195,6 +197,7 @@ def _build_agent(
     teammate: bool = False,
     team_delivery: TeamDelivery | None = None,
     team_member: Teammate | None = None,
+    retired_team_threads: frozenset[str] = frozenset(),
 ) -> Any:
     """Create a DeepAgents agent from shared MIRA wiring.
 
@@ -310,22 +313,23 @@ def _build_agent(
         from agent.teams.middleware import TeamCommunicationMiddleware, send_message
 
         extra_middleware.append(TeamCommunicationMiddleware(team_delivery, team_member))
-    if not planning and not teammate:
+    if not planning and not teammate and (team_delivery is not None or retired_team_threads):
         project_agents = [spec for spec in subagents if isinstance(spec, dict) and "graph_id" in spec]
         if team_delivery is not None or project_agents:
-            from agent.teams.middleware import TeamMiddleware
+            from agent.teams.middleware import TeamMiddleware, WithoutTeamCommunication, WithoutTeamMiddleware
 
             transport = team_delivery.transport if team_delivery is not None else None
-            extra_middleware.append(TeamMiddleware(transport, project_agents))
-            subagents = [spec for spec in subagents if not isinstance(spec, dict) or "graph_id" not in spec]
-    if team_delivery is not None and team_member is None:
-        from agent.teams.middleware import WithoutTeamCommunication, WithoutTeamMiddleware
-
-        subagents = [
-            {**spec, "middleware": [*spec.get("middleware", []), WithoutTeamMiddleware(), WithoutTeamCommunication()]}
-            if isinstance(spec, dict) and spec.get("mode") == "fork" else spec
-            for spec in subagents
-        ]
+            extra_middleware.append(TeamMiddleware(transport, project_agents, retired_team_threads))
+            # Stock async middleware is parent-only. Override this caller-supplied
+            # replacement by name when DeepAgents copies custom middleware to a fork.
+            fork_overrides: list[AgentMiddleware] = [WithoutTeamMiddleware()]
+            if team_delivery is not None:
+                fork_overrides.append(WithoutTeamCommunication())
+            subagents = [
+                {**spec, "middleware": [*spec.get("middleware", []), *fork_overrides]}
+                if isinstance(spec, dict) and spec.get("mode") == "fork" and "runnable" not in spec else spec
+                for spec in subagents if not isinstance(spec, dict) or "graph_id" not in spec
+            ]
     settings = (config or {}).get("settings")
     with middleware_span_policy(middleware_span_mode(settings)):
         if dynamic_subagents_enabled(settings) and not dynamic_subagent_response_schema_enabled(settings):

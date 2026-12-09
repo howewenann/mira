@@ -3,13 +3,18 @@
 import asyncio
 import unittest
 from dataclasses import replace
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
+from deepagents.middleware import async_subagents
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.config import get_config
 
 from agent.execution import executable_tool_registry
+from agent.factory import create_deep_agent
+from agent.teams.middleware import TeamMiddleware
+from agent.teams.registry import TEAM_MEMBER
 from core.application.teams import _TeammateFrontend
 from core.interface.requests import AskUserRequest
 from mira import MiraApplication
@@ -26,6 +31,213 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         fresh = await MiraApplication.start(workspace=app.workspace, config=app.config, frontend=teams.Frontend())
         self.addAsyncCleanup(fresh.shutdown)
         return fresh
+
+    async def test_native_async_construction_and_fork_tool_scope(self):
+        async def fork_script(messages):
+            return answer("Fork completed")
+
+        async def script(messages):
+            prompts = inputs(messages)
+            call_id = prompts[-1]
+            if call_id == "Recruit" and call_id not in results(messages):
+                return answer("", recruit("Ada", call_id))
+            if call_id.startswith("fork-") and call_id not in results(messages):
+                return answer("", {"name": "task", "id": call_id, "args": {
+                    "subagent_type": "fork", "description": "Read the tool list",
+                }})
+            return answer("Done")
+
+        app = await self.start(script)
+        project = {"name": "project-worker", "description": "Project worker", "graph_id": "project-graph"}
+        fork = teams.ScriptedModel(responses=[], script=fork_script)
+        app.action_resources = replace(app.action_resources, subagents=[project, {
+            "name": "fork", "description": "Synchronous fork", "mode": "fork", "model": fork,
+        }])
+        with patch("agent.factory.create_deep_agent", wraps=create_deep_agent) as build:
+            main = await app.open_session()
+        action, _ = build.call_args_list
+        self.assertIn(project, action.kwargs["subagents"])
+        self.assertFalse(any(isinstance(m, TeamMiddleware) for m in action.kwargs["middleware"]))
+        self.assertTrue(any(node.startswith("AsyncSubAgentMiddleware.") for node in main.agent.nodes))
+
+        for phase in ("ordinary", "enabled", "disbanded"):
+            with self.subTest(phase=phase):
+                if phase == "enabled":
+                    await main.enable_team()
+                elif phase == "disbanded":
+                    await bounded(main.prompt("Recruit"))
+                    await main.disband_team()
+                self.assertTrue(teams.NATIVE_TOOLS <= set(executable_tool_registry(main.agent)))
+                self.assertEqual("recruit_teammate" in executable_tool_registry(main.agent), phase == "enabled")
+                fork.tool_names.clear()
+                label = f"fork-{phase}"
+                await bounded(main.prompt(label))
+                self.assertIn("Fork completed", results((await state(main))["messages"])[label].content)
+                tools, = fork.tool_names.values()
+                self.assertTrue({"task", "read_file"} <= tools)
+                self.assertFalse((teams.NATIVE_TOOLS | {"recruit_teammate", "send_message"}) & tools)
+
+    async def test_project_async_tasks_survive_disband_and_reenable(self):
+        async def script(messages):
+            prompts = inputs(messages)
+            if prompts[0].startswith("Your name is Ada"):
+                await asyncio.Future()
+            calls = results(messages)
+            if prompts[-1] == "Launch project" and "project" not in calls:
+                return answer("", {"name": "start_async_task", "id": "project", "args": {
+                    "subagent_type": TEAM_MEMBER, "description": "Run a project job",
+                }})
+            if prompts[-1] == "Recruit local" and "local" not in calls:
+                return answer("", recruit("Ada", "local"))
+            if prompts[-1].startswith("list-") and prompts[-1] not in calls:
+                return answer("", {"name": "list_async_tasks", "id": prompts[-1], "args": {}})
+            return answer("Done")
+
+        app = await self.start(script)
+        # Project names are independent of the loopback assistant name.
+        project = {"name": TEAM_MEMBER, "description": "Project worker", "graph_id": "project-graph",
+                   "url": "https://project.invalid"}
+        app.action_resources = replace(app.action_resources, subagents=[project])
+        project_client = SimpleNamespace(
+            threads=SimpleNamespace(create=AsyncMock(return_value={"thread_id": "project-thread"})),
+            runs=SimpleNamespace(create=AsyncMock(return_value={"run_id": "project-run"}),
+                                 get=AsyncMock(return_value={"run_id": "project-run", "status": "running"})),
+        )
+
+        async def assert_project_list(main, label):
+            await bounded(main.prompt(label))
+            reply = results((await state(main))["messages"])[label].content
+            self.assertIn("1 tracked task(s)", reply)
+            self.assertIn("project-thread", reply)
+
+        with patch.object(async_subagents, "get_client", return_value=project_client) as get_client:
+            main = await app.open_session()
+            await bounded(main.prompt("Launch project"))
+            project_task = (await state(main))["async_tasks"]["project-thread"]
+            await main.enable_team()
+            self.assertEqual((await state(main))["async_tasks"]["project-thread"], project_task)
+            await bounded(main.prompt("Recruit local"))
+            local, = main._team.registry.members
+            await assert_project_list(main, "list-enabled")
+            project_task = (await state(main))["async_tasks"]["project-thread"]
+            await main.disband_team()
+            self.assertEqual((await state(main))["async_tasks"]["project-thread"], project_task)
+            main = await app.open_session(main.id)
+            await assert_project_list(main, "list-disabled")
+            await main.enable_team()
+            await assert_project_list(main, "list-reenabled")
+            self.assertEqual(main.team_snapshot()["members"], ())
+            tasks = (await state(main))["async_tasks"]
+            self.assertEqual(tasks[local.thread_id]["status"], "cancelled")
+            self.assertEqual((tasks["project-thread"]["run_id"], tasks["project-thread"]["status"]),
+                             ("project-run", "running"))
+            self.assertTrue(all(call.kwargs["url"] == project["url"] for call in get_client.call_args_list))
+            self.assertTrue(all(call.kwargs["thread_id"] == "project-thread"
+                                for call in project_client.runs.get.await_args_list))
+            project_client.threads.create.assert_awaited_once()
+
+    async def test_disband_requires_idle_main_during_recruitment_and_automatic_wake(self):
+        provisioning = asyncio.Event()
+        finish_provisioning = asyncio.Event()
+        waking = asyncio.Event()
+        finish_wake = asyncio.Event()
+
+        async def script(messages):
+            prompts = inputs(messages)
+            if prompts[0].startswith("Your name is Ada"):
+                return answer("Worker finished")
+            if "hire" not in results(messages):
+                return answer("", recruit("Ada", "hire"))
+            if any("Wake Main" in prompt for prompt in prompts):
+                waking.set()
+                await finish_wake.wait()
+            return answer("Main finished")
+
+        app = await self.start(script)
+        main = await app._open_team_session()
+        transport, delivery = main._team, main._team_delivery
+        graph = main.agent
+        open_member = transport._open_teammate
+
+        async def pause_provisioning(member):
+            provisioning.set()
+            await finish_provisioning.wait()
+            return await open_member(member)
+
+        async def assert_disband_rejected():
+            saved = delivery.path.read_bytes()
+            with self.assertRaisesRegex(RuntimeError, "Main must be idle"):
+                await main.disband_team()
+            self.assertIs(main.agent, graph)
+            self.assertIs(main._team, transport)
+            self.assertEqual(delivery.path.read_bytes(), saved)
+
+        with patch.object(transport, "_open_teammate", pause_provisioning):
+            turn = asyncio.create_task(main.prompt("Recruit"))
+            try:
+                await bounded(provisioning.wait())
+                await assert_disband_rejected()
+                self.assertFalse(turn.cancelling())
+            finally:
+                finish_provisioning.set()
+            self.assertEqual((await bounded(turn)).final_text, "Main finished")
+
+        local, = transport.registry.members
+        await bounded(transport._threads[local.thread_id].job)
+        clock = ManualTimer()
+        delivery._call_later = clock.call_later
+        delivery.send(local, local.turn_id, "Main", "Wake Main")
+        clock.fire(5)
+        job = delivery._main_job
+        try:
+            await bounded(waking.wait())
+            await assert_disband_rejected()
+            self.assertFalse(job.cancelling())
+        finally:
+            finish_wake.set()
+        await bounded(job)
+        await main.disband_team()
+        self.assertFalse(main.team_snapshot()["enabled"])
+
+    async def test_disband_preserves_main_checkpoint_until_recovery_finishes(self):
+        awaiting_answer = asyncio.Event()
+        answer_ready = asyncio.Event()
+
+        async def script(messages):
+            if "question" not in results(messages):
+                return answer("", {"name": "ask_user", "id": "question", "args": {
+                    "question": "Choose a value", "options": ["One", "Two"],
+                }})
+            return answer("Recovered Main")
+
+        async def answer_request(request):
+            self.assertIsInstance(request, AskUserRequest)
+            awaiting_answer.set()
+            await answer_ready.wait()
+            return "Two"
+
+        app = await self.start(script)
+        main = await app._open_team_session()
+        graph = main.agent
+        with self.assertRaisesRegex(AssertionError, "Unexpected Main frontend request"):
+            await bounded(main.prompt("Ask"))
+        with self.assertRaisesRegex(RuntimeError, "pending checkpoint"):
+            await main.disband_team()
+        self.assertIs(main.recovery["agent"], graph)
+        self.assertFalse(main.recovery["incomplete"])
+
+        with patch.object(app.frontend, "request", answer_request):
+            recovery = asyncio.create_task(main.resume_pending())
+            try:
+                await bounded(awaiting_answer.wait())
+                with self.assertRaisesRegex(RuntimeError, "Main must be idle"):
+                    await main.disband_team()
+                self.assertIs(main.agent, graph)
+            finally:
+                answer_ready.set()
+            self.assertEqual((await bounded(recovery)).final_text, "Recovered Main")
+        await main.disband_team()
+        self.assertFalse(main.team_snapshot()["enabled"])
 
     async def test_restart_restores_history_board_and_native_associations(self):
         seen = []

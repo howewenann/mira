@@ -49,6 +49,7 @@ class MiraSession:
         semantic_graph: Any = None,
         teammate_store: SessionStore | None = None, frontend: Frontend | None = None,
         team_delivery: TeamDelivery | None = None, team_member: Teammate | None = None,
+        retired_team_threads: frozenset[str] = frozenset(),
     ) -> None:
         from core.application.app import initial_mode
 
@@ -61,6 +62,7 @@ class MiraSession:
         self._team = team_delivery.transport if team_delivery is not None and team_member is None else None
         self._team_delivery = team_delivery
         self._team_member = team_member
+        self._retired_team_threads = retired_team_threads
         self._suppressed_team_inputs: frozenset[str] = frozenset()
         self._teammate_store = teammate_store
         self._frontend = frontend
@@ -411,7 +413,7 @@ class MiraSession:
             delivery = make_team(self.application, self.id)
             delivery.main = self
             await delivery.restore(TeamDelivery.read(delivery.path))
-            pair = self._build_team_pair(delivery)
+            pair = self._build_team_pair(delivery, self._retired_team_threads)
             delivery.save()
             self._install_team_pair(pair, delivery)
         except BaseException:
@@ -423,24 +425,28 @@ class MiraSession:
             self._transitioning = False
 
     async def disband_team(self) -> None:
-        """Disable team routing, close private sessions and retain their history."""
+        """Disband from idle Main with a settled checkpoint."""
         async with self._close_lock:
             delivery = self._team_delivery if self._team is not None else None
             if delivery is None or not delivery.enabled:
                 return
-            if self.runtime_state == "closed" or self._transitioning or self.application._runtime_transition:
-                raise RuntimeError("MIRA session or runtime is changing; retry after the transition")
-            self._transitioning = True
+            if self.runtime_state != "ready":
+                raise RuntimeError("Main must be idle before disbanding the team.")
+            if self.recovery is not None:
+                raise RuntimeError("Recover Main's pending checkpoint before disbanding the team.")
+            self._begin_transition()
             try:
-                pair = self._build_team_pair(None)
+                retired_team_threads = self._retired_team_threads.union(delivery.transport.native_tasks())
+                pair = self._build_team_pair(None, retired_team_threads)
                 delivery.disband()
+                self._retired_team_threads = retired_team_threads
                 self._suppressed_team_inputs = delivery.mail.suppressed_inputs
                 self._install_team_pair(pair, None)
                 await delivery.close(persist=True)
             finally:
-                self._transitioning = False
+                self._end_transition()
 
-    def _build_team_pair(self, delivery):
+    def _build_team_pair(self, delivery: TeamDelivery | None, retired_team_threads: frozenset[str]):
         from core.application.app import build_agent_pair
 
         app = self.application
@@ -448,7 +454,8 @@ class MiraSession:
             return None, None
         return build_agent_pair(config=app.config, workspace=app.workspace, checkpointer=self.checkpointer,
                                 metadata=app.agent_metadata, mcp_manager=app.mcp_manager,
-                                action_resources=app.action_resources, team_delivery=delivery)
+                                action_resources=app.action_resources, team_delivery=delivery,
+                                retired_team_threads=retired_team_threads)
 
     def _install_team_pair(self, pair, delivery) -> None:
         from core.application.app import refresh_agent_specs

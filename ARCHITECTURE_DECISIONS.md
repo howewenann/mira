@@ -1182,14 +1182,17 @@ interactive checkpoint stays available for an explicit answer. A checkpoint
 that requires `/continue` semantics still requires explicit recovery, which can
 repeat side effects if they were not checkpointed. Opening the session leaves
 automatic delivery paused until an explicit interaction. Native task records
-can be reconstructed from committed recruitment associations and stale tasks
-from a previous team are retired when observed.
+can be reconstructed from committed recruitment associations. Only archived
+local thread IDs are retired. Project async tasks keep their native tools and
+checkpoint records. DeepAgents builds the ordinary async stack directly. The
+team-specific stack stays on Main when DeepAgents builds synchronous forks.
 
 Main Stop leaves teammates running and suppresses completion-triggered wakes.
 Genuinely new directed mail can start the usual five-second batch if Main has no
 blocking checkpoint or parked delivery. Teammate Stop targets one invocation
 and keeps the member and its checkpoint. A subsequent assignment can wake that
-member when its session is ready. Disband commits the disabled state, closes
+member when its session is ready. Disband requires an idle Main with no pending
+checkpoint recovery. It commits the disabled state, closes
 team routing and timers, and cancels owned invocations. Unread deliveries are
 discarded and both the public board and private transcripts stay accessible
 through the owning Main. Enabling again starts an empty roster and preserves

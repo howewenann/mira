@@ -259,6 +259,7 @@ class MiraApplication:
         saved_team = {}
         if teammate_store is None:
             saved_team = TeamDelivery.read(store.session_directory(str(record["id"])) / "team.json")
+        retired_team_threads = frozenset(member["thread_id"] for member in saved_team.get("archived_members", ()))
         connection = await aiosqlite.connect(str(store.database_path(str(record["id"]))))
         checkpointer = AsyncSqliteSaver(connection)
         try:
@@ -275,6 +276,7 @@ class MiraApplication:
                     action_resources=self.action_resources,
                     team_delivery=team_delivery,
                     team_member=team_member,
+                    retired_team_threads=retired_team_threads,
                 )
             else:
                 agent, plan_agent = self.agent, self.plan_agent
@@ -288,6 +290,7 @@ class MiraApplication:
             checkpointer=checkpointer, semantic_graph=make_session_graph(checkpointer),
             teammate_store=teammate_store, frontend=frontend,
             team_delivery=team_delivery, team_member=team_member,
+            retired_team_threads=retired_team_threads,
         )
         try:
             await session.restore_graph_state()
@@ -304,7 +307,7 @@ class MiraApplication:
             await session.close(persist=False)
             self._sessions.pop(session.id, None)
             raise
-        if team_delivery is None and teammate_store is None:
+        if team_delivery is None and teammate_store is None and not retired_team_threads:
             self.agent, self.plan_agent, self.checkpointer = agent, plan_agent, checkpointer
         if (record.get("current_plan"), record.get("current_goal")) != original_artifacts:
             store.save_metadata(record)
@@ -733,6 +736,7 @@ def build_agent_pair(
     action_resources: Any,
     team_delivery: TeamDelivery | None = None,
     team_member: Teammate | None = None,
+    retired_team_threads: frozenset[str] = frozenset(),
 ) -> tuple[Any, Any]:
     """Build the shared Act/Plan pair without touching live MCP connections."""
     from agent.factory import build_agent, build_plan_agent
@@ -760,7 +764,8 @@ def build_agent_pair(
         "mcp_manager": mcp_manager,
     }
     return (
-        build_agent(resources=action_resources, team_delivery=team_delivery, team_member=team_member, **common),
+        build_agent(resources=action_resources, team_delivery=team_delivery, team_member=team_member,
+                    retired_team_threads=retired_team_threads, **common),
         build_plan_agent(resources=plan_resources, teammate=team_member is not None, **common),
     )
 

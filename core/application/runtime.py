@@ -40,7 +40,9 @@ async def reconstruct(application: Any, config: dict[str, Any], *, inspect_model
         action_resources = configure_subagents(resources, config)
     pairs = []
     owners = [session for session in application._sessions.values() if session.runtime_state != "closed"]
-    if not any(session._team is None and session._teammate_store is None for session in owners) and (owners or not policy_only):
+    ordinary_owners = {session for session in owners if session._team is None and session._teammate_store is None
+                       and not session._retired_team_threads}
+    if not ordinary_owners and (owners or not policy_only):
         owners.append(None)
     for session in owners:
         pair = (None, None) if blocked else build_agent_pair(
@@ -49,6 +51,7 @@ async def reconstruct(application: Any, config: dict[str, Any], *, inspect_model
             metadata=metadata, mcp_manager=application.mcp_manager, action_resources=action_resources,
             team_delivery=session._team_delivery if session is not None else None,
             team_member=session._team_member if session is not None else None,
+            retired_team_threads=session._retired_team_threads if session is not None else frozenset(),
         )
         pairs.append((session, pair))
     manager = application.mcp_manager
@@ -71,7 +74,7 @@ async def reconstruct(application: Any, config: dict[str, Any], *, inspect_model
     application.issues = issues
     application.agent_unavailable_message = model_unavailable_message(config) if blocked else ""
     for session, (agent, plan_agent) in pairs:
-        if session is None or (session._team is None and session._teammate_store is None):
+        if session is None or session in ordinary_owners:
             application.agent, application.plan_agent = agent, plan_agent
         if session is None:
             continue

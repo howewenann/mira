@@ -112,19 +112,25 @@ async def recruit_teammate(name: str, instructions: str) -> str:
 class TeamMiddleware(AsyncSubAgentMiddleware):
     """Keep native task tracking and route local recruits to the owning team."""
 
-    def __init__(self, transport: InProcessAsyncTaskTransport | None, project_agents: list[AsyncSubAgent]) -> None:
+    def __init__(
+        self, transport: InProcessAsyncTaskTransport | None, project_agents: list[AsyncSubAgent],
+        retired_threads: frozenset[str],
+    ) -> None:
         spec: AsyncSubAgent = {
             "name": TEAM_MEMBER, "description": "Independent MIRA teammate", "graph_id": TEAM_MEMBER,
         }
-        super().__init__(async_subagents=[*project_agents, spec] if transport is not None else project_agents)
+        super().__init__(async_subagents=[spec] if transport is not None else project_agents)
         self.transport = transport
+        self._retired_threads = retired_threads
+        self._project = None
         if transport is not None:
             self._start_tool = bind_native_start(self, spec, transport.client)
-            project_tools = AsyncSubAgentMiddleware(async_subagents=project_agents).tools if project_agents else []
-            self.tools = [recruit_teammate, *project_tools]
+            if project_agents:
+                self._project = AsyncSubAgentMiddleware(async_subagents=project_agents)
+            self.tools = [recruit_teammate, *(self._project.tools if self._project else ())]
 
     async def _aobserve_task(self, task):
-        if self.transport is None or task["agent_name"] != TEAM_MEMBER:
+        if self.transport is None:
             return await super()._aobserve_task(task)
         with self.transport.observing_initial():
             return await super()._aobserve_task(task)
@@ -135,25 +141,38 @@ class TeamMiddleware(AsyncSubAgentMiddleware):
         native = self.transport.native_tasks() if self.transport is not None else {}
         restored = {key: task for key, task in native.items() if key not in tasks}
         current = {key: task for key, task in tasks.items() if key in native}
-        project = await super()._apull({key: task for key, task in tasks.items() if task["agent_name"] != TEAM_MEMBER})
-        observed = await super()._apull({**restored, **current})
+        project_tasks = {key: task for key, task in tasks.items() if key not in native and key not in self._retired_threads}
+        if self.transport is None:
+            project, observed = await super()._apull(project_tasks), {}
+        else:
+            project = await self._project._apull(project_tasks) if self._project else {}
+            observed = await super()._apull({**restored, **current})
         retired = {key: {**task, "status": "cancelled"} for key, task in tasks.items()
-                   if key not in current and task["agent_name"] == TEAM_MEMBER
-                   and task["status"] in {"pending", "running", "waiting"}}
+                   if key in self._retired_threads and task["status"] in {"pending", "running", "waiting"}}
         records = {**project.get("async_tasks", {}), **restored, **observed.get("async_tasks", {}), **retired}
         # TeamDelivery supplies lifecycle context. Keep native status updates
         # without the duplicate notification or its extra model iteration.
         return {**project, "async_tasks": records} if records else project
 
+    def _project_tool_request(self, request):
+        # Stock project tools also read async_tasks for list/check/update/cancel.
+        # Keep local thread IDs out of SDK calls to project deployments.
+        is_project_tool = any(tool.name == request.tool_call["name"] for tool in self.tools if tool is not recruit_teammate)
+        if is_project_tool and (tasks := request.runtime.state.get("async_tasks")):
+            native = self.transport.native_tasks() if self.transport is not None else {}
+            project_tasks = {key: task for key, task in tasks.items() if key not in native and key not in self._retired_threads}
+            return request.override(runtime=replace(request.runtime, state={**request.runtime.state, "async_tasks": project_tasks}))
+        return request
+
     def wrap_tool_call(self, request, handler):
-        if request.tool_call["name"] == recruit_teammate.name:
+        if self.transport is not None and request.tool_call["name"] == recruit_teammate.name:
             return self._error(request.tool_call["id"], "Recruitment requires async execution.")
-        return handler(request)
+        return handler(self._project_tool_request(request))
 
     async def awrap_tool_call(self, request, handler):
         call = request.tool_call
         if self.transport is None or call["name"] != recruit_teammate.name:
-            return await handler(request)
+            return await handler(self._project_tool_request(request))
         call_id = call["id"]
         args = call["args"]
         if args.keys() != {"name", "instructions"}:
