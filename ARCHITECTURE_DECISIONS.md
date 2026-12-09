@@ -1133,7 +1133,7 @@ restore outstanding automatic notifications for the interrupted turn.
 
 ### Agent Teams delivery
 
-An enabled Main session owns the team registry and public message board.
+An enabled Lead session owns the team registry and public message board.
 Directed inboxes reference the same board records. The root
 team tool checks the native thread and steering router for the current turn
 before taking the sender from its session binding. Announcements are public
@@ -1145,18 +1145,18 @@ Active recipients use their native steering inbox. Idle teammates use a
 trusted SDK run with `multitask_strategy="reject"` on their existing thread
 and SQLite session. A reservation owns the thread from admission through turn
 completion. Native recruitment continues to observe its initial run. Idle
-Main reuses its normal session prompt path with a five-second coalescing timer
-for agent reports. An explicit human address to idle Main starts the normal Act
+Lead reuses its normal session prompt path with a five-second coalescing timer
+for agent reports. An explicit human address to idle Lead starts the normal Act
 prompt immediately. The timer yields to a human turn, which can pick up the
-pending mail through steering. A waiting Main can receive a single all-idle
+pending mail through steering. A waiting Lead can receive a single all-idle
 wake after the roster has no active teammates. Failed, stopped and paused
 teammates are unavailable for that check. Lifecycle context describes earlier
-events and gives Main the current roster separately. Failures and explicit
-teammate stops can wake Main once. Recruitment alone never wakes Main. Native
+events and gives Lead the current roster separately. Failures and explicit
+teammate stops can wake Lead once. Recruitment alone never wakes Lead. Native
 observations update async task bookkeeping, while team lifecycle notices use
 the registry's transitions and contain status and identity only.
 
-An Inspector selection is scoped to its Main and the registry's logical
+An Inspector selection is scoped to its Lead and the registry's logical
 teammate ID. The initial view replays the teammate's session record. Subsequent
 typed events update that Inspector's ChatLog in place, with tool calls scoped
 to their turn. Private steering uses the teammate's existing steering inbox,
@@ -1164,7 +1164,7 @@ including its withdrawal rules. The public transcript receives status-only
 steering, interaction and lifecycle notices.
 
 Each live teammate interrupt has a waiter owned by the teammate frontend.
-The request retains its original native payload and Main, session, teammate,
+The request retains its original native payload and Lead, session, teammate,
 run and turn identifiers. Textual mounts the normal prompt controls inside
 the selected Inspector. Detaching those controls leaves the native waiter
 intact. Stopping the invocation or closing its owning team releases the
@@ -1181,7 +1181,7 @@ provider. It cannot establish provider-side execution or exactly-once tool
 effects. An unconfirmed receipt returns to pending in its original order.
 Retries use fresh input IDs and preserve the original board record. A failed
 automatic delivery parks the unread queue and records a lifecycle indication.
-An explicit Main interaction or checkpoint recovery can retry it. The roster
+An explicit Lead interaction or checkpoint recovery can retry it. The roster
 includes unread counts even when a recipient has finished its invocation.
 
 An addressed human submission commits one board entry with a delivery receipt
@@ -1189,24 +1189,34 @@ for each resolved member. The entry retains the submitted text for display.
 The inboxes deliver its body with trusted human provenance. Human `@everyone`
 expands to the current roster. Agent announcements stay on the board.
 
-Textual projects the board inside Main's existing transcript and uses the same
+Textual projects the board inside Lead's existing transcript and uses the same
 left drawer for the roster. Core emits session-owned notifications after
 publication and delivery changes. New transcript references carry durable board
 IDs. On replay, older entries without references merge by time and board order.
 The presentation layer buffers possible coordination sentinels at the start of
 a team Act response and retains the original checkpointed content.
 
-`team.json` lives next to Main's `session.json` and `checkpoints.db`. Version 1
+Lead and recruited teammates appear in the existing `@` completion list.
+A leading bare address matches the team case-insensitively. A quoted or
+explicit relative path such as `@"Developer"` or `@./Developer` references
+the file even when Developer is on the roster. The roster shows execution
+and recovery health separately. Recruitment order supplies the identity
+colour shared by each roster card and public message label.
+
+`team.json` lives next to Lead's `session.json` and `checkpoints.db`. Version 1
 stores the enabled flag, active identities and native task/run associations,
-archived membership, Main's last execution and waiting state, pending lifecycle
+archived membership, Lead's last execution and waiting state, pending lifecycle
 notices, and an ordered board with delivery state, receipts and superseded input
 IDs. Each snapshot replaces the prior file atomically. Teammates retain their
 own JSON transcripts and SQLite checkpoints under `teammates/<session-id>/`.
 Public session operations use that nested storage to recognize private IDs
-before Main opens, including after disbanding. Deleting Main or clearing history
+before Lead opens, including after disbanding. Deleting Lead or clearing history
 closes owned connections before removing the directory.
+Older team metadata maps the owner and inbox references to Lead when loaded.
+If a legacy teammate already used that name, restoration appends an available
+numeric suffix while preserving its private session, logical ID, and mail.
 
-Returning to a live Main reattaches its existing team. Reopening Main from
+Returning to a live Lead reattaches its existing team. Reopening Lead from
 disk rebuilds its per-instance SDK transport and opens the original
 private sessions. An unfinished invocation becomes interrupted. A native
 interactive checkpoint stays available for an explicit answer. The Inspector
@@ -1217,17 +1227,17 @@ automatic delivery paused until an explicit interaction. Native task records
 can be reconstructed from committed recruitment associations. Only archived
 local thread IDs are retired. Project async tasks keep their native tools and
 checkpoint records. DeepAgents builds the ordinary async stack directly. The
-team-specific stack stays on Main when DeepAgents builds synchronous forks.
+team-specific stack stays on Lead when DeepAgents builds synchronous forks.
 
-Main Stop leaves teammates running and suppresses completion-triggered wakes.
-Genuinely new directed mail can start the usual five-second batch if Main has no
+Lead Stop leaves teammates running and suppresses completion-triggered wakes.
+Genuinely new directed mail can start the usual five-second batch if Lead has no
 blocking checkpoint or parked delivery. Teammate Stop targets one invocation
 and keeps the member and its checkpoint. A subsequent assignment can wake that
-member when its session is ready. Disband requires an idle Main with no pending
+member when its session is ready. Disband requires an idle Lead with no pending
 checkpoint recovery. It commits the disabled state, closes
 team routing and timers, and cancels owned invocations. Unread deliveries are
 discarded and both the public board and private transcripts stay accessible
-through the owning Main. Enabling again starts an empty roster and preserves
+through the owning Lead. Enabling again starts an empty roster and preserves
 the board's sequence numbers.
 
 See [team mail](agent/teams/mail.py), [delivery](core/application/team_delivery.py),
@@ -1262,7 +1272,7 @@ abandons unfinished work and preserves completed actions. Closing a session
 closes its SQLite connection before deletion removes that session's directory,
 including SQLite sidecars.
 
-Main and teammate abandonment share [native checkpoint recovery](core/execution/recovery.py).
+Lead and teammate abandonment share [native checkpoint recovery](core/execution/recovery.py).
 Recovery takes the same session's lifecycle boundary after the native stream
 settles. Native `END` drains pending work. The native tools writer supplies
 explicit error results for unmatched calls, and `END` drains the graph again.

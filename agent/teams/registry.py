@@ -1,4 +1,4 @@
-"""Logical teammate identity and lifecycle for one Main session."""
+"""Logical teammate identity and lifecycle for one Lead session."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ from typing import Literal
 from uuid import uuid4
 
 TEAM_MEMBER = "team-member"
-RESERVED_NAMES = frozenset({"main", "everyone", "you", TEAM_MEMBER})
+LEAD = "Lead"
+RESERVED_NAMES = frozenset({LEAD.casefold(), "everyone", "you", TEAM_MEMBER})
 ACTIVE = frozenset({"recruiting", "starting", "running"})
 
 
@@ -24,6 +25,7 @@ class Teammate:
     status: Literal[
         "recruiting", "starting", "running", "idle", "error", "stopped", "interrupted", "waiting", "closed"
     ] = "recruiting"
+    recruitment_index: int = 0
 
 
 class TeamRegistry:
@@ -31,6 +33,7 @@ class TeamRegistry:
 
     def __init__(self, max_teammates: int = 5) -> None:
         self._members: dict[str, Teammate] = {}
+        self._next_recruitment_index = 0
         self.max_teammates = max_teammates
 
     @property
@@ -45,6 +48,7 @@ class TeamRegistry:
 
     def restore(self, members: list[Teammate]) -> None:
         self._members = {member.name.casefold(): member for member in members}
+        self._next_recruitment_index = max((member.recruitment_index for member in members), default=-1) + 1
 
     def reserve(self, name: str, instructions: str) -> Teammate:
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,29}", name.strip()):
@@ -57,7 +61,9 @@ class TeamRegistry:
             raise ValueError(f"The team already has {self.max_teammates} teammates.")
         if not isinstance(instructions, str) or not instructions.strip():
             raise ValueError("Include an initial assignment.")
-        member = Teammate(id=uuid4().hex, name=name, instructions=instructions)
+        member = Teammate(id=uuid4().hex, name=name, instructions=instructions,
+                          recruitment_index=self._next_recruitment_index)
+        self._next_recruitment_index += 1
         self._members[key] = member
         return member
 

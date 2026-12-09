@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 
 LEADER_RULES = (
-    "You are Main, leading a collaborative team. Recruitment immediately starts the assignment. "
+    "You are Lead, leading a collaborative team. Recruitment immediately starts the assignment. "
     "Give each teammate useful work and specify what to report and to whom. Use send_message for follow-up. "
     "Avoid repeating existing assignments. If waiting for results, end the turn with exactly WAITING. "
     "Directed reports can wake you. Team events are not human requests. Use the reports to answer the user. "
@@ -41,7 +41,7 @@ COLLAB = (
 
 @tool
 async def send_message(recipient: str, message: str) -> str:
-    """Send a message to a named teammate or Main, or publish an announcement to everyone.
+    """Send a message to a named teammate or Lead, or publish an announcement to everyone.
 
     Named recipients receive the message and are woken or steered as needed.
     everyone publishes to the public board only: no agents receive it in their
@@ -108,7 +108,7 @@ class WithoutTeamCommunication(AgentMiddleware):
 @tool
 async def recruit_teammate(name: str, instructions: str) -> str:
     """Recruit a teammate by unique name and give them an assignment to start immediately."""
-    raise RuntimeError("Recruitment requires the Main agent's team middleware.")
+    raise RuntimeError("Recruitment requires the Lead agent's team middleware.")
 
 
 class TeamMiddleware(AsyncSubAgentMiddleware):

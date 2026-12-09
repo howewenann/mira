@@ -199,7 +199,7 @@ class InProcessAsyncTaskTransport:
             return 403, {"detail": "A matching initial recruitment is required."}
         # Wait for checkpoint/session setup so a setup failure can roll back the
         # recruitment. Shield setup to let rollback collect a connection even
-        # when Main is cancelled during SQLite initialization.
+        # when Lead is cancelled during SQLite initialization.
         thread.opening = asyncio.create_task(self._open(thread), context=Context())
         await asyncio.shield(thread.opening)
         if self._closed:
@@ -288,7 +288,7 @@ class InProcessAsyncTaskTransport:
             elif messages:
                 await session.prompt("", record_user=False, prepared_messages=list(messages), team_automatic=True)
             else:
-                await session.prompt(f"Your name is {member.name}.\nAssignment from Main: {member.instructions}",
+                await session.prompt(f"Your name is {member.name}.\nAssignment from Lead: {member.instructions}",
                                      team_automatic=True)
         except asyncio.CancelledError as exc:
             error = exc

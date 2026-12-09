@@ -121,8 +121,10 @@ History or the dock to resize them. The prompt contains Add file and a model
 alias dropdown; the footer reports the active model. See the
 [workspace guide](ui/textual/README.md) for navigation and the BTW preview.
 
-Select a teammate in the Team drawer or click its request notice to open its
-private Inspector. Use it to answer requests, steer, stop, or recover that teammate.
+In team mode, use `@Lead` or pick a teammate from the `@` suggestions. To
+reference a file with the same name, use a quoted reference such as
+`@"Developer"`. Select a teammate in the Team drawer or click its request
+notice to answer requests, steer, stop, or recover it in the private Inspector.
 
 ## Optional local tracing
 

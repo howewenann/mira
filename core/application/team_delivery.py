@@ -13,8 +13,8 @@ from uuid import uuid4
 
 from langchain_core.messages import BaseMessage, HumanMessage
 
-from agent.teams.mail import EVERYONE, MAIN, InboxEntry, TeamMail, TeamMessage
-from agent.teams.registry import ACTIVE
+from agent.teams.mail import EVERYONE, InboxEntry, TeamMail, TeamMessage
+from agent.teams.registry import ACTIVE, LEAD
 from agent.teams.transport import InProcessAsyncTaskTransport
 from core.interface.events import RuntimeEvent
 from session.context import append_event
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 
 class TeamDelivery:
-    """One event-loop owner for routing, the Main timer, and delivery receipts."""
+    """One event-loop owner for routing, the Lead timer, and delivery receipts."""
 
     def __init__(self, path: Path, open_teammate: Callable[[Teammate], Awaitable[MiraSession]]) -> None:
         self.path = path
@@ -66,7 +66,27 @@ class TeamDelivery:
             return {}
         if saved.get("version") != 1:
             raise ValueError("Unsupported team state version.")
+        _restore_team_identities(saved)
         return saved
+
+    def teammate_names(self) -> tuple[str, ...]:
+        return (LEAD, *(member.name for member in self.transport.recruited_members()))
+
+    def lead_status(self) -> str:
+        if self.main.runtime_state != "ready":
+            return self.main.runtime_state
+        if self.main.pending_recovery == "interaction":
+            return "waiting"
+        last_status = self._main_execution.get("status")
+        if last_status in {"error", "interrupted", "stopped"}:
+            return last_status
+        return "waiting_for_teammates" if self._waiting else "idle"
+
+    def recruitment_indices(self) -> dict[str, int]:
+        return {
+            **{member["id"]: member["recruitment_index"] for member in self._archived_members},
+            **{member.id: member.recruitment_index for member in self.transport.registry.members},
+        }
 
     async def restore(self, saved: dict) -> None:
         self.mail.restore(saved.get("mail", {}))
@@ -184,7 +204,7 @@ class TeamDelivery:
             self._published(mail)
         detail = ""
         if created and mail.state != "board-only":
-            if mail.recipient_key == MAIN:
+            if mail.recipient_key == LEAD:
                 self._main_stopped = False
             try:
                 self._dispatch(mail.recipient_key)
@@ -201,10 +221,10 @@ class TeamDelivery:
         targets = {}
         roster = {member.name.casefold(): member for member in self.transport.recruited_members()}
         for name in names:
-            if name == MAIN.casefold():
-                targets[MAIN] = MAIN
+            if name == LEAD.casefold():
+                targets[LEAD] = LEAD
             elif name == EVERYONE:
-                targets[MAIN] = MAIN
+                targets[LEAD] = LEAD
                 targets.update((member.id, member.name) for member in roster.values())
             elif member := roster.get(name):
                 targets[member.id] = member.name
@@ -212,20 +232,20 @@ class TeamDelivery:
                 raise ValueError(f"Unknown team recipient @{name}.")
 
         session = self.main
-        direct_main = MAIN in targets and session.runtime_state == "ready"
-        if MAIN in targets:
+        direct_main = LEAD in targets and session.runtime_state == "ready"
+        if LEAD in targets:
             if session.pending_recovery != "none":
-                raise RuntimeError("Recover Main's pending checkpoint before addressing Main.")
+                raise RuntimeError("Recover Lead's pending checkpoint before addressing Lead.")
             if (session._transitioning or session.application._runtime_transition or session.agent is None
                     or session.runtime_state not in {"ready", "running"}
                     or any(session.mode.get(flag) for flag in ("planning", "goal_staging"))):
-                raise RuntimeError("Main is unavailable for team messages right now.")
+                raise RuntimeError("Lead is unavailable for team messages right now.")
 
         mail = self.mail.commit_human(text, body, targets, everyone=EVERYONE in names)
         self._published(mail)
         self._armed = True
         for key in targets:
-            if key == MAIN:
+            if key == LEAD:
                 self._main_stopped = False
                 if direct_main:
                     self._cancel_main_timer()
@@ -241,9 +261,9 @@ class TeamDelivery:
         session = self.main
         if (self._closed or session.runtime_state != "ready" or session.pending_recovery != "none"
                 or session._transitioning or session.application._runtime_transition):
-            self._dispatch(MAIN, explicit=True)
+            self._dispatch(LEAD, explicit=True)
             return
-        batch = self.mail.pending(MAIN)
+        batch = self.mail.pending(LEAD)
         if not batch:
             return
         messages = tuple(mail.input() for mail in batch)
@@ -251,14 +271,14 @@ class TeamDelivery:
             self._accept_batch(batch, messages)
         except OSError:
             with suppress(OSError):
-                self.mail.settle(MAIN, failed=True)
+                self.mail.settle(LEAD, failed=True)
             raise
         await session.prompt(body, record_user=False, prepared_messages=list(messages))
 
     def execution(self, member: Teammate | None, runtime: Runtime | ToolRuntime) -> MiraSession | None:
         """Accept only the root graph of the recipient's current session turn."""
         session = self.transport.session(member) if member else self.main
-        key = member.id if member else MAIN
+        key = member.id if member else LEAD
         info = runtime.execution_info
         router = getattr(runtime.context, "steering", None)
         if (not self._closed and session is not None and session.runtime_state == "running" and info is not None
@@ -272,12 +292,12 @@ class TeamDelivery:
             router.suppressed_team_inputs = self.mail.suppressed_inputs
             return
         if session is self.main and (session.mode.get("planning") or session.mode.get("goal_staging")):
-            self._active.pop(MAIN, None)
+            self._active.pop(LEAD, None)
             return
-        key = session._team_member.id if session._team_member else MAIN
+        key = session._team_member.id if session._team_member else LEAD
         self._active[key] = router
         self.mail.bind_invocation(key, session.mode["turn_id"])
-        if key == MAIN:
+        if key == LEAD:
             self._cancel_main_timer()
         else:
             self.emit("member_changed", {"member_id": key})
@@ -286,7 +306,7 @@ class TeamDelivery:
     def turn_started(self, session: MiraSession, *, automatic: bool) -> None:
         if self._closed:
             return
-        key = session._team_member.id if session._team_member else MAIN
+        key = session._team_member.id if session._team_member else LEAD
         explicit = not automatic and not (session.mode.get("planning") or session.mode.get("goal_staging"))
         if explicit:
             self._armed = True
@@ -306,16 +326,16 @@ class TeamDelivery:
         self._cancel_main_timer()
 
     def main_abandoned(self, turn_id: str) -> None:
-        """Settle a discovered Main execution without scheduling a team wake."""
+        """Settle a discovered Lead execution without scheduling a team wake."""
         self.main_stopping()
         self._main_execution = {"turn_id": turn_id, "status": "stopped"}
         self.save()
 
     def turn_finished(self, session: MiraSession, final_text: str | None, error, *, automatic: bool) -> None:
-        key = session._team_member.id if session._team_member else MAIN
+        key = session._team_member.id if session._team_member else LEAD
         self._explicit_turns.discard(key)
         was_active = self._active.pop(key, None) is not None
-        if key == MAIN and self.enabled:
+        if key == LEAD and self.enabled:
             failed = automatic and not isinstance(error, asyncio.CancelledError) and session.recovery is None
             if self.mail.settle(key, failed=failed):
                 self._notice(None, "delivery_pending")
@@ -348,12 +368,12 @@ class TeamDelivery:
         self.main_available()
 
     def model_input(self, member: Teammate | None, messages: list[BaseMessage]) -> list[BaseMessage]:
-        return self.mail.model_input(member.id if member else MAIN, messages)
+        return self.mail.model_input(member.id if member else LEAD, messages)
 
     def _notice(self, member: Teammate | None, status: str) -> None:
         if self._closed:
             return
-        notice = {"member_id": member.id if member else None, "name": member.name if member else MAIN,
+        notice = {"member_id": member.id if member else None, "name": member.name if member else LEAD,
                   "status": status, "turn_id": member.turn_id if member else self.main.mode["turn_id"]}
         self._notices.append(notice)
         self.save()
@@ -378,7 +398,7 @@ class TeamDelivery:
     def roster(self) -> str:
         state = self.main.runtime_state if self.main is not None else "ready"
         roster = []
-        members = [(MAIN, MAIN, "idle" if state == "ready" else state)]
+        members = [(LEAD, LEAD, "idle" if state == "ready" else state)]
         members.extend((member.id, member.name, member.status) for member in self.transport.registry.members)
         for key, name, status in members:
             unread = self.mail.unread_count(key)
@@ -391,14 +411,14 @@ class TeamDelivery:
         router = self._active.get(key)
         inbox = router.inbox() if router is not None else None
         batch = self.mail.pending(key) if (explicit or key in self._explicit_turns) else self.mail.automatic_batch(key)
-        member = self.transport.registry.by_id(key) if key != MAIN else None
+        member = self.transport.registry.by_id(key) if key != LEAD else None
         if member is not None and member.status == "waiting":
             # Keep directed mail queued until the native interaction resumes.
             if explicit and inbox is not None and inbox.active:
                 self._explicit_turns.add(key)
             return
         if inbox is not None and inbox.active:
-            session = self.main if key == MAIN else self.transport.session(member)
+            session = self.main if key == LEAD else self.transport.session(member)
             if session is not None and session.runtime_state == "running":
                 for mail in batch:
                     receipt = inbox.enqueue(mail.input())
@@ -406,7 +426,7 @@ class TeamDelivery:
                         break
                     self.mail.accept(mail, receipt, invocation=session.mode["turn_id"])
                 return
-        if key == MAIN:
+        if key == LEAD:
             self.main_available()
         elif member is not None and batch:
             messages = tuple(mail.input() for mail in batch)
@@ -416,7 +436,7 @@ class TeamDelivery:
     def main_available(self) -> None:
         if (not self._main_ready() or self._main_timer is not None or self._main_job is not None):
             return
-        if self.mail.automatic_batch(MAIN):
+        if self.mail.automatic_batch(LEAD):
             # A single bounded window starts with the first idle report.
             self._main_timer = self._call_later(5.0, self._launch_main, True, context=Context())
         elif self._lifecycle_wake():
@@ -451,7 +471,7 @@ class TeamDelivery:
             # A user prompt can claim the session after the timer fires.
             if not self._main_ready():
                 return
-            batch = self.mail.automatic_batch(MAIN)
+            batch = self.mail.automatic_batch(LEAD)
             if batch and not coalesced:
                 # A report may have arrived after the all-idle timer was armed.
                 return
@@ -476,7 +496,7 @@ class TeamDelivery:
         except Exception:
             # The ordinary session path records execution failures. Preserve
             # unread mail for the next eligible turn without a retry loop.
-            if self.enabled and self.mail.settle(MAIN, failed=True):
+            if self.enabled and self.mail.settle(LEAD, failed=True):
                 self._notice(None, "delivery_pending")
         finally:
             self._main_job = None
@@ -534,3 +554,38 @@ class TeamDelivery:
         for router in self._active.values():
             router.suppressed_team_inputs = self.mail.suppressed_inputs
         self.begin_close()
+
+
+def _restore_team_identities(saved: dict) -> None:
+    """Normalize older metadata before it can build a registry or inbox."""
+    members = [item["member"] for item in saved.get("members", ())]
+    archived = saved.get("archived_members", ())
+    used_names = {member["name"].casefold() for member in (*archived, *members)}
+    names = {"Main": LEAD, LEAD: LEAD}
+    for group in (archived, members):
+        for index, member in enumerate(group):
+            member.setdefault("recruitment_index", index)
+            if member["name"].casefold() == LEAD.casefold():
+                number = 1
+                while (name := f"{member['name']}-{number}").casefold() in used_names:
+                    number += 1
+                member["name"] = name
+                used_names.add(name.casefold())
+            names[member["id"]] = member["name"]
+
+    for notice in saved.get("notices", ()):
+        key = notice["member_id"] or LEAD
+        notice["name"] = names.get(key, notice["name"])
+    for entry in saved.get("mail", {}).get("board", ()):
+        for role in ("sender", "recipient"):
+            field = f"{role}_key"
+            if entry[field] == "Main":
+                entry[field] = LEAD
+            entry[role] = names.get(entry[field], entry[role])
+        if deliveries := entry.get("deliveries"):
+            entry["deliveries"] = {
+                LEAD if key == "Main" else key: {**receipt, "recipient": names.get(key, receipt["recipient"])}
+                for key, receipt in deliveries.items()
+            }
+            if entry["recipient"] != EVERYONE:
+                entry["recipient"] = ", ".join(receipt["recipient"] for receipt in entry["deliveries"].values())

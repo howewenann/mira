@@ -13,6 +13,8 @@ from textual.widgets import Button, ContentSwitcher, Input
 from textual.worker import WorkerState
 
 from config.settings import set_tool_always_allow
+from agent.middleware.file_references import local_file_references
+from core.execution.recovery import interrupted_tool_warning
 from core.interface.events import RuntimeEvent
 from core.interface.requests import MCPElicitationRequest
 from session.context import append_event
@@ -25,8 +27,9 @@ from tests.test_textual_app import renderable_plain, wait_until
 from ui.textual.adapter import TextualFrontend
 from ui.textual.app import MiraApp
 from ui.textual.widgets import ChatLog, PromptBox, PromptPanel
+from ui.textual.widgets.autocomplete_input import AutocompleteInput, completion_fragment
 from ui.textual.widgets.inspector import Inspector
-from ui.textual.widgets.team import TeamActivity, TeamNotice, TeamRoster, TeamRosterItem
+from ui.textual.widgets.team import TEAM_PALETTE, TeamActivity, TeamNotice, TeamRoster, TeamRosterItem
 from ui.textual.widgets.workspace import Workspace
 
 
@@ -48,10 +51,67 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
         app.action_focus_prompt()
         prompt.value = text + " " if text.startswith("/") else text
         await self.until(lambda: prompt.has_focus)
+        if completion_fragment(prompt.value, len(prompt.value)) is not None:
+            # Submit verbatim even when the final token opens @ autocomplete.
+            await pilot.pause()
+            await pilot.press("escape")
         await pilot.press("enter")
 
     async def until(self, predicate):
         await wait_until(predicate, timeout=15)
+
+    async def test_team_completions_follow_live_sessions_and_address_collisions(self):
+        async def script(messages):
+            if inputs(messages)[-1] == "Hire" and "dev" not in results(messages):
+                return answer("", recruit("Developer", "dev"))
+            return answer("Done")
+
+        app, owner = await self.launch(script)
+        (app.workspace / "Developer").write_text("Local file", encoding="utf-8")
+        async with app.run_test(size=(124, 40)) as pilot:
+            await self.submit(app, pilot, "/team")
+            await self.until(lambda: owner.team_enabled)
+            await self.submit(app, pilot, "Hire")
+            await self.until(lambda: not app.busy and owner.team_recipient_names() == ("Lead", "Developer"))
+            completion = app.query_one(AutocompleteInput)
+            prompt = app.query_one("#prompt", PromptBox)
+            app.action_focus_prompt()
+            for query in ("dev", "Dev", "DEV"):
+                prompt.value = f"@{query}"
+                await self.until(lambda: {item.kind for item in completion.items} >= {"team", "file"})
+                self.assertEqual([item.display for item in completion.items[:2]], ["Developer", "Developer"])
+            await pilot.press("enter")
+            self.assertEqual(prompt.value, "@Developer")
+            prompt.value += " Please review"
+            await pilot.press("enter")
+            await self.until(lambda: bool(owner.team_snapshot()["board"]))
+            self.assertEqual(owner.team_snapshot()["board"][0]["recipient"], "Developer")
+
+            prompt.value = "@DEV"
+            await self.until(lambda: len(completion.items) >= 2)
+            await pilot.press("down", "enter")
+            self.assertEqual(prompt.value, '@"Developer"')
+            self.assertEqual(local_file_references(prompt.value), ["/Developer"])
+            self.assertEqual(owner.route_team_prompt(prompt.value + " read this"), (False, None))
+            self.assertEqual(owner.route_team_prompt("@./Developer read this"), (False, None))
+            self.assertEqual(owner.route_team_prompt("@unmatched_file review this"), (False, None))
+
+            prompt.value = ""
+            await pilot.pause()
+            prompt.value = "@DEV"
+            await self.until(lambda: any(item.kind == "team" for item in completion.items))
+            await pilot.click("#new-chat")
+            await self.until(lambda: app.core_session is not owner)
+            self.assertFalse(any(item.kind == "team" for item in completion.items))
+            app._activate_core_session(owner)
+            prompt.value = "@LEAD @DEV"
+            await self.until(lambda: {item.kind for item in completion.items} >= {"team", "file"})
+            await self.submit(app, pilot, "/team")
+            await self.until(lambda: not owner.team_enabled)
+            app.action_focus_prompt()
+            prompt.value = "@DEV"
+            await self.until(lambda: any(item.kind == "file" for item in completion.items))
+            self.assertFalse(any(item.kind == "team" for item in completion.items))
 
     @staticmethod
     def bubbles(app):
@@ -61,7 +121,13 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     def labels(app):
         roster = app.query_one(TeamRoster)
-        return {row.member_id: renderable_plain(row.label) for row in roster.query(TeamRosterItem) if row.display}
+        return {
+            row.member_id: renderable_plain(row.label) if row.disabled else "\n".join((
+                renderable_plain(row.label) + renderable_plain(row.unread),
+                renderable_plain(row.execution), renderable_plain(row.health),
+            ))
+            for row in roster.query(TeamRosterItem) if row.display
+        }
 
     async def open_member(self, app, pilot, member_id):
         roster = app.query_one(TeamRoster)
@@ -134,12 +200,12 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
                 return answer("PRIVATE REVIEW RESPONSE")
             if "hire-d" not in tools:
                 return answer("", recruit("Developer", "hire-d"), recruit("Reviewer", "hire-r"))
-            if prompts[-1] == "Ask Main too" and "main-question" not in tools:
+            if prompts[-1] == "Ask Lead too" and "main-question" not in tools:
                 return answer("", {"name": "ask_user", "id": "main-question",
-                                   "args": {"question": "Main question", "options": ["Yes", "No"]}})
+                                   "args": {"question": "Lead question", "options": ["Yes", "No"]}})
             if "main-question" in tools:
-                seen["Main"] = messages
-            return answer("Main continued.")
+                seen["Lead"] = messages
+            return answer("Lead continued.")
 
         app, main = await self.launch(script)
         async with app.run_test(size=(150, 47)) as pilot:
@@ -189,14 +255,14 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(developer.run_id, developer_run)
             self.assertNotIn("PRIVATE STEERING", repr(main.record["events"]))
 
-            # Main can open and answer its own native request while both peer requests wait.
-            await self.submit(app, pilot, "Ask Main too")
+            # Lead can open and answer its own native request while both peer requests wait.
+            await self.submit(app, pilot, "Ask Lead too")
             main_panel = app.query_one("#prompt-panel", PromptPanel)
             await self.until(lambda: main_panel.active and bool(main_panel.query("#prompt-choice-0")))
             self.assertEqual(len(main.team_pending_requests()), 2)
             await self.press_button(pilot, main_panel.query_one("#prompt-choice-0"))
-            await self.until(lambda: not app.busy and "Main" in seen)
-            self.assertIn("Yes", str(results(seen["Main"])["main-question"].content))
+            await self.until(lambda: not app.busy and "Lead" in seen)
+            self.assertIn("Yes", str(results(seen["Lead"])["main-question"].content))
 
             # Closing hides the presentation only. Click the public status to open the other request.
             inspector.post_message(Inspector.Closed())
@@ -239,7 +305,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any(text.endswith("PRIVATE STEERING SECOND") for text in developer_inputs))
             self.assertFalse(any("PRIVATE STEERING TO CANCEL" in text for text in developer_inputs))
             self.assertTrue(any(text.endswith("Keep the original assignment") for text in developer_inputs))
-            self.assertFalse(any("PRIVATE STEERING" in text for name in ("Main", "Reviewer") for text in inputs(seen[name])))
+            self.assertFalse(any("PRIVATE STEERING" in text for name in ("Lead", "Reviewer") for text in inputs(seen[name])))
             self.assertIn("PRIVATE FILE BODY", (app.application.workspace / "team-test.txt").read_text())
             self.assertTrue(any(block["name"] == "write_file" and block["terminal"]
                                 for block in log._tool_blocks.values()))
@@ -275,9 +341,9 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
                 return answer(f"PRIVATE RESULT FOR {name}")
             if "a" not in tools:
                 return answer("", recruit("Developer", "a"), recruit("Reviewer", "b"))
-            if prompts[-1] == "Block Main":
+            if prompts[-1] == "Block Lead":
                 await asyncio.Future()
-            return answer("Main continued.")
+            return answer("Lead continued.")
 
         app, main = await self.launch(script)
         async with app.run_test(size=(144, 42)) as pilot:
@@ -293,11 +359,11 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             old_dev = developer_session.frontend.pending
             old_review = reviewer_session.frontend.pending
             inspector = await self.open_member(app, pilot, developer.id)
-            await self.submit(app, pilot, "Block Main")
+            await self.submit(app, pilot, "Block Lead")
             await self.until(lambda: main.runtime_state == "running" and app.busy)
             app._cancel_turn()
             await self.until(lambda: not app.busy and len(main.team_pending_requests()) == 2)
-            # Cancelled Main has its own incomplete operation. Use the teammate
+            # Cancelled Lead has its own incomplete operation. Use the teammate
             # controls while the independent checkpoint remains untouched.
             await self.open_member(app, pilot, developer.id)
             stop = await self.teammate_action(inspector)
@@ -346,15 +412,15 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
                                    "args": {"question": "PRIVATE QUESTION", "options": ["A", "B"]}})
             if "a" not in tools and prompts[-1] == "Recruit":
                 return answer("", recruit("Developer", "a"))
-            if any("Wake the owning Main" in text for text in prompts):
+            if any("Wake the owning Lead" in text for text in prompts):
                 if "background" not in tools:
                     wake_started.set()
                     await ask_main.wait()
                     return answer("", {"name": "ask_user", "id": "background",
-                                       "args": {"question": "Owning Main question", "options": ["A", "B"]}})
+                                       "args": {"question": "Owning Lead question", "options": ["A", "B"]}})
                 resumed.set()
                 await finish_main.wait()
-                return answer("Owning Main finished")
+                return answer("Owning Lead finished")
             return answer("Other chat")
 
         app, main = await self.launch(script)
@@ -371,7 +437,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             await pilot.click("#new-chat")
             await self.until(lambda: app.core_session is not main)
             other = app.core_session
-            main._team_delivery.send(developer, developer.turn_id, "Main", "Wake the owning Main")
+            main._team_delivery.send(developer, developer.turn_id, "Lead", "Wake the owning Lead")
             clock.fire(5)
             await bounded(wake_started.wait())
             await app._load_session(main.id)
@@ -394,12 +460,12 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(peer.frontend.pending.id, pending.id)
             await self.submit(app, pilot, "Other user message")
             await self.until(lambda: not app.busy)
-            self.assertNotIn("Owning Main", repr(app.core_session.record["events"]))
+            self.assertNotIn("Owning Lead", repr(app.core_session.record["events"]))
 
             await app._load_session(main.id)
             main_panel = app.query_one("#prompt-panel", PromptPanel)
             await self.until(lambda: main_panel.active and bool(main_panel.query("#prompt-choice-0")))
-            self.assertEqual(renderable_plain(main_panel.query_one("#prompt-panel-message")), "Owning Main question")
+            self.assertEqual(renderable_plain(main_panel.query_one("#prompt-panel-message")), "Owning Lead question")
             await self.press_button(pilot, main_panel.query_one("#prompt-choice-0"))
             await bounded(resumed.wait())
             await app._load_session(other.id)
@@ -407,7 +473,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             await self.until(lambda: main.runtime_state == "ready")
             self.assertFalse(app.busy)
             self.assertFalse(app.query_one("#prompt", PromptBox).disabled)
-            self.assertNotIn("Owning Main", repr(app.core_session.record["events"]))
+            self.assertNotIn("Owning Lead", repr(app.core_session.record["events"]))
             await app._load_session(main.id)
             self.assertFalse(app.busy)
             self.assertFalse(app.query_one("#prompt", PromptBox).running)
@@ -432,7 +498,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
                 return answer("", {"name": artifact_tools[name], "id": "show", "args": {}})
             if "hire-dev" not in results(messages):
                 return answer("", recruit("Developer", "hire-dev"), recruit("Reviewer", "hire-reviewer"))
-            return answer("Main is ready.")
+            return answer("Lead is ready.")
 
         app, main = await self.launch(script)
         async with app.run_test(size=(110, 34)) as pilot:
@@ -507,7 +573,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
                 return answer("PRIVATE CHECKPOINT RESULT")
             if "a" not in tools:
                 return answer("", recruit("Developer", "a"))
-            return answer("Main finished.")
+            return answer("Lead finished.")
 
         app, main = await self.launch(script)
         async with app.run_test(size=(144, 45)) as pilot:
@@ -582,7 +648,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
                 return answer("PRIVATE CONTINUED RESPONSE")
             if "a" not in tools:
                 return answer("", recruit("Developer", "a"))
-            return answer("Main finished.")
+            return answer("Lead finished.")
 
         app, main = await self.launch(script)
         async with app.run_test(size=(146, 43)) as pilot:
@@ -608,7 +674,8 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(inspector.teammate.turn_id, turn_id)
             await self.press_button(pilot, await self.teammate_action(inspector))
             await self.until(lambda: inspector.teammate.recovery == "incomplete")
-            self.assertIn("possible side effects", renderable_plain(inspector.query_one("#teammate-inspector-status")))
+            self.assertIn(interrupted_tool_warning(resume="Continue", abandon="Recover"),
+                          renderable_plain(inspector.query_one("#teammate-inspector-status")))
             self.assertEqual(main.runtime_state, "ready")
             self.assertEqual(inspector.teammate.status, "stopped")
             self.assertNotIn("PRIVATE STEERING", repr(main.record["events"]))
@@ -639,7 +706,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
                                    "args": {"question": "PRIVATE QUESTION", "options": ["One", "Two"]}})
             if "a" not in results(messages):
                 return answer("", recruit("Developer", "a"), recruit("Reviewer", "b"))
-            return answer("Main finished")
+            return answer("Lead finished")
 
         app, main = await self.launch(script)
         async with app.run_test(size=(148, 44)) as pilot:
@@ -678,6 +745,8 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(child.pending_recovery, "abandon")
             inspector.refresh_teammate()
             await self.until(lambda: inspector.teammate.recovery == "abandon" and inspector._teammate_recover is not None)
+            self.assertIsNone(inspector._teammate_action)
+            self.assertNotIn("Continue", renderable_plain(inspector.query_one("#teammate-inspector-status")))
             await self.press_button(pilot, inspector._teammate_recover)
             await self.until(lambda: developer.status == "idle" and inspector.teammate.recovery == "none")
             self.assertEqual(len(model_inputs), before_count)
@@ -721,11 +790,13 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             log = app.query_one(ChatLog)
             await self.submit(app, pilot, "Rejected instruction")
             await self.until(lambda: not app.busy and any(
-                "error: The previous operation" in renderable_plain(child) for child in log.children
+                child.border_title == "error" and interrupted_tool_warning() in renderable_plain(child)
+                for child in log.children
             ))
             self.assertEqual(calls, ["Provider failure"])
             output = "\n".join(renderable_plain(child) for child in log.children)
-            self.assertEqual(output.count("Interrupted execution detected"), 1)
+            warning = [child for child in log.children if child.border_title == "warning"]
+            self.assertEqual(sum(interrupted_tool_warning() in renderable_plain(child) for child in warning), 1)
             await self.submit(app, pilot, "/recover")
             await self.until(lambda: not app.busy and main.pending_recovery == "none")
             output = "\n".join(renderable_plain(child) for child in log.children)
@@ -749,10 +820,10 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
                 return answer("PRIVATE DEVELOPER FINAL")
             if prompts[-1] == "Recruit while I continue" and "hire" not in results(messages):
                 return answer("", recruit("Developer", "hire"))
-            if prompts[-1] == "Hold Main":
+            if prompts[-1] == "Hold Lead":
                 main_working.set()
                 await release_main.wait()
-            return answer("Main is available")
+            return answer("Lead is available")
 
         app, main = await self.launch(script)
         async with app.run_test(size=(132, 37)) as pilot:
@@ -761,7 +832,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             await self.submit(app, pilot, "/team")
             await self.until(lambda: main.team_enabled and app.sidebar_kind == "team")
             self.assertEqual(calls, ["My existing conversation"])
-            self.assertEqual(set(self.labels(app)), {"Main"})
+            self.assertEqual(set(self.labels(app)), {"Lead"})
             chat = app.query_one(ChatLog)
             self.assertTrue(any(renderable_plain(w) == "My existing conversation" for w in chat.query(".user")))
             self.assertLess(app.query_one(TeamRoster).region.x, chat.region.x)
@@ -779,12 +850,10 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             await self.until(lambda: not app.busy)
             member, = main.team_snapshot()["members"]
             teammate_session = main._team.session(main._team.registry.by_id(member["id"]))
-            await self.until(lambda: self.labels(app).get(member["id"]) == "Developer · running")
-            row = self.labels(app)[member["id"]]
-            self.assertEqual(row, "Developer · running")
+            await self.until(lambda: self.labels(app).get(member["id"]) == "Developer\nRunning\nHealthy")
             activity = app.query_one(TeamActivity)
             self.assertTrue(activity.display)
-            self.assertIn("Developer is working", renderable_plain(activity))
+            self.assertIn("Developer is running", renderable_plain(activity))
             self.assertLess(activity.region.y, app.query_one("#prompt").region.y)
             first_frame = activity._frame
             await self.until(lambda: activity._frame != first_frame)
@@ -797,12 +866,12 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(main.team_snapshot()["members"][0]["id"], member["id"])
             self.assertEqual(main.team_snapshot()["members"][0]["status"], "running")
 
-            await self.submit(app, pilot, "Hold Main")
+            await self.submit(app, pilot, "Hold Lead")
             await asyncio.wait_for(main_working.wait(), 15)
             with patch.object(app, "notify", wraps=app.notify) as notify:
                 await self.submit(app, pilot, "/team")
                 await self.until(lambda: notify.called)
-                self.assertIn("Main must be idle", notify.call_args.args[0])
+                self.assertIn("Lead must be idle", notify.call_args.args[0])
                 self.assertTrue(main.team_enabled)
                 self.assertEqual(main.runtime_state, "running")
             release_main.set()
@@ -843,7 +912,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             seen = results(messages)
             if prompts[0].startswith("Your name is Developer"):
                 if "peer" not in seen:
-                    return answer("", send("Reviewer", "@Main is incidental; @reviewer, see the code.", "peer"))
+                    return answer("", send("Reviewer", "@Lead is incidental; @reviewer, see the code.", "peer"))
                 return answer("PRIVATE DEVELOPER FINAL")
             if prompts[0].startswith("Your name is Reviewer"):
                 return answer("PRIVATE REVIEWER FINAL")
@@ -875,8 +944,23 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(board), 2)
             self.assertEqual(board[0]["state"], "board-only")
             self.assertEqual(board[1]["recipient"], "Reviewer")
-            self.assertEqual(board[1]["content"], "@Main is incidental; @reviewer, see the code.")
-            self.assertEqual([b.border_title for b in self.bubbles(app)], ["Main", "Developer"])
+            self.assertEqual(board[1]["content"], "@Lead is incidental; @reviewer, see the code.")
+            self.assertEqual([b.border_title for b in self.bubbles(app)], ["Lead", "Developer"])
+            announcement, report = self.bubbles(app)
+            self.assertIsNone(announcement.tooltip)
+            self.assertEqual(report.tooltip.plain, "Reviewer: presented")
+            self.assertEqual(announcement.styles.border_title_color.hex, "#5BB8B1")
+            developer_color = TEAM_PALETTE[developer["recruitment_index"]]
+            self.assertEqual(report.styles.border_title_color.hex, developer_color)
+            self.assertEqual([(report.text[span.start:span.end], span.style) for span in report.renderable.spans],
+                             [("@Lead", "#6CB6FF"), ("@reviewer", "#6CB6FF")])
+            report.toggle_display()
+            await self.until(lambda: bool(report.query_one("MarkdownParagraph").content.spans))
+            paragraph = report.query_one("MarkdownParagraph")
+            self.assertEqual([(paragraph.content.plain[span.start:span.end], str(span.style))
+                              for span in paragraph.content.spans],
+                             [("@Lead", "#6CB6FF"), ("@reviewer", "#6CB6FF")])
+            report.toggle_display()
             self.assertEqual([renderable_plain(b) for b in self.bubbles(app)],
                              ["@everyone @everyonex An announcement @Developer", board[1]["content"]])
             self.assertFalse(any("An announcement" in message.content
@@ -906,7 +990,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
 
             await self.submit(app, pilot, "@Developer @Reviewer compare notes")
             await self.until(lambda: len(self.bubbles(app)) == 4)
-            await self.submit(app, pilot, "@Main @Reviewer check all requirements")
+            await self.submit(app, pilot, "@lEaD @Reviewer check all requirements")
             await self.until(lambda: len(self.bubbles(app)) == 5 and not app.busy)
             await self.submit(app, pilot, "@everyone final instruction")
             await self.until(lambda: len(self.bubbles(app)) == 6 and not app.busy)
@@ -914,7 +998,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
                                          for state in entry["deliveries"].values()))
             self.assertFalse(any(timer.when() == 5 and not timer.cancelled() for timer in clock.calls))
             expected = [{developer["id"]}, {developer["id"], reviewer["id"]},
-                        {"Main", reviewer["id"]}, {"Main", developer["id"], reviewer["id"]}]
+                        {"Lead", reviewer["id"]}, {"Lead", developer["id"], reviewer["id"]}]
             board = main.team_snapshot()["board"]
             self.assertEqual([set(entry["deliveries"]) for entry in board[2:]], expected)
             human_mail = [msg for _, messages in model_calls for msg in messages
@@ -959,9 +1043,10 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             reopened = await application.open_session(main.id)
             app._activate_core_session(reopened)
             await pilot.pause()
-            self.assertEqual(set(self.labels(app)), {"Main", developer["id"], reviewer["id"]})
+            self.assertEqual(set(self.labels(app)), {"Lead", developer["id"], reviewer["id"]})
             self.assertEqual([b.team_message_id for b in self.bubbles(app)],
                              [entry["id"] for entry in reopened.team_snapshot()["board"]])
+            self.assertEqual(self.bubbles(app)[1].styles.border_title_color.hex, developer_color)
             prompts = [renderable_plain(widget) for widget in app.query_one(ChatLog).query(".user")]
             self.assertEqual(prompts.count("Ordinary NO_UPDATE"), 1)
             self.assertEqual(prompts.count(single), 1)
@@ -976,7 +1061,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
                                  for widget in app.query_one(ChatLog).query(".assistant")), 2)
             await self.submit(app, pilot, "/team")
             await self.until(lambda: reopened.team_enabled)
-            self.assertEqual(set(self.labels(app)), {"Main"})
+            self.assertEqual(set(self.labels(app)), {"Lead"})
             self.assertEqual(len(self.bubbles(app)), 7)
             self.assertTrue(all(entry["historical"] for entry in reopened.team_snapshot()["board"]))
             saved = json.loads(reopened._team_delivery.path.read_text(encoding="utf-8"))
@@ -987,15 +1072,15 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all("text" not in event for event in human_refs))
 
     async def test_addressed_steering_uses_existing_invocations_and_independent_receipts(self):
-        started = {name: asyncio.Event() for name in ("Main", "Developer", "Reviewer")}
+        started = {name: asyncio.Event() for name in ("Lead", "Developer", "Reviewer")}
         release = {name: asyncio.Event() for name in started}
 
         async def script(messages):
             prompts = inputs(messages)
             name = (prompts[0].splitlines()[0][len("Your name is "):-1]
-                    if prompts[0].startswith("Your name is ") else "Main")
+                    if prompts[0].startswith("Your name is ") else "Lead")
             tool_results = results(messages)
-            if name == "Main" and "Concurrent work" in prompts and "hire-d" not in tool_results:
+            if name == "Lead" and "Concurrent work" in prompts and "hire-d" not in tool_results:
                 return answer("", recruit("Developer", "hire-d"), recruit("Reviewer", "hire-r"))
             if "read" not in tool_results:
                 started[name].set()
@@ -1013,24 +1098,23 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             developer = members["Developer"]["id"]
             turn_id = main.mode["turn_id"]
             activity = app.query_one(TeamActivity)
-            await self.until(lambda: set(activity.working) == {"Developer", "Reviewer"})
-            self.assertEqual(set(activity.working), {"Developer", "Reviewer"})
-            self.assertIn("are working", renderable_plain(activity))
-            await self.submit(app, pilot, "@Main @Developer Use the same working context")
+            await self.until(lambda: set(activity.running) == {"Developer", "Reviewer"})
+            self.assertIn("are running", renderable_plain(activity))
+            await self.submit(app, pilot, "@Lead @Developer Use the same working context")
             await self.until(lambda: len(main.team_snapshot()["board"]) == 1)
             self.assertEqual(len(self.bubbles(app)), 1)
             mail = main._team_delivery.mail.board[0]
             self.assertEqual({key: delivery.state for key, delivery in mail.deliveries.items()},
-                             {"Main": "accepted", developer: "accepted"})
-            self.assertEqual(mail.deliveries["Main"].invocation, turn_id)
+                             {"Lead": "accepted", developer: "accepted"})
+            self.assertEqual(mail.deliveries["Lead"].invocation, turn_id)
             release["Developer"].set()
             await self.until(lambda: mail.deliveries[developer].state == "presented")
-            self.assertEqual(mail.deliveries["Main"].state, "accepted")
-            await self.until(lambda: self.bubbles(app)[0].tooltip.plain == "Main: accepted, Developer: presented")
-            release["Main"].set()
+            self.assertEqual(mail.deliveries["Lead"].state, "accepted")
+            await self.until(lambda: self.bubbles(app)[0].tooltip.plain == "Lead: accepted, Developer: presented")
+            release["Lead"].set()
             release["Reviewer"].set()
             await self.until(lambda: not app.busy and not activity.display)
-            self.assertEqual(mail.deliveries["Main"].state, "presented")
+            self.assertEqual(mail.deliveries["Lead"].state, "presented")
             self.assertEqual(main.mode["turn_id"], turn_id)
             checkpoint = (await state(main))["messages"]
             self.assertTrue(any(message.content == "Concurrent work" for message in checkpoint))
@@ -1047,7 +1131,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("PRIVATE PROVIDER ERROR")
             if "hire-a" not in results(messages):
                 return answer("", recruit("Developer", "hire-a"), recruit("Reviewer", "hire-b"))
-            return answer("Main finished")
+            return answer("Lead finished")
 
         app, main = await self.launch(script)
         async with app.run_test(size=(132, 37)) as pilot:
@@ -1055,14 +1139,14 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             await self.until(lambda: main.team_enabled)
             main._team_delivery._call_later = ManualTimer().call_later
             await self.submit(app, pilot, "Start work with two teammates")
-            await self.until(lambda: not app.busy and "Developer · waiting for input" in self.labels(app).values()
-                             and "Reviewer · error · recovery pending" in self.labels(app).values())
+            await self.until(lambda: not app.busy and "Developer\nWaiting for input\nHealthy" in self.labels(app).values()
+                             and "Reviewer\nFailed\nRecovery pending" in self.labels(app).values())
             self.assertFalse(app.query_one(TeamActivity).display)
             self.assertFalse(app.query_one(PromptPanel).active)
             transcript = [renderable_plain(widget) for widget in app.query_one(ChatLog).query(".message")]
             self.assertFalse(any("PRIVATE" in text for text in transcript))
             await self.submit(app, pilot, "@Developer Follow up after the question")
-            await self.until(lambda: "Developer · waiting for input · 1 unread" in self.labels(app).values())
+            await self.until(lambda: "Developer · 1 unread\nWaiting for input\nHealthy" in self.labels(app).values())
             entry, = main.team_snapshot()["board"]
             delivery, = entry["deliveries"].values()
             self.assertEqual(delivery["state"], "pending")

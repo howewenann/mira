@@ -21,6 +21,7 @@ from textual.events import Key
 from textual.reactive import reactive
 from textual.widgets import Button, ContentSwitcher, DirectoryTree, ListView, Static
 
+from core.execution.recovery import interrupted_tool_warning
 from mira.api import LaunchOptions, RuntimeSnapshot, SessionSnapshot
 from mira.settings import (
     EXECUTE_TOOL,
@@ -209,7 +210,7 @@ class MiraApp(PromptInteractions, App[None]):
                 yield Button("➕", id="new-chat", tooltip="New Chat")
                 yield Button("💬", id="rail-chat", tooltip="Chat History")
                 yield Button(DirectoryTree.ICON_NODE.strip(), id="rail-files", tooltip="File Explorer")
-                yield Button("●●", id="rail-team", tooltip="Team")
+                yield Button("👥", id="rail-team", tooltip="Team")
                 yield Static("", id="rail-space")
                 # The spanner is a single code point. Avoid emoji variation selectors
                 # in rail icons. Textual and Windows terminals can disagree on cell
@@ -219,7 +220,7 @@ class MiraApp(PromptInteractions, App[None]):
             with Vertical(id="session-sidebar"):
                 with Horizontal(id="session-sidebar-header"):
                     yield Static("HISTORY", id="session-sidebar-title")
-                    yield Button("×", id="history-collapse", tooltip="Collapse sidebar")
+                    yield Button("×", id="history-collapse")
                 with ContentSwitcher(initial="history-panel", id="sidebar-content"):
                     with Vertical(id="history-panel"):
                         yield SessionHistory(id="sessions")
@@ -834,7 +835,7 @@ class MiraApp(PromptInteractions, App[None]):
         try:
             if not session.team_enabled:
                 if self.busy:
-                    raise RuntimeError("Only an idle Main session can enable a team.")
+                    raise RuntimeError("Only an idle Lead session can enable a team.")
                 await session.enable_team()
                 if session is self.core_session:
                     self.sidebar_kind = "team"
@@ -843,7 +844,7 @@ class MiraApp(PromptInteractions, App[None]):
             else:
                 confirm = session.team_disband_needs_confirmation()
                 if self.busy:
-                    raise RuntimeError("Main must be idle before disbanding the team.")
+                    raise RuntimeError("Lead must be idle before disbanding the team.")
                 if confirm:
                     answer = await self.foreground_interrupt(lambda: self._prompt_choice(
                         "Disband Team?",
@@ -1056,6 +1057,7 @@ class MiraApp(PromptInteractions, App[None]):
         return snapshot
 
     def _activate_core_session(self, core_session: MiraSession) -> None:
+        self.query_one(AutocompleteInput).dismiss()
         self.core_session = core_session
         self._team_background_turn = core_session.team_background_turn
         snapshot = self._refresh_session_view(full=True)
@@ -1082,8 +1084,7 @@ class MiraApp(PromptInteractions, App[None]):
             return pending
         self._recovery_warning = key
         if pending == "incomplete":
-            message = ("Interrupted execution detected. Type /continue to resume or /recover to abandon the "
-                       "unfinished execution. External side effects may already have occurred.")
+            message = interrupted_tool_warning()
         elif pending == "interaction":
             message = ("A saved request is waiting. Answer it or use /recover once the execution has stopped. "
                        "Completed actions will not be undone.")
@@ -2163,11 +2164,18 @@ class MiraApp(PromptInteractions, App[None]):
             team = self.core_session.team_snapshot(include_board=False)
         enabled = bool(team.get("enabled"))
         members = (*team["members"], *team.get("recruiting", ())) if enabled else ()
-        roster = (team["main"], *members) if enabled else ()
+        chat = self.query_one(ChatLog)
+        roster = ()
+        if enabled:
+            lead = team["lead"]
+            if lead["status"] == "running" and chat.activity_is_waiting:
+                lead = {**lead, "status": "waiting"}
+            roster = (lead, *members)
         self.query_one(TeamRoster).reconcile(roster, owner_id=self.core_session.id if self.core_session else "")
         self.query_one(TeamActivity).reconcile(members)
-        self.query_one(ChatLog).team_enabled = enabled
-        self.query_one(AutocompleteInput).team_addressing = enabled
+        chat.team_enabled = enabled
+        recipients = self.core_session.team_recipient_names() if enabled else ()
+        self.query_one(AutocompleteInput).set_team_members(recipients)
 
     def team_changed(self, event: RuntimeEvent) -> None:
         if self.core_session is None or event.session_id != self.core_session.id:

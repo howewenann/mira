@@ -28,6 +28,61 @@ from tests.test_team_communication import ManualTimer, bounded, inputs, results,
 class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
     start = teams.TeamTests.start
 
+    async def test_legacy_owner_and_teammate_named_lead_restore_as_distinct_identities(self):
+        async def script(messages):
+            if inputs(messages)[-1] == "Hire" and "recruit" not in results(messages):
+                return answer("", recruit("Developer", "recruit"))
+            return answer("Done")
+
+        app = await self.start(script)
+        owner = await app._open_team_session()
+        delivery = owner._team_delivery
+        delivery._call_later = ManualTimer().call_later
+        await bounded(owner.prompt("Hire"))
+        member, = delivery.transport.recruited_members()
+        await bounded(delivery.transport._threads[member.thread_id].job)
+        delivery.send(member, "report", "Lead", "Pending report")
+        report, = delivery.mail.board
+        receipt = report.input().id
+        delivery.mail.accept(report, receipt, invocation="previous-turn")
+        delivery.mail.commit_human("@Lead @Developer Follow up", "Follow up",
+                                   {"Lead": "Lead", member.id: member.name}, everyone=False)
+        await owner.close()
+
+        saved = json.loads(delivery.path.read_text(encoding="utf-8"))
+        legacy_member = saved["members"][0]["member"]
+        legacy_member["name"] = "Lead"
+        legacy_member.pop("recruitment_index")
+        legacy_report, legacy_human = saved["mail"]["board"]
+        legacy_report.update(sender="Lead", recipient="Main", recipient_key="Main")
+        receipts = legacy_human["deliveries"]
+        receipts["Main"] = receipts.pop("Lead")
+        receipts["Main"]["recipient"] = "Main"
+        receipts[member.id]["recipient"] = "Lead"
+        legacy_human["recipient"] = "Main, Lead"
+        delivery.path.write_text(json.dumps(saved), encoding="utf-8")
+
+        reopened = await app.open_session(owner.id)
+        snapshot = reopened.team_snapshot()
+        restored, = snapshot["members"]
+        self.assertEqual((snapshot["lead"]["id"], snapshot["lead"]["name"]), ("Lead", "Lead"))
+        self.assertEqual((restored["id"], restored["name"], restored["session_id"], restored["recruitment_index"]),
+                         (member.id, "Lead-1", member.session_id, 0))
+        self.assertEqual(reopened.route_team_prompt("@Main Follow up"), (False, None))
+        self.assertEqual(reopened.team_recipient_names(), ("Lead", "Lead-1"))
+        actual_report, actual_human = reopened._team_delivery.mail.board
+        self.assertEqual((actual_report.id, actual_report.sender, actual_report.recipient_key, actual_report.receipt),
+                         (report.id, "Lead-1", "Lead", receipt))
+        self.assertEqual({key: value.recipient for key, value in actual_human.deliveries.items()},
+                         {"Lead": "Lead", member.id: "Lead-1"})
+        self.assertEqual([entry.id for entry in reopened._team_delivery.mail.pending("Lead")],
+                         [report.id, actual_human.id])
+        self.assertEqual(reopened._team_delivery.mail.pending("Main"), [])
+        self.assertIn("Done", repr(await state(reopened._team.session(reopened._team.registry.resolve("Lead-1")))))
+        canonical = json.loads(delivery.path.read_text(encoding="utf-8"))
+        self.assertEqual(canonical["members"][0]["member"]["name"], "Lead-1")
+        self.assertEqual(set(canonical["mail"]["board"][1]["deliveries"]), {"Lead", member.id})
+
     async def restart(self, app):
         await app.shutdown()
         fresh = await MiraApplication.start(workspace=app.workspace, config=app.config, frontend=teams.Frontend())
@@ -150,10 +205,10 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 return answer("Worker finished")
             if "hire" not in results(messages):
                 return answer("", recruit("Ada", "hire"))
-            if any("Wake Main" in prompt for prompt in prompts):
+            if any("Wake Lead" in prompt for prompt in prompts):
                 waking.set()
                 await finish_wake.wait()
-            return answer("Main finished")
+            return answer("Lead finished")
 
         app = await self.start(script)
         main = await app._open_team_session()
@@ -168,7 +223,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         async def assert_disband_rejected():
             saved = delivery.path.read_bytes()
-            with self.assertRaisesRegex(RuntimeError, "Main must be idle"):
+            with self.assertRaisesRegex(RuntimeError, "Lead must be idle"):
                 await main.disband_team()
             self.assertIs(main.agent, graph)
             self.assertIs(main._team, transport)
@@ -182,13 +237,13 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(turn.cancelling())
             finally:
                 finish_provisioning.set()
-            self.assertEqual((await bounded(turn)).final_text, "Main finished")
+            self.assertEqual((await bounded(turn)).final_text, "Lead finished")
 
         local, = transport.registry.members
         await bounded(transport._threads[local.thread_id].job)
         clock = ManualTimer()
         delivery._call_later = clock.call_later
-        delivery.send(local, local.turn_id, "Main", "Wake Main")
+        delivery.send(local, local.turn_id, "Lead", "Wake Lead")
         clock.fire(5)
         job = delivery._main_job
         try:
@@ -210,7 +265,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 return answer("", {"name": "ask_user", "id": "question", "args": {
                     "question": "Choose a value", "options": ["One", "Two"],
                 }})
-            return answer("Recovered Main")
+            return answer("Recovered Lead")
 
         async def answer_request(request):
             self.assertIsInstance(request, AskUserRequest)
@@ -221,7 +276,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         app = await self.start(script)
         main = await app._open_team_session()
         graph = main.agent
-        with self.assertRaisesRegex(AssertionError, "Unexpected Main frontend request"):
+        with self.assertRaisesRegex(AssertionError, "Unexpected Lead frontend request"):
             await bounded(main.prompt("Ask"))
         with self.assertRaisesRegex(RuntimeError, "pending checkpoint"):
             await main.disband_team()
@@ -232,12 +287,12 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
             recovery = asyncio.create_task(main.resume_pending())
             try:
                 await bounded(awaiting_answer.wait())
-                with self.assertRaisesRegex(RuntimeError, "Main must be idle"):
+                with self.assertRaisesRegex(RuntimeError, "Lead must be idle"):
                     await main.disband_team()
                 self.assertIs(main.agent, graph)
             finally:
                 answer_ready.set()
-            self.assertEqual((await bounded(recovery)).final_text, "Recovered Main")
+            self.assertEqual((await bounded(recovery)).final_text, "Recovered Lead")
         await main.disband_team()
         self.assertFalse(main.team_snapshot()["enabled"])
 
@@ -255,7 +310,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 return answer("", send("Ada", "Already seen", "work"), send("everyone", "Announcement", "announce"))
             if prompts[-1] == "Send later work" and "later" not in results(messages):
                 return answer("", send("Ada", "Work after reopening", "later"))
-            return answer("Main finished")
+            return answer("Lead finished")
 
         app = await self.start(script)
         main = await app._open_team_session()
@@ -267,11 +322,11 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await bounded(transport._threads[ada.thread_id].job)
         private = transport.session(ada)
         delivery._call_later = ManualTimer().call_later
-        delivery.send(ada, ada.turn_id, "Main", "Unconfirmed report")
+        delivery.send(ada, ada.turn_id, "Lead", "Unconfirmed report")
         report = delivery.mail.board[-1]
         receipt = report.input().id
         delivery.mail.accept(report, receipt, invocation="interrupted-main-turn")
-        delivery.send(ada, ada.turn_id, "Main", "Next pending report")
+        delivery.send(ada, ada.turn_id, "Lead", "Next pending report")
         board = [(entry.id, entry.sequence) for entry in delivery.mail.board]
         call_count = len(seen)
         app = await self.restart(app)
@@ -344,7 +399,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 return answer("Recovered privately")
             if "a" not in results(messages):
                 return answer("", recruit("Ada", "a"))
-            return answer("Main finished")
+            return answer("Lead finished")
 
         app = await self.start(script)
         from config.settings import set_tool_always_allow
@@ -372,7 +427,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
                          ("interrupted", "incomplete", 1))
         self.assertEqual((await reopened._team.client.runs.get(ada.thread_id, ada.run_id))["status"], "interrupted")
         peer = reopened._team.session(restored)
-        with self.assertRaisesRegex(RuntimeError, "previous operation was interrupted"):
+        with self.assertRaisesRegex(RuntimeError, "Interrupted tool execution"):
             await peer.prompt("Do not bypass the checkpoint")
         self.assertEqual(executions, ["write requested"])
         self.assertEqual(effect.read_text(), "edited after interruption")
@@ -438,7 +493,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 return answer("Private answer received")
             if "hire-ada" not in tools:
                 return answer("", recruit("Ada", "hire-ada"), recruit("Lin", "hire-lin"))
-            return answer("Main ready")
+            return answer("Lead ready")
 
         app = await self.start(script)
         app.frontend = InteractionFrontend()
@@ -530,7 +585,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(clock.calls, [])
         self.assertIsNone(main.recovery)
 
-        delivery.send(lin, lin.turn_id, "Main", "Wake from new mail")
+        delivery.send(lin, lin.turn_id, "Lead", "Wake from new mail")
         clock.fire(5)
         await bounded(main_woken.wait())
         self.assertTrue(await bounded(main.stop_teammate(ada.id)))
@@ -585,7 +640,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         job = transport._threads[old.thread_id].job
         clock = ManualTimer()
         delivery._call_later = clock.call_later
-        delivery.send(old, old.turn_id, "Main", "Discard this pending report")
+        delivery.send(old, old.turn_id, "Lead", "Discard this pending report")
         unread = delivery.mail.board[-1]
         input_message = unread.input()
         delivery.mail.accept(unread, input_message.id, invocation="closing-turn")
@@ -609,7 +664,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
             disband = asyncio.create_task(main.disband_team())
             await bounded(closing.wait())
             with self.assertRaisesRegex(ValueError, "Team is closed"):
-                delivery.send(old, old.turn_id, "Main", "Late report")
+                delivery.send(old, old.turn_id, "Lead", "Late report")
             self.assertTrue(clock.calls[0].cancelled())
             self.assertTrue(job.cancelled())
             finish_close.set()
@@ -622,7 +677,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue({"ls", "read_file", "task", "eval"} <= set(executable_tool_registry(main.agent)))
         self.assertIn("start_async_task", executable_tool_registry(main.agent))
         self.assertNotIn("send_message", executable_tool_registry(main.agent))
-        await bounded(main.prompt("Ordinary Main after disband"))
+        await bounded(main.prompt("Ordinary Lead after disband"))
         self.assertNotIn(unread.content, repr(calls[-1]))
         call_count = len(calls)
         app = await self.restart(app)
@@ -677,7 +732,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Team lifecycle event", repr(main_models[-1]))
         self.assertNotIn("Private provider error detail", repr(await state(main)) + repr(app.frontend.events))
 
-        delivery.send(ada, "trusted-delivery", "Main", "Report filtered before reaching model")
+        delivery.send(ada, "trusted-delivery", "Lead", "Report filtered before reaching model")
         report, = delivery.mail.board
         real_filter = UnsupportedContentMiddleware._filter_request
 
@@ -714,7 +769,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
             guidance.extend(message.text for message in messages if isinstance(message, SystemMessage))
             if "a" not in results(messages):
                 return answer("", recruit("Ada", "a"))
-            return answer("Main finished")
+            return answer("Lead finished")
 
         app = await self.start(script)
         main = await app._open_team_session()

@@ -687,6 +687,84 @@ def mcp_activity_snapshot(
 
 
 class TextualAppTests(unittest.IsolatedAsyncioTestCase):
+    async def test_team_rail_and_roster_keep_fixed_geometry_and_stable_identity_colors(self) -> None:
+        from agent.teams.registry import TeamRegistry
+        from ui.textual.widgets.team import TEAM_PALETTE, TeamRoster
+
+        app = make_app()
+        registry = TeamRegistry(max_teammates=11)
+        members = [registry.reserve(f"LongTeammateNameForTheRoster{i:02}", "Review") for i in range(11)]
+        roster_data = tuple(
+            {"id": member.id, "name": member.name, "status": "idle", "pending": "none",
+             "unread": 12, "recruitment_index": member.recruitment_index}
+            for member in members
+        )
+        async with app.run_test(size=(124, 58)) as pilot:
+            roster = app.query_one(TeamRoster)
+            team_button = app.query_one("#rail-team", Button)
+            files_button = app.query_one("#rail-files", Button)
+            self.assertEqual(team_button.label.plain, "👥")
+            self.assertEqual((team_button.region.x, team_button.region.size), (files_button.region.x, files_button.region.size))
+            self.assertEqual(team_button.region.y, files_button.region.bottom)
+            self.assertEqual(team_button.tooltip, "Team")
+            # Open the real sidebar surface and populate it with the registry projection.
+            app.sidebar_kind = "team"
+            app.history_collapsed = False
+            app._sync_sidebar_visibility()
+            roster.reconcile(roster_data, owner_id="team")
+            await pilot.pause()
+            first = roster._rows[members[0].id]
+            self.assertEqual({row.region.height for row in roster._rows.values()}, {3})
+            self.assertEqual([roster._rows[m.id].label.content.style for m in members],
+                             [*TEAM_PALETTE, TEAM_PALETTE[0]])
+            self.assertEqual((renderable_plain(first.execution), renderable_plain(first.health)),
+                             ("Idle", "Healthy"))
+
+            app.query_one("#session-sidebar").styles.width = 36
+            roster.reconcile((*roster_data[1:], {**roster_data[0], "status": "interrupted", "pending": "incomplete"}),
+                             owner_id="team")
+            await pilot.pause()
+            self.assertIs(roster._rows[members[0].id], first)
+            self.assertEqual(first.label.content.style, TEAM_PALETTE[0])
+            self.assertEqual((first.label.region.y, first.unread.region.y, first.execution.region.y,
+                              first.health.region.y), (first.region.y, first.region.y, first.region.y + 1, first.region.y + 2))
+            self.assertLessEqual(first.unread.region.right, first.content_region.right)
+            self.assertIn("12 unread", renderable_plain(first.unread))
+            self.assertEqual((renderable_plain(first.execution), renderable_plain(first.health)),
+                             ("Interrupted", "Recovery pending"))
+            roster.focus()
+            await pilot.press("down")
+            self.assertIs(roster.highlighted_child, first)
+
+    async def test_team_ux_keeps_only_the_requested_tooltips_on_workspace_controls(self) -> None:
+        from ui.textual.widgets.team import TeamNotice
+        from ui.textual.widgets.workspace_controls import ActionTab
+
+        app = make_app()
+        async with app.run_test(size=(124, 40)) as pilot:
+            workspace = app.query_one(Workspace)
+            await workspace.open_btw()
+            await workspace.move("btw", "right")
+            await pilot.pause()
+            for selector in ("#history-collapse", "#main-scroll-left", "#main-scroll-right",
+                             "#right-scroll-left", "#right-scroll-right", "#side-divider", "#right-divider",
+                             "#btw-resize-handle", "#model-trigger-btw"):
+                with self.subTest(selector=selector):
+                    self.assertIsNone(app.query_one(selector).tooltip)
+            for tab in workspace.query(ActionTab):
+                self.assertIsNone(tab.tooltip)
+            self.assertIsNone(TeamNotice("owner", "member").tooltip)
+            prompt = app.query_one("#prompt", PromptBox)
+            prompt.set_running(True)
+            self.assertIsNone(prompt.tooltip)
+            self.assertEqual(prompt.placeholder, "Enter to steer · Shift+Enter for newline · Alt+Q to stop")
+            for selector, tooltip in (
+                ("#new-chat", "New Chat"), ("#rail-chat", "Chat History"), ("#rail-files", "File Explorer"),
+                ("#rail-team", "Team"), ("#main-overflow", "All tabs"), ("#right-overflow", "All tabs"),
+            ):
+                self.assertEqual(app.query_one(selector).tooltip, tooltip)
+            self.assertTrue(app.query_one("#model-trigger-main").tooltip.startswith("Select model: "))
+
     async def test_team_coordination_prefixes_do_not_flash_during_streaming(self) -> None:
         app = make_app()
         async with app.run_test() as pilot:
@@ -7729,9 +7807,9 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 await app._recover_open_session()
                 await pilot.pause()
                 output = "\n".join(renderable_plain(child) for child in app.query_one(ChatLog).children)
-                self.assertIn("External side effects may already have occurred", output)
-                self.assertIn("/recover to abandon", output)
-                self.assertIn("Type /continue", output)
+                self.assertIn("The previous tool operation may have already made changes.", output)
+                self.assertIn("/recover — Abandon unfinished execution without replaying tools.", output)
+                self.assertIn("/continue — Resume execution. Interrupted operations may be repeated.", output)
                 resume.assert_not_awaited()
                 continuation.assert_not_awaited()
                 prompt = app.query_one(PromptBox)

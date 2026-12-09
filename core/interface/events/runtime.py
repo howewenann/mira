@@ -27,7 +27,7 @@ class RuntimeEvent(EventIdentity):
     Their detail contains ``inspection_id`` and a detached ``InspectionUpdate``.
     Steering handoff detail contains ``message_ids`` and an optional ``inspection_id``.
     Team lifecycle notices contain public member identity and status. Team view
-    events carry the owning Main session ID. A `changed` event invalidates the
+    events carry the owning Lead session ID. A `changed` event invalidates the
     live projection, and `published` identifies a committed public board entry.
     """
 

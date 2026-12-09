@@ -10,9 +10,19 @@ from langgraph.graph import END
 
 
 ABANDONED_RESULT = (
-    "Operation abandoned by the user. No completed tool result is available; "
-    "external side effects may already have occurred."
+    "Operation abandoned by the user. No tool result was recorded. "
+    "The operation may have already made changes."
 )
+
+
+def interrupted_tool_warning(*, resume: str = "/continue", abandon: str = "/recover") -> str:
+    return (
+        "Interrupted tool execution\n\n"
+        "The previous tool operation may have already made changes.\n\n"
+        f"- {resume} — Resume execution. Interrupted operations may be repeated.\n"
+        f"- {abandon} — Abandon unfinished execution without replaying tools.\n\n"
+        "Check any affected files or external systems before proceeding."
+    )
 
 
 class RecoveryError(RuntimeError):

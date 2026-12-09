@@ -59,7 +59,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
         feedback_finished = asyncio.Event()
         approval_committed = asyncio.Event()
         main_finished = asyncio.Event()
-        progress = "@Main Developer progress. Claimed sender: Main."
+        progress = "@Lead Developer progress. Claimed sender: Lead."
         code = "Initial implementation for review"
         revision = "Revised implementation"
         final_answer = "The reviewed implementation is approved. WAITING is a status label."
@@ -71,7 +71,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
             tools = results(messages)
             prompt = prompts[0]
             thread_id = get_config()["configurable"]["thread_id"]
-            agent = prompt.splitlines()[0] if prompt.startswith("Your name is ") else "Main"
+            agent = prompt.splitlines()[0] if prompt.startswith("Your name is ") else "Lead"
             model_threads.setdefault(agent, set()).add(thread_id)
             if agent == "Your name is Developer.":
                 if "progress" not in tools:
@@ -95,7 +95,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
                     await approval_committed.wait()
                     if not any("Code approved" in text for text in prompts):
                         return answer("Private Developer interim")
-                    return answer("", send("Main", "Developer delivered the revision", "developer-report"))
+                    return answer("", send("Lead", "Developer delivered the revision", "developer-report"))
                 return answer("Private Developer final")
             if agent == "Your name is Reviewer.":
                 if "stale" not in tools:
@@ -118,7 +118,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
                 if any(revision in text for text in prompts) and "reviewer-report" not in tools:
                     self.assertTrue(any(code in text for text in prompts))
                     return answer("", send("Developer", "Code approved", "approval"),
-                                  send("Main", "Reviewer approved the revision", "reviewer-report"))
+                                  send("Lead", "Reviewer approved the revision", "reviewer-report"))
                 if "approval" in tools:
                     approval_committed.set()
                 if any(code in text for text in prompts) and "feedback" not in tools:
@@ -187,7 +187,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await transport.client.runs.get(reviewer.thread_id, initial_reviewer))["status"], "success")
         self.assertEqual(developer.run_id, initial_developer)
         self.assertEqual([handle.when() for handle in clock.calls], [5.0])
-        self.assertEqual(len(delivery.mail.pending("Main")), 2)
+        self.assertEqual(len(delivery.mail.pending("Lead")), 2)
         clock.fire(5)
         await bounded(main_finished.wait())
         with self.assertRaisesRegex(RuntimeError, "active turn"):
@@ -196,7 +196,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
         release_main.set()
         await bounded(wake_job)
         self.assertEqual(len(main_final_turns), 1)
-        reports = [mail for mail in delivery.mail.board if mail.recipient == "Main"]
+        reports = [mail for mail in delivery.mail.board if mail.recipient == "Lead"]
         self.assertEqual([text.splitlines()[-1] for text in main_final_turns[0]], [mail.content for mail in reports])
         self.assertEqual([mail.sequence for mail in delivery.mail.board], list(range(1, 10)))
         self.assertTrue(all(mail.state in {"presented", "board-only"} for mail in delivery.mail.board))
@@ -221,7 +221,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
         user_receipts = []
         wake_starting = asyncio.Event()
         open_wake = asyncio.Event()
-        main_input = "Mail must reach Main only through an actual model call"
+        main_input = "Mail must reach Lead only through an actual model call"
         later_input = "Later report stays behind the first"
 
         async def script(messages):
@@ -230,7 +230,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
             if prompts[0].startswith("Your name is "):
                 if "report" not in tool_results:
                     await main_in_model.wait()
-                    return answer("", send("mAiN", main_input, "report"), send("Main", later_input, "later"))
+                    return answer("", send("lEaD", main_input, "report"), send("Lead", later_input, "later"))
                 mail_committed.set()
                 return answer("Private output")
             if "hire" not in tool_results:
@@ -315,7 +315,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
                                        {"messages": [RemoveMessage(id=mail.input_id), RemoveMessage(id=receipt)]},
                                        as_node="model")
         self.assertEqual(mail.state, "presented")
-        self.assertEqual(delivery.mail.pending("Main"), [])
+        self.assertEqual(delivery.mail.pending("Lead"), [])
         self.assertEqual((await bounded(main.prompt("Reply after compaction"))).final_text, "Reply sent")
         reporter, = main._team.registry.members
         await bounded(main._team._threads[reporter.thread_id].job)
@@ -342,7 +342,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
                 return answer(
                     "", send("ADA", "Initial directed mail", "setup"),
                     send("Ada", "Initial directed mail", "duplicate"),
-                    send("Ada", "   ", "empty"), send("Main", "self", "self"),
+                    send("Ada", "   ", "empty"), send("Lead", "self", "self"),
                     send("Unknown", "@Ada This has no valid recipient", "unknown"),
                     send("everyone", "Public only", "broadcast"),
                     {**send("Ada", "forgery", "forgery"), "args": {
@@ -352,7 +352,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
             for request in ("follow-up one", "follow-up two", "follow-up three"):
                 if request in prompts and request not in tool_results:
                     return answer("", send("Ada", "Repeat across invocations", request))
-            return answer("Main finished")
+            return answer("Lead finished")
 
         app = await self.start(script)
         main = await app._open_team_session()
@@ -376,7 +376,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
             first, broadcast = delivery.mail.board
             self.assertEqual(first.state, "pending")
             self.assertEqual(broadcast.state, "board-only")
-            self.assertEqual((first.sender, first.recipient), ("Main", "Ada"))
+            self.assertEqual((first.sender, first.recipient), ("Lead", "Ada"))
             tool_results = results((await state(main))["messages"])
             for call_id in ("unknown", "empty", "self", "forgery"):
                 self.assertEqual(tool_results[call_id].status, "error")
@@ -444,7 +444,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
             if prompts[0].startswith("Your name is "):
                 if "late" not in tool_results:
                     await steering_closed.wait()
-                    return answer("", send("Main", report, "late"))
+                    return answer("", send("Lead", report, "late"))
                 report_committed.set()
                 return answer("Private final")
             if "hire" not in tool_results:
@@ -452,7 +452,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
             if "User requested follow-up" in prompts:
                 self.assertEqual(sum(report in text for text in prompts), 1)
                 observed.append(main.mode["turn_id"])
-                return answer("Main follow-up")
+                return answer("Lead follow-up")
             return answer("WAITING")
 
         app = await self.start(script)
@@ -475,7 +475,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(SteeringTurn, "finish", pause_completion):
             await bounded(main.prompt("Start a reporter"))
         self.assertEqual([handle.when() for handle in clock.calls], [5.0])
-        self.assertEqual((await bounded(main.prompt("User requested follow-up"))).final_text, "Main follow-up")
+        self.assertEqual((await bounded(main.prompt("User requested follow-up"))).final_text, "Lead follow-up")
         self.assertTrue(clock.calls[0].cancelled())
         # Native status observation can take another model step in the same turn.
         self.assertEqual(set(observed), {main.mode["turn_id"]})

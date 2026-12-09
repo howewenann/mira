@@ -12,13 +12,13 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from agent.planning.policy import PLANNING_STAGE_GOAL_RESEARCH, PLANNING_STAGE_PLAN_RESEARCH
-from agent.teams.mail import MAIN, addressed_prompt
-from agent.teams.registry import ACTIVE
+from agent.teams.mail import EVERYONE, addressed_prompt
+from agent.teams.registry import ACTIVE, LEAD
 from core.execution.handoff import synchronize_conversation
 from core.execution.inspection.live import InspectionUpdate, LiveInspection, LiveInspectionStore
 from core.execution.inspection.persistence import inspection_from_run
 from core.execution.recovery import (
-    RecoveryError, abandon_checkpoint, needs_tool_repair, pending_interrupts, protected_history,
+    RecoveryError, abandon_checkpoint, interrupted_tool_warning, needs_tool_repair, pending_interrupts, protected_history,
 )
 from core.execution.steering import SteeringTurn, restore_steering_status
 from core.execution.turns import plan_thread_id, run_user_turn
@@ -239,7 +239,7 @@ class MiraSession:
         return "incomplete" if self.recovery["incomplete"] else "interaction"
 
     def can_steer(self, inspection_id: str = "") -> bool:
-        """Report whether Main or the selected native execution accepts steering."""
+        """Report whether Lead or the selected native execution accepts steering."""
         if self.runtime_state != "running":
             return False
         if not inspection_id:
@@ -286,12 +286,7 @@ class MiraSession:
         if self.recovery is not None:
             if self.recovery["incomplete"]:
                 if not kwargs.get("continue_incomplete"):
-                    raise RuntimeError(
-                        "The previous operation was interrupted before its result was checkpointed. "
-                        "External side effects may already have occurred. Resolve the underlying issue "
-                        "and review any possible side effects. Use /continue to resume or /recover "
-                        "to abandon the unfinished execution."
-                    )
+                    raise RuntimeError(interrupted_tool_warning())
             if "recovery" not in kwargs:
                 raise RuntimeError("Answer the pending request or use /recover before submitting another message.")
         if self.agent is None:
@@ -522,14 +517,14 @@ class MiraSession:
         task.cancel()
 
     async def enable_team(self) -> None:
-        """Install team capabilities on this Main's existing checkpoint connection."""
+        """Install team capabilities on this Lead's existing checkpoint connection."""
         from core.application.team_delivery import TeamDelivery
         from core.application.teams import make_team
 
         if self._team is not None and self._team_delivery.enabled:
             return
         if self._team_member is not None or self.runtime_state != "ready" or self._transitioning:
-            raise RuntimeError("Only an idle Main session can enable a team.")
+            raise RuntimeError("Only an idle Lead session can enable a team.")
         if self.application._runtime_transition:
             raise RuntimeError("MIRA runtime configuration is changing")
         self._transitioning = True
@@ -551,23 +546,23 @@ class MiraSession:
         delivery.mode_changed(True)
 
     def team_disband_needs_confirmation(self) -> bool:
-        """Check Main's lifecycle guards and whether active work would stop."""
+        """Check Lead's lifecycle guards and whether active work would stop."""
         if self._team is None:
             return False
         if self.runtime_state != "ready":
-            raise RuntimeError("Main must be idle before disbanding the team.")
+            raise RuntimeError("Lead must be idle before disbanding the team.")
         if self.pending_recovery != "none":
-            raise RuntimeError("Recover Main's pending checkpoint before disbanding the team.")
+            raise RuntimeError("Recover Lead's pending checkpoint before disbanding the team.")
         return any(member.status in ACTIVE or self._team.stoppable(member) for member in self._team.registry.members)
 
     async def disband_team(self, *, confirmed: bool = True) -> None:
-        """Disband from idle Main with a settled checkpoint."""
+        """Disband from idle Lead with a settled checkpoint."""
         async with self._close_lock:
             delivery = self._team_delivery if self._team is not None else None
             if delivery is None or not delivery.enabled:
                 return
             if self.team_disband_needs_confirmation() and not confirmed:
-                raise RuntimeError("A teammate started working. Use /team again to confirm disbanding.")
+                raise RuntimeError("A teammate started running. Use /team again to confirm disbanding.")
             self._begin_transition()
             try:
                 retired_team_threads = self._retired_team_threads.union(delivery.transport.native_tasks())
@@ -586,12 +581,16 @@ class MiraSession:
     def team_enabled(self) -> bool:
         return self._team is not None and self._team_delivery.enabled
 
+    def team_recipient_names(self) -> tuple[str, ...]:
+        return self._team_delivery.teammate_names() if self.team_enabled else ()
+
     def route_team_prompt(self, text: str) -> tuple[bool, Awaitable[None] | None]:
-        """Commit a directed human submission. Return an idle Main prompt, if needed."""
+        """Commit a directed human submission. Return an idle Lead prompt, if needed."""
         if not self.team_enabled:
             return False, None
         names, body = addressed_prompt(text)
-        if not names:
+        # A bare @ token can also be a file. Only a live recipient starts routing.
+        if not names or names[0] not in {EVERYONE, *(name.casefold() for name in self.team_recipient_names())}:
             return False, None
         return True, self._team_delivery.send_human(text, body, names)
 
@@ -629,23 +628,27 @@ class MiraSession:
                 return {"enabled": False, "members": (), "board": ()}
             saved = TeamDelivery.read(self.store.session_directory(self.id) / "team.json")
             mail = saved.get("mail", {})
-            return {"enabled": bool(saved.get("enabled")), "members": (), "board": self._team_board(mail)}
+            indices = {member["id"]: member["recruitment_index"] for member in saved.get("archived_members", ())}
+            indices.update((item["member"]["id"], item["member"]["recruitment_index"])
+                           for item in saved.get("members", ()))
+            return {"enabled": bool(saved.get("enabled")), "members": (), "board": self._team_board(mail, indices)}
         members = []
         for member in self._team.recruited_members() if delivery.enabled else ():
             child = self._team.session(member)
             members.append({"id": member.id, "name": member.name, "session_id": member.session_id,
                             "status": member.status, "pending": child.pending_recovery if child else "none",
-                            "unread": delivery.mail.unread_count(member.id)})
+                            "unread": delivery.mail.unread_count(member.id), "recruitment_index": member.recruitment_index})
         committed = {member["id"] for member in members}
         recruiting = tuple(
-            {"id": member.id, "name": member.name, "status": "recruiting", "pending": "none", "unread": 0}
+            {"id": member.id, "name": member.name, "status": "recruiting", "pending": "none", "unread": 0,
+             "recruitment_index": member.recruitment_index}
             for member in self._team.registry.members if delivery.enabled and member.id not in committed
         )
-        main = {"id": MAIN, "name": MAIN, "status": "idle" if self.runtime_state == "ready" else self.runtime_state,
-                "pending": self.pending_recovery, "unread": delivery.mail.unread_count(MAIN)}
-        return {"enabled": delivery.enabled, "main": main, "members": tuple(members),
+        lead = {"id": LEAD, "name": LEAD, "status": delivery.lead_status(),
+                "pending": self.pending_recovery, "unread": delivery.mail.unread_count(LEAD)}
+        return {"enabled": delivery.enabled, "lead": lead, "members": tuple(members),
                 "recruiting": recruiting,
-                "board": self._team_board(delivery.mail.snapshot()) if include_board else (),
+                "board": self._team_board(delivery.mail.snapshot(), delivery.recruitment_indices()) if include_board else (),
                 "pending_requests": self.team_pending_requests() if include_board else ()}
 
     def team_pending_requests(self) -> tuple[str, ...]:
@@ -659,18 +662,21 @@ class MiraSession:
     def team_public_message(self, sequence: int) -> dict | None:
         delivery = self._team_delivery
         if self.team_enabled and (entry := delivery.mail.public_entry(sequence)) is not None:
-            return self._team_board_entry(entry, entry["historical"])
+            return self._team_board_entry(entry, entry["historical"], delivery.recruitment_indices())
         return None
 
     @staticmethod
-    def _team_board(mail: dict) -> tuple[dict, ...]:
-        return tuple(MiraSession._team_board_entry(entry, entry["sequence"] <= mail.get("first_active", 0))
+    def _team_board(mail: dict, recruitment_indices: dict[str, int]) -> tuple[dict, ...]:
+        return tuple(MiraSession._team_board_entry(entry, entry["sequence"] <= mail.get("first_active", 0),
+                                                   recruitment_indices)
                      for entry in mail.get("board", ()))
 
     @staticmethod
-    def _team_board_entry(entry: dict, historical: bool) -> dict:
+    def _team_board_entry(entry: dict, historical: bool, recruitment_indices: dict[str, int]) -> dict:
         fields = ("id", "sequence", "sender", "recipient", "content", "created_at", "state", "delivery_failed")
         projected = {**{key: entry[key] for key in fields}, "historical": historical}
+        projected["sender_key"] = entry["sender_key"]
+        projected["sender_index"] = recruitment_indices.get(entry["sender_key"])
         if deliveries := entry.get("deliveries"):
             projected["deliveries"] = {
                 key: {field: receipt[field] for field in ("recipient", "state", "delivery_failed")}
@@ -682,7 +688,7 @@ class MiraSession:
         return projected
 
     def teammate_history(self, session_id: str) -> tuple[dict, ...]:
-        """Read a private transcript through its owning Main session."""
+        """Read a private transcript through its owning Lead session."""
         from core.application.team_delivery import TeamDelivery
         from session.store import SessionStore
 
@@ -706,7 +712,7 @@ class MiraSession:
     def teammate_inspection(
         self, member_id: str, *, include_transcript: bool = True,
     ) -> TeammateInspection | None:
-        """Read a detached private view through its owning Main session."""
+        """Read a detached private view through its owning Lead session."""
         from core.application.teams import TeammateInspection
 
         member, child = self._teammate(member_id)

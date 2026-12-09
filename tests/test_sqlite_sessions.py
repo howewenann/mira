@@ -523,8 +523,15 @@ class SqliteSessionTests(unittest.IsolatedAsyncioTestCase):
                 state = await reopened.agent.aget_state({"configurable": {"thread_id": reopened.id}})
                 self.assertTrue(state.next)
                 self.assertEqual([m.content for m in state.values["messages"]], ["unfinished"])
-                with self.assertRaisesRegex(RuntimeError, "/continue to resume or /recover to abandon"):
+                with self.assertRaisesRegex(RuntimeError, "Interrupted tool execution") as blocked:
                     await reopened.prompt("new request")
+                self.assertEqual(str(blocked.exception), (
+                    "Interrupted tool execution\n\n"
+                    "The previous tool operation may have already made changes.\n\n"
+                    "- /continue — Resume execution. Interrupted operations may be repeated.\n"
+                    "- /recover — Abandon unfinished execution without replaying tools.\n\n"
+                    "Check any affected files or external systems before proceeding."
+                ))
                 unchanged = await reopened.agent.aget_state({"configurable": {"thread_id": reopened.id}})
                 self.assertEqual(unchanged.config, state.config)
             finally:

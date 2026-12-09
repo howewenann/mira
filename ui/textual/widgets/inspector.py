@@ -16,6 +16,7 @@ from textual.widgets import Button, Static
 from textual.worker import Worker
 
 from core.application.teams import TeammateInspection, TeammateRequest
+from core.execution.recovery import interrupted_tool_warning
 from mira import MiraSession
 from mira.api import (
     InspectionEvent,
@@ -193,15 +194,15 @@ class Inspector(Vertical):
         self.teammate = replace(view, transcript={}, drafts=())
         self.inspection_id = f"teammate:{view.main_id}:{view.member_id}:{view.run_id}"
         self._set_steering(view.steerable, clear=previous is None or previous.run_id != view.run_id)
-        status = {"waiting": "Waiting for human input", "error": "Failed"}.get(view.status, view.status.title())
+        status = {"waiting": "Waiting for input", "error": "Failed"}.get(view.status, view.status.title())
         recovery = ""
         if view.recovery == "incomplete":
-            recovery = " · Continue or recover after reviewing possible side effects."
+            recovery = "\n\n" + interrupted_tool_warning(resume="Continue", abandon="Recover")
         elif view.recovery == "interaction":
             recovery = " · Restore the request or recover to abandon it."
         elif view.recovery == "abandon":
             recovery = " · Recover before assigning new work."
-        if view.recovery != "none":
+        if view.recovery in {"interaction", "abandon"}:
             recovery += " Completed actions will not be undone."
         header = self.query_one("#teammate-inspector-header", Horizontal)
         header.display = True

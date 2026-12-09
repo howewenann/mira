@@ -16,9 +16,11 @@ from textual.events import Key, MouseDown, MouseMove, MouseUp, Resize
 from textual.widgets import OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
-from agent.teams.mail import addressed_prompt
+from agent.middleware.file_references import file_reference_token
+from agent.teams.mail import ADDRESS, addressed_prompt
 from ui.textual.commands.help import command_help_entries, command_insertion
 from ui.textual.widgets.prompt_box import PromptBox
+from ui.textual.widgets.team import LEAD_COLOR
 from ui.textual.widgets.workspace_surfaces import ComposerActions
 
 
@@ -34,7 +36,7 @@ class CompletionItem:
     kind: Literal[
         "tool", "subagent", "file", "mcp_resource", "native_command",
         "prompt_command", "skill_command", "status",
-        "workflow_command",
+        "workflow_command", "team",
     ]
     display: str
     insertion: str
@@ -105,7 +107,7 @@ class PromptResizeHandle(Static):
 
 
 class AutocompleteInput(Vertical):
-    """PromptBox wrapper with one native popup for commands and files."""
+    """PromptBox wrapper with one native popup for commands and @ completions."""
 
     def __init__(
         self,
@@ -121,7 +123,7 @@ class AutocompleteInput(Vertical):
         super().__init__(id="autocomplete-input", **kwargs)
         self.add_class("workspace-composer")
         self.compact = compact
-        self.team_addressing = False
+        self._team_names: tuple[str, ...] = ()
         self.file_provider = file_provider
         self.tool_provider = tool_provider
         self.subagent_provider = subagent_provider
@@ -219,6 +221,12 @@ class AutocompleteInput(Vertical):
         self.dismiss()
         self.mcp_manager = manager
 
+    def set_team_members(self, names: tuple[str, ...]) -> None:
+        if self._team_names == names:
+            return
+        self._team_names = names
+        self._show_attachment_items()
+
     def prompt_disabled_changed(self, disabled: bool) -> None:
         """Dim the whole composer without disabling its resize handle."""
         self.set_class(disabled, "-prompt-disabled")
@@ -292,10 +300,6 @@ class AutocompleteInput(Vertical):
             return
         cursor = _offset_from_location(prompt.value, prompt.cursor_location)
         fragment = completion_fragment(prompt.value, cursor)
-        if self.team_addressing and fragment is not None and fragment.kind == "file":
-            names, body = addressed_prompt(prompt.value[:cursor])
-            if names and not body:
-                fragment = None
         if fragment is None:
             self._dismissed_start = None
             self.dismiss()
@@ -329,17 +333,7 @@ class AutocompleteInput(Vertical):
         same_interaction = self._interaction_start == fragment.start
         self._fragment = fragment
         if same_interaction:
-            if self._file_paths is not None:
-                self._show_items(
-                    attachment_items(
-                        self._file_paths,
-                        self._mcp_resources,
-                        fragment.query,
-                        self._resource_errors(),
-                        tools=self._active_tools(),
-                        subagents=self._active_subagents(),
-                    )
-                )
+            self._show_attachment_items()
             return
 
         self._cancel_file_worker()
@@ -363,16 +357,7 @@ class AutocompleteInput(Vertical):
                 name=f"autocomplete-resources-{generation}",
                 exclusive=False,
             )
-        self._show_items(
-            attachment_items(
-                [],
-                self._mcp_resources,
-                fragment.query,
-                self._resource_errors(),
-                tools=self._active_tools(),
-                subagents=self._active_subagents(),
-            )
-        )
+        self._show_attachment_items()
 
     async def _load_project_files(self, generation: int, interaction_start: int) -> None:
         try:
@@ -383,19 +368,7 @@ class AutocompleteInput(Vertical):
             return
         self._file_worker = None
         self._file_paths = paths
-        fragment = self._fragment
-        if fragment is None or fragment.kind != "file" or fragment.start != interaction_start:
-            return
-        self._show_items(
-            attachment_items(
-                self._file_paths,
-                self._mcp_resources,
-                fragment.query,
-                self._resource_errors(),
-                tools=self._active_tools(),
-                subagents=self._active_subagents(),
-            )
-        )
+        self._show_attachment_items()
 
     async def _load_mcp_resources(self, generation: int, interaction_start: int) -> None:
         await self.mcp_manager.discover_resources()
@@ -403,8 +376,12 @@ class AutocompleteInput(Vertical):
             return
         self._resource_worker = None
         self._mcp_resources = list(self.mcp_manager.resources)
-        fragment = self._fragment
-        if fragment is not None and fragment.kind == "file" and fragment.start == interaction_start:
+        self._show_attachment_items()
+
+    def _show_attachment_items(self) -> None:
+        if (fragment := self._fragment) is not None and fragment.kind == "file":
+            prefix = self.query_one(PromptBox).value[:fragment.start]
+            addresses, body = addressed_prompt(prefix) if self._team_names else ([], prefix)
             self._show_items(
                 attachment_items(
                     self._file_paths or [],
@@ -413,6 +390,8 @@ class AutocompleteInput(Vertical):
                     self._resource_errors(),
                     tools=self._active_tools(),
                     subagents=self._active_subagents(),
+                    teammates=self._team_names,
+                    after_addresses=bool(addresses and not body),
                 )
             )
 
@@ -611,22 +590,29 @@ def attachment_items(
     *,
     tools: list[dict[str, str]] | None = None,
     subagents: list[dict[str, str]] | None = None,
+    teammates: tuple[str, ...] = (),
+    after_addresses: bool = False,
 ) -> list[CompletionItem]:
-    """Merge files, resources, tools, and enabled subagents before limiting."""
+    """Merge live team names and the existing attachment sources before limiting."""
     folded = query.casefold()
+    quoted = folded.startswith('"')
+    file_query = folded.removeprefix('"').removeprefix("./").lstrip("/")
+    team_names = {name.casefold() for name in teammates}
     local_matches = sorted(
-        (path for path in paths if folded in path.casefold()),
+        (path for path in paths if file_query in path.casefold()),
         key=lambda path: (path.casefold(), path),
     )
     items = [
         CompletionItem(
             kind="file",
             display=path,
-            insertion=file_reference_token(path),
+            insertion=(f'@"{path}"' if quoted or path.casefold() in team_names
+                       or (after_addresses and ADDRESS.fullmatch(f"@{path}")) else file_reference_token(path)),
             description="local file",
         )
         for path in local_matches
     ]
+    items.extend(CompletionItem("team", name, f"@{name}") for name in teammates if folded in name.casefold())
     for resource in resources:
         if folded not in str(resource.token).casefold() and folded not in str(resource.name).casefold():
             continue
@@ -666,7 +652,7 @@ def attachment_items(
                 metadata=subagent,
             )
         )
-    items.sort(key=lambda item: (item.display.casefold(), item.display))
+    items.sort(key=lambda item: (item.display.casefold(), item.kind != "team", item.display))
     for error in errors or []:
         items.append(CompletionItem("status", f"MCP resources unavailable: {error}", "", selectable=False))
     return items
@@ -691,6 +677,7 @@ def _completion_row(item: CompletionItem) -> Text:
         row.append(item.display, style="#b8c1c7")
         return row
     labels = {
+        "team": ("TEAM", LEAD_COLOR),
         "tool": ("TOOL", "#78d5cf"),
         "subagent": ("SUBA", "#93A4C3"),
         "mcp_resource": ("RSRC", "#c7a0e8"),
@@ -735,8 +722,3 @@ __all__ = [
     "skill_command_items",
     "workflow_command_items",
 ]
-
-
-def file_reference_token(path: str) -> str:
-    """Quote whitespace when inserting a visible file mention."""
-    return f'@"{path}"' if any(character.isspace() for character in path) else f"@{path}"

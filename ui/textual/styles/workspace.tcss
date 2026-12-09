@@ -71,8 +71,14 @@
 #files-panel DirectoryTree > .tree--cursor { background: #1b3036; }
 #files-panel DirectoryTree:focus > .tree--cursor { background: #21424b; }
 #team-panel { height: 1fr; width: 1fr; border: none; padding: 0 2; background: #1e1e1e; }
+#team-panel .team-member-card {
+  height: 3; margin-bottom: 1; padding: 0 1; background: #151f22; }
 #team-panel > ListItem.--highlight { background: #1b3036; }
-#team-panel .team-member-label { height: auto; }
+#team-panel .team-member-card Static, #team-panel .team-member-identity {
+  height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
+#team-panel .team-member-label { width: auto; max-width: 100%; }
+#team-panel .team-member-unread { width: auto; color: #b8c1c7; }
+#team-panel .team-member-health { color: #b8c1c7; }
 #team-activity { height: auto; max-height: 2; padding: 0 1; color: $text-muted; }
 
 /* One 1-cell HIT TARGET between the side-by-side border strokes.

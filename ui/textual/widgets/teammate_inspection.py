@@ -63,7 +63,7 @@ class TeammateTranscript(RendererAdapter):
 
 
 class TeammatePrompts(PromptInteractions):
-    """Present a single scoped request without claiming Main's composer."""
+    """Present a single scoped request without claiming Lead's composer."""
 
     ask_approvals = PromptInteractions._ask_approvals
     ask_user = PromptInteractions._ask_user

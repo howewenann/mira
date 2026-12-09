@@ -105,7 +105,7 @@ class NativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(RuntimeError, "/continue"):
                 await session.prompt("New task")
         elif scenario == "hitl":
-            with self.assertRaisesRegex(AssertionError, "Unexpected Main frontend request"):
+            with self.assertRaisesRegex(AssertionError, "Unexpected Lead frontend request"):
                 await bounded(session.prompt("Interrupt me"))
             self.assertEqual(session.pending_recovery, "interaction")
         else:
@@ -159,6 +159,8 @@ class NativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
         if scenario in {"hitl", "parallel", "tool"}:
             repair = tool_results["ask" if scenario == "hitl" else "slow"]
             self.assertEqual((repair.status, repair.content), ("error", ABANDONED_RESULT))
+            self.assertEqual(repair.content, "Operation abandoned by the user. No tool result was recorded. "
+                                            "The operation may have already made changes.")
         self.assertFalse(await session.abandon_pending())
         self.assertEqual(checkpoint_id(await graph.aget_state(cfg)), checkpoint_id(after))
         if scenario != "hitl":

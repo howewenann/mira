@@ -2405,7 +2405,7 @@ the original visual reference and comparison.
 - In a scratch session, send `Use ask_user to ask me whether to proceed, with
   options Proceed and Stop. Wait for my answer.` Stop the turn without
   answering, then enter `/recover`. Expect the saved request to close and an
-  abandonment message. Submit `Reply with NEW MAIN TASK without tools.`
+  abandonment message. Submit `Reply with NEW LEAD TASK without tools.`
   Reopen the same session and repeat the new prompt. Expect the earlier
   conversation to remain visible and the abandoned request to stay closed.
 - Enable `/team` and send `Recruit Developer and Reviewer. Ask each teammate to
@@ -2433,21 +2433,26 @@ python -m cli.main --workspace . --session team-acceptance
 1. Send `What is 19 plus 23? Answer without tools.` in ordinary chat. Enter
    `/team`, then open the team, files and history drawers from the left rail.
    Expect the ordinary conversation to stay visible and the team drawer to
-   start with Main. Repeat with a narrower terminal.
-2. Ask Main to recruit Developer and Reviewer to draft and review a Python
+   start with Lead. On Windows Terminal, verify the 👥 icon stays centred and
+   aligned with the other rail buttons. Repeat with a narrower terminal.
+2. Ask Lead to recruit Developer and Reviewer to draft and review a Python
    `is_valid_age(value)` function. Ask Reviewer to finish an initial
    ready-only turn, then review Developer's direct message. Ask Developer to
    send the implementation to Reviewer, and Reviewer to report the verdict to
-   Main. Expect independent working indicators, an idle Reviewer waking on the
-   same private transcript, and a substantive Main answer. Check sender names
-   and inline addresses on the public board. Private natural replies should
-   appear only in the corresponding Inspector.
+   Lead. Expect separate execution and health rows, an idle Reviewer waking on
+   the same private transcript, and a substantive Lead answer. Check that each
+   sender's board label matches their roster colour and all @mentions use blue.
+   Private natural replies should appear only in the corresponding Inspector.
 3. While teammates are working, submit
    `@Developer @Reviewer Also check zero, 130 and boolean inputs.`
    Expect one public message and independent delivery states. Open Developer's
    Inspector, send two private steering messages during a long-running turn,
    and cancel one before handoff. Close the Inspector and reopen it. Check the
-   cancelled and incorporated statuses and that Main's prompt stays usable.
+   cancelled and incorporated statuses and that Lead's prompt stays usable.
+   Type `@dev`, `@Dev`, and `@DEV` and verify the same completions. In a scratch
+   workspace containing a file named `Developer`, select each of the matching
+   entries. The TEAM entry inserts `@Developer` and the FILE entry inserts
+   `@"Developer"`. Also try `@lEaD @Reviewer` and confirm both recipients.
 4. Give the two teammates separate reasons to call `ask_user`. Answer the
    second request first, switch Inspectors, and answer the first. Check that
    each native tool receives its own answer and that the public notices settle
@@ -2456,12 +2461,14 @@ python -m cli.main --workspace . --session team-acceptance
    from a configured safe server.
 5. Stop one teammate while the other is working. If the stopped Inspector
    offers **Restore request** or **Continue**, verify the recovery belongs to
-   the same private session. Before continuing an incomplete operation,
-   review any possible side effects as indicated by the Inspector. Switch to a
-   separate conversation and back while the team is active.
-6. With Main idle, enter `/team`. Cancel the first disband confirmation while
+   the same private session. For an interrupted tool, check the warning names
+   the Inspector buttons and explains that changes may already exist. Check
+   affected files or external systems before continuing. Switch to a separate
+   conversation and back while the team is active and verify that autocomplete suggestions
+   follow the selected conversation.
+6. With Lead idle, enter `/team`. Cancel the first disband confirmation while
    a teammate is active, then confirm on the next attempt. Expect the roster
-   and working indicators to close, the public board and settled notices to
+   and running indicators to close, the public board and settled notices to
    remain, and ordinary chat to work. Quit and rerun the launch command.
    Confirm the transcript order, message receipts and settled notice wording
    after restart. Opening saved history should leave the model idle.

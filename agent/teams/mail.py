@@ -12,9 +12,8 @@ from uuid import uuid4
 from langchain_core.messages import BaseMessage, HumanMessage
 
 from agent.execution.steering import STEERING_NAMESPACE, TEAM_MAIL_ID_PREFIX
-from agent.teams.registry import Teammate, TeamRegistry
+from agent.teams.registry import LEAD, Teammate, TeamRegistry
 
-MAIN = "Main"
 EVERYONE = "everyone"
 HUMAN = "You"
 READ_BEFORE_REPLY = "Message not sent: new incoming mail from this recipient is pending."
@@ -194,16 +193,16 @@ class TeamMail:
         if not isinstance(recipient, str):
             raise ValueError("Specify a named team recipient.")
         name = recipient.strip().casefold()
-        sender_key = sender.id if sender else MAIN
-        sender_name = sender.name if sender else MAIN
+        sender_key = sender.id if sender else LEAD
+        sender_name = sender.name if sender else LEAD
         if name == sender_name.casefold():
             raise ValueError("Choose another recipient.")
-        if name in (MAIN.casefold(), EVERYONE):
-            target_key = target_name = MAIN if name == MAIN.casefold() else EVERYONE
+        if name in (LEAD.casefold(), EVERYONE):
+            target_key = target_name = LEAD if name == LEAD.casefold() else EVERYONE
         elif member := self.registry.resolve(name):
             target_key, target_name = member.id, member.name
         else:
-            raise ValueError("Unknown recipient. Use Main, everyone, or a name on the current team roster.")
+            raise ValueError("Unknown recipient. Use Lead, everyone, or a name on the current team roster.")
 
         # No await or callbacks between the unread check and publication.
         # Every directed send, including an incoming one, uses this same step.

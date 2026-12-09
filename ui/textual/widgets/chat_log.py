@@ -14,6 +14,7 @@ from typing import Any
 from rich.markup import escape
 from rich.text import Text
 from textual.app import ComposeResult
+from textual.content import Content
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.dom import NoScreen
@@ -22,6 +23,7 @@ from textual.geometry import Region, Size
 from textual.widgets import Button, ContentSwitcher, Input, Markdown, Static, TextArea
 from textual.widget import Widget
 
+from agent.teams.registry import LEAD
 from mira.api import rubric_inspection_id
 from session.recorder import TEAM_COORDINATION_RESPONSES
 from ui.shared.rubric import (
@@ -44,7 +46,7 @@ from ui.textual.widgets.mcp_activity import MCPActivityCell
 from ui.textual.widgets.tool_bubble import ToolBubble, compact_tool_args, tool_lifecycle_status
 from ui.textual.widgets.activity import ActivityDetail, ActivityLabel, ActivityTurn
 from ui.textual.widgets.transcript_preview import TranscriptPreview
-from ui.textual.widgets.team import TeamNotice
+from ui.textual.widgets.team import MENTION, MENTION_COLOR, TeamNotice, identity_color, team_message_text
 from ui.textual.widgets.workflow_bubble import (
     WorkflowAgentView,
     WorkflowTaskView,
@@ -219,6 +221,10 @@ class ChatLog(VerticalScroll):
                 break
             region = region.translate(parent.virtual_region.offset + parent.content_offset - parent.scroll_offset)
         return region
+
+    @property
+    def activity_is_waiting(self) -> bool:
+        return self._activity_turn is not None and self._activity_turn.state == "waiting"
 
     def activity_waiting(self, waiting: bool) -> None:
         """Project a public blocking request without changing tool execution state."""
@@ -401,7 +407,7 @@ class ChatLog(VerticalScroll):
         """Append a submitted user message."""
         self._reset_delegation_group()
         title = "you (plan)" if planning else "you"
-        self._add_block(title, Text(text), "message user")
+        self._add_block(title, team_message_text(text) if self.team_enabled else Text(text), "message user")
 
     def timestamped_user_message(
         self, text: str, *, planning: bool = False, created_at: str = "",
@@ -410,7 +416,8 @@ class ChatLog(VerticalScroll):
         """Append a persisted user message with its session timestamp."""
         self._reset_delegation_group()
         title = "you (plan)" if planning else "you"
-        block = self._add_block(title, Text(text), "message user", created_at=created_at)
+        body = team_message_text(text) if self.team_enabled or self.private_teammate else Text(text)
+        block = self._add_block(title, body, "message user", created_at=created_at)
         if frontend_event is not None:
             block.frontend_event = frontend_event
 
@@ -425,12 +432,12 @@ class ChatLog(VerticalScroll):
             return
         sender, recipient, content = entry["sender"], entry["recipient"], entry["content"]
         if "deliveries" in entry:
-            block = self._add_block(sender, Text(content), "message user", created_at=entry["created_at"])
+            block = self._add_block(sender, team_message_text(content), "message user", created_at=entry["created_at"])
         else:
             mention = rf"(?<![\w@-])@(?ai:{re.escape(recipient)})(?![\w-])"
             body = content if re.search(mention, content) else f"@{recipient} {content}"
-            block = self._add_assistant_block(body, created_at=entry["created_at"], sender=sender)
-            block.set_class(sender != "Main", "team-peer")
+            block = self._add_assistant_block(body, created_at=entry["created_at"], sender=sender,
+                                              team_color=identity_color(entry["sender_key"], entry["sender_index"]))
         block.team_message_id = message_id
         self._team_bubbles[message_id] = block
         self.update_team_delivery(entry)
@@ -440,7 +447,6 @@ class ChatLog(VerticalScroll):
         if block is None:
             return
         if entry["state"] == "board-only":
-            block.tooltip = "Public announcement"
             return
         deliveries = entry.get("deliveries", {})
         status = ", ".join(f"{item['recipient']}: {item['state']}" for item in deliveries.values())
@@ -472,7 +478,8 @@ class ChatLog(VerticalScroll):
             # Keep any response already in progress inside the preceding Activity.
             if self._activity_turn is not None and not self._activity_turn.is_attached:
                 self.mount(self._activity_turn)
-            block = SteeringBubble(text, cancel)
+            body = team_message_text(text) if self.team_enabled or self.private_teammate else Text(text)
+            block = SteeringBubble(body, cancel)
             block.border_title = title
             if timestamp := timestamp_text(created_at):
                 block.border_subtitle = escape(timestamp)
@@ -763,7 +770,7 @@ class ChatLog(VerticalScroll):
                 if stream_open:
                     self.text_delta(event["text"], created_at=created_at)
                 elif not (coordination and event["text"].strip() in TEAM_COORDINATION_RESPONSES):
-                    self.assistant_message(event["text"], created_at=created_at, sender="Main" if coordination else "assistant")
+                    self.assistant_message(event["text"], created_at=created_at, sender=LEAD if coordination else "assistant")
             elif event_type == "reasoning":
                 text = str(event.get("text") or "")
                 if stream_open:
@@ -925,11 +932,11 @@ class ChatLog(VerticalScroll):
 
         if self._assistant_block is None:
             self._assistant_text = ""
-            sender = "Main" if self.team_enabled else "assistant"
+            sender = LEAD if self.team_enabled else "assistant"
             self._assistant_block = self._add_assistant_block("", created_at=created_at, sender=sender)
 
         self._assistant_text += delta
-        self._assistant_block.update(Text(self._assistant_text))
+        self._assistant_block.update(self._assistant_text)
         self._scroll_to_end()
 
     def correction(self, event: dict[str, Any], *, created_at: str = "") -> None:
@@ -2047,10 +2054,14 @@ class ChatLog(VerticalScroll):
         self._scroll_to_end()
         return block
 
-    def _add_assistant_block(self, text: str, *, created_at: str = "", sender: str = "assistant") -> AssistantBubble:
+    def _add_assistant_block(
+        self, text: str, *, created_at: str = "", sender: str = "assistant", team_color: str | None = None,
+    ) -> AssistantBubble:
         """Mount an assistant response with its compact Copy footer."""
-        block = AssistantBubble(text)
+        block = AssistantBubble(text, team_mentions=team_color is not None or sender == LEAD or self.private_teammate)
         block.border_title = escape(sender)
+        if team_color or sender == LEAD:
+            block.styles.border_title_color = team_color or identity_color(LEAD, None)
         if timestamp := timestamp_text(created_at):
             block.border_subtitle = escape(timestamp)
         self._mount_message(block)
@@ -2639,8 +2650,8 @@ def pending_result(value: str) -> tuple[str, bool, int | None]:
 class SteeringBubble(Static):
     """A steering receipt with an optional inline withdrawal control."""
 
-    def __init__(self, text: str, cancel: Callable[[], bool] | None) -> None:
-        super().__init__(Text(text), classes="message user steering")
+    def __init__(self, body: Text, cancel: Callable[[], bool] | None) -> None:
+        super().__init__(body, classes="message user steering")
         self._cancel = cancel
         self._cancel_button = (Button("\u00d7", compact=True, classes="steering-cancel", tooltip="Cancel steering")
                                if cancel is not None else None)
@@ -2671,11 +2682,12 @@ class AssistantBubble(Vertical):
 
     FEEDBACK_SECONDS = 1.5
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, team_mentions: bool = False) -> None:
         super().__init__(classes="message assistant")
         self.text = text
+        self.team_mentions = team_mentions
         self.border_title = "assistant"
-        self._body = Static(Text(text), id="assistant-text", classes="assistant-body")
+        self._body = Static(self.renderable, id="assistant-text", classes="assistant-body")
         self._markdown_body = Markdown(text, id="assistant-markdown", classes="assistant-body")
         self._body_switcher = ContentSwitcher(
             initial="assistant-text", classes="assistant-body-switcher"
@@ -2696,7 +2708,7 @@ class AssistantBubble(Vertical):
     @property
     def renderable(self) -> Any:
         """Expose the body renderable for transcript consumers and tests."""
-        return Text(self.text)
+        return team_message_text(self.text) if self.team_mentions else Text(self.text)
 
     def compose(self) -> Any:
         with self._body_switcher:
@@ -2706,13 +2718,13 @@ class AssistantBubble(Vertical):
             yield self._copy_button
             yield self._display_button
 
-    def update(self, renderable: Text) -> None:
+    def update(self, text: str) -> None:
         """Update streamed assistant text without replacing the footer."""
-        self.text = renderable.plain
+        self.text = text
         if self._body_switcher.current == "assistant-markdown":
             self._markdown_body.update(self.text)
         else:
-            self._body.update(renderable)
+            self._body.update(self.renderable)
 
     def on_resize(self, event: Resize) -> None:
         """Preserve the active viewport anchor as this bubble changes size."""
@@ -2736,7 +2748,7 @@ class AssistantBubble(Vertical):
             self._body_switcher.current = "assistant-markdown"
             self._display_button.label = "Text"
         else:
-            self._body.update(Text(self.text))
+            self._body.update(self.renderable)
             self._body_switcher.current = "assistant-text"
             self._display_button.label = "Markdown"
         if self._body_switcher.current == "assistant-text" and self._display_anchor_y is not None:
@@ -2746,12 +2758,14 @@ class AssistantBubble(Vertical):
         self,
         event: Markdown.TableOfContentsUpdated,
     ) -> None:
-        """Release the temporary display anchor after native Markdown layout."""
-        if (
-            event.markdown is self._markdown_body
-            and self._body_switcher.current == "assistant-markdown"
-            and self._display_anchor_y is not None
-        ):
+        """Style team mentions and release the temporary anchor after Markdown layout."""
+        if event.markdown is not self._markdown_body:
+            return
+        if self.team_mentions:
+            for block in event.markdown.query(Static):
+                if isinstance(block.content, Content):
+                    block.content = block.content.highlight_regex(MENTION, style=MENTION_COLOR)
+        if self._body_switcher.current == "assistant-markdown" and self._display_anchor_y is not None:
             self.call_after_refresh(self._finish_display_transition_after_refresh)
 
     def _finish_display_transition_after_refresh(self) -> None:

@@ -206,7 +206,7 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 "new-chat": ("➕", "New Chat"),
                 "rail-chat": ("💬", "Chat History"),
                 "rail-files": (DirectoryTree.ICON_NODE.strip(), "File Explorer"),
-                "rail-team": ("●●", "Team"),
+                "rail-team": ("👥", "Team"),
                 "rail-settings": ("🔧", "Settings · General"),
             }
             self.assertEqual(rail.children[0].region.y, rail.content_region.y)

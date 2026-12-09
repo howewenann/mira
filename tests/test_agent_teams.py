@@ -67,7 +67,7 @@ class Frontend:
         self.events.append(event)
 
     async def request(self, request):
-        raise AssertionError(f"Unexpected Main frontend request: {request!r}")
+        raise AssertionError(f"Unexpected Lead frontend request: {request!r}")
 
 
 class CaptureCallbacks(BaseCallbackHandler):
@@ -120,7 +120,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
                 return answer("", recruit("Ada", "recruit-a", "Read the docs"), recruit("Lin", "recruit-b", "Inspect the tests"))
             if prompts == ["Recruit"]:
                 await asyncio.gather(*(event.wait() for event in working.values()))
-            return answer("Main continued")
+            return answer("Lead continued")
 
         app = await self.start(script)
         main = await app._open_team_session()
@@ -134,7 +134,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         finally:
             var_child_runnable_config.reset(callback_token)
             OUTER_EXECUTION.reset(token)
-        self.assertEqual(result.final_text, "Main continued")
+        self.assertEqual(result.final_text, "Lead continued")
         self.assertFalse(release.is_set())
         members = {member.name: member for member in transport.registry.members}
         self.assertEqual(set(members), {"Ada", "Lin"})
@@ -166,7 +166,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(tool_runtime)
             self.assertEqual(member.status, "running")
         self.assertTrue(callback.model_inputs)
-        self.assertNotIn("Assignment from Main", repr(callback.model_inputs))
+        self.assertNotIn("Assignment from Lead", repr(callback.model_inputs))
         release.set()
         await asyncio.wait_for(asyncio.gather(*(t.job for t in transport._threads.values())), 15)
         await main.prompt("Continue")
@@ -186,7 +186,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
     async def test_parallel_calls_cannot_bypass_validation_or_capacity(self):
         calls = [recruit("Ada", "ada"), recruit("aDA", "duplicate"), recruit("Everybody", "everyone-ok"),
                  recruit("Lin", "lin"), recruit("Tess", "tess"), recruit("Eli", "eli"), recruit("Sam", "full"),
-                 recruit("Main", "main"), recruit("everyone", "reserved"), recruit("team-member", "template"),
+                 recruit("Lead", "main"), recruit("everyone", "reserved"), recruit("team-member", "template"),
                  recruit("Empty", "empty", "  "), {"name": "recruit_teammate", "id": "missing", "args": {}}]
 
         async def script(messages):
@@ -279,7 +279,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(member.status, "closed")
         self.assertTrue(private_path.is_file())
 
-        # Reopening Main replaces its live session object. Its teammate IDs
+        # Reopening Lead replaces its live session object. Its teammate IDs
         # still belong to the original registry for this application lifetime.
         await app.open_session(main.id)
         with self.assertRaises(FileNotFoundError):
@@ -464,7 +464,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
                 "eval": {"code": "console.log('eval executed')"},
                 "start_async_task": {"subagent_type": "team-member", "description": "Bypass"},
                 "recruit_teammate": {"name": "Bypass", "instructions": "Do work"},
-                "send_message": {"recipient": "Main", "message": "Bypass"},
+                "send_message": {"recipient": "Lead", "message": "Bypass"},
             }
             return [{"name": name, "id": f"denied-{name}", "args": args[name]} for name in names]
 
@@ -479,12 +479,12 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
 
         async def script(messages):
             last = messages[-1]
-            if isinstance(last, HumanMessage) and last.content == "Run Main tools":
+            if isinstance(last, HumanMessage) and last.content == "Run Lead tools":
                 return answer("", *forbidden(("start_async_task",)), recruit("Ada", "legitimate"),
                               {"name": "task", "id": "sync-fork", "args": {
                                   "subagent_type": "fork", "description": "Check your tool permissions"}},
                               {"name": "eval", "id": "eval", "args": {"code": (
-                                  "console.log('Main eval succeeded'); "
+                                  "console.log('Lead eval succeeded'); "
                                   "console.log('Team mail type:', typeof tools === 'undefined' ? 'undefined' : typeof tools.sendMessage);"
                               )}})
             if isinstance(last, HumanMessage) and str(last.content).startswith("Your name is "):
@@ -499,7 +499,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
             "name": "fork", "description": "Check tool permissions", "mode": "fork", "model": fork,
         }])
         main = await app._open_team_session()
-        await main.prompt("Run Main tools")
+        await main.prompt("Run Lead tools")
         member, = main._team.registry.members
         self.assertEqual(member.name, "Ada")
         await asyncio.wait_for(main._team._threads[member.thread_id].job, 15)
@@ -507,7 +507,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         results = {msg.tool_call_id: msg for msg in (await state(main))["messages"] if isinstance(msg, ToolMessage)}
         self.assertEqual(results["denied-start_async_task"].status, "error")
         self.assertIn("Synchronous fork completed", results["sync-fork"].content)
-        self.assertIn("Main eval succeeded", results["eval"].content)
+        self.assertIn("Lead eval succeeded", results["eval"].content)
         self.assertIn("Team mail type: undefined", results["eval"].content)
         worker = app._sessions[member.session_id]
         worker_state = await state(worker)

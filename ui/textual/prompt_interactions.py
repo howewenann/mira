@@ -1,4 +1,4 @@
-"""Native interrupt decisions shared by Main and teammate prompt panels."""
+"""Native interrupt decisions shared by Lead and teammate prompt panels."""
 
 from __future__ import annotations
 

@@ -189,21 +189,21 @@ class MiraApplication:
             return await self._open_session(session_id, resume)
 
     def active_team_session(self, session_id: str) -> MiraSession | None:
-        """Reattach a view without closing a live Main and its owned team."""
+        """Reattach a view without closing a live Lead and its owned team."""
         session = self._sessions.get(session_id)
         if session is not None and session.team_enabled and session.runtime_state != "closed":
             return session
         return None
 
     async def _open_team_session(self) -> MiraSession:
-        """Internal opt-in for a new Main session with a durable team."""
+        """Internal opt-in for a new Lead session with a durable team."""
         async with self._session_lifecycle_lock:
             session = await self._open_session(self.new_session_id())
             await session.enable_team()
             return session
 
     def _is_private_teammate(self, session_id: str | None) -> bool:
-        """Recognize teammate IDs even after their Main session is replaced."""
+        """Recognize teammate IDs even after their Lead session is replaced."""
         if not isinstance(session_id, str) or not session_id:
             return False
         session = self._sessions.get(session_id)

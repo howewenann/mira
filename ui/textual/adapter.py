@@ -82,11 +82,16 @@ class TextualFrontend(RendererAdapter):
             if not visible():
                 return hidden
             chat = self.renderer.query_one(ChatLog)
+            session = self.renderer.core_session
             chat.activity_waiting(True)
+            if session is not None and session.team_enabled:
+                self.renderer._refresh_team_widgets()
             try:
                 return await parent_request(request)
             finally:
                 chat.activity_waiting(False)
+                if session is self.renderer.core_session and session is not None and session.team_enabled:
+                    self.renderer._refresh_team_widgets()
 
         with self.renderer._context():
             while True:

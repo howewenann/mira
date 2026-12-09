@@ -142,10 +142,10 @@ class AutocompleteModelTests(unittest.TestCase):
         self.assertIsNone(completion_fragment("/help text", 3))
         self.assertIsNone(completion_fragment("Review /he", 10))
 
-    def test_file_filtering_is_case_insensitive_alphabetical_and_capped(self) -> None:
+    def test_file_filtering_is_case_insensitive_and_alphabetical(self) -> None:
         paths = [f"src/Auth{index:02}.py" for index in range(12)] + ["SRC/auth.py"]
         items = file_items(paths, "aUtH")
-        self.assertEqual(len(items), 5)
+        self.assertEqual(len(items), 13)
         self.assertEqual(
             [item.display for item in items],
             sorted((item.display for item in items), key=lambda value: (value.casefold(), value)),
@@ -222,8 +222,24 @@ class AutocompleteModelTests(unittest.TestCase):
         )
         self.assertEqual(attachment_items([], [], "rfl", tools=tools), [])
 
+    def test_team_completions_preserve_canonical_names_and_explicit_files(self) -> None:
+        resource = MCPResource(token="mcp__dev__notes", server="dev", uri="dev://notes",
+                               name="Notes", description="")
+        sources = dict(teammates=("Lead", "Developer"), tools=[{"name": "development"}],
+                       subagents=[{"name": "DevOps"}])
+        matches = attachment_items(["Developer"], [resource], "dev", **sources)
+        self.assertEqual({item.kind for item in matches}, {"team", "file", "mcp_resource", "tool", "subagent"})
+        self.assertEqual(attachment_items(["Developer"], [resource], "DEV", **sources), matches)
+        self.assertEqual(attachment_items(["Developer"], [resource], "Dev", **sources), matches)
+        self.assertEqual(matches[0].insertion, "@Developer")
+        self.assertEqual(next(item.insertion for item in matches if item.kind == "file"), '@"Developer"')
+        self.assertEqual([item.insertion for item in attachment_items(["Developer"], [], '"dev', **sources)],
+                         ['@"Developer"'])
+        self.assertEqual(attachment_items(["README"], [], "", after_addresses=True)[0].insertion, '@"README"')
+
     def test_completion_rows_use_exact_label_styles_without_coloring_content(self) -> None:
         expected = {
+            "team": ("TEAM", "#5BB8B1"),
             "tool": ("TOOL", "#78d5cf"),
             "mcp_resource": ("RSRC", "#c7a0e8"),
             "file": ("FILE", "#aeb8be"),
