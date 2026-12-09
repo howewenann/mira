@@ -80,16 +80,11 @@ It becomes a new prompt only after you explicitly submit it again. Use
 `python -m unittest tests.test_steering_completion` for timing-sensitive checks
 at the acceptance boundary.
 
-Run the standalone probes from the configured workspace to check FIFO
-delivery, native completion routing, and parent and child isolation.
+The scripted regressions cover FIFO delivery, native completion routing,
+approval, and parent and child isolation.
 
 ```powershell
-python tests/probes/mira_steering_probe.py
-python tests/probes/mira_steering_after_model_probe.py
-python tests/probes/mira_steering_completion_probe.py --require-complete
-python -m tests.probes.mira_steering_approval_probe --direct
-python tests/probes/mira_steering_subagent_probe.py
-python tests/probes/mira_steering_parent_notification_probe.py --scripted-parent
+python -m unittest tests.test_steering tests.test_steering_completion tests.test_live_steering_integration
 ```
 
 ## Transient Plan/Act transitions
@@ -2137,9 +2132,9 @@ model.
 
 ## Textual workspace (approved v34)
 
-Use a disposable workspace. Compare the panel and dock layout with
-`tests/probes/mira_textual_workspace_probe_v34.py`. Check 80×24, 110×32,
-160×48, and 200×48 terminals.
+Use a disposable workspace. Check the panel and dock layout at 80×24, 110×32,
+160×48, and 200×48. Run `python -m unittest tests.test_textual_workspace` for
+scripted layout and navigation checks.
 
 1. Launch MIRA. Expected: full-width teal status/footer, 9-column rail, Chat,
    collapsed History, and closed dock. Check that ➕, 💬, and 📁 are centered at
@@ -2397,11 +2392,11 @@ unresolved approval/Plan/Goal controls must remain accessible.
     standalone notice/compaction styling, saved ordering and no activity counts
     or orphan entries from the transient waiting indicator.
 
-Reproduce deterministic actual-app exports with
+Capture the production app with
 `python -m tests.manual.capture_transcript --out <temporary-directory>`.
-For color inspection, unset `NO_COLOR` in that test process. Compare with the
-local approved `probe/mira_legacy_transcript_probe.py`; keep its frozen UI copies
-uncommitted and excluded from production code accounting.
+For color inspection, unset `NO_COLOR` in that test process. The
+[Phase 3 validation report](phase3-native-validation.md#visual-evidence) records
+the original visual reference and comparison.
 
 ## Agent Teams final acceptance
 

@@ -8,6 +8,11 @@ dist/
 build/
 *.egg-info/
 
+# Local verification workspaces and probe output
+/.tmp/
+/tests/probes/logs/*.log
+/tests/probes/logs/*_provider.jsonl
+
 # vs-code stuff
 .vscode/
 .codex/

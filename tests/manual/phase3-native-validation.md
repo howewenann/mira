@@ -88,9 +88,10 @@ explains its local elapsed clock in the summary tooltip. Exact historical totals
 would require optional timing fields on the detached payloads; this change does
 not fabricate them or alter storage.
 
-The approved executable probe and frozen dependencies stay available locally and
-uncommitted. They are UX references, excluded from production accounting. The
-new code adapts the actual Phase 2C widgets rather than copying frozen modules.
+The historical comparison used the executable reference and frozen dependencies
+recorded in Git at `79dc3aeaad4f34775bfaae9c4f5fab61c4be881d`. Production
+adapted the Phase 2C widgets. The reference is excluded from the historical
+production counts below.
 
 ## Performance
 
@@ -108,10 +109,10 @@ Median results from three samples on the same machine:
 The streaming values are medians of each sample's median chunk latency. The
 native maximum-chunk medians were 223.8 ms and 627.0 ms respectively. This is
 an improvement in these workloads, not a promise of smooth rendering at every
-transcript size. Raw samples and source fingerprints are retained in
-[baseline](artifacts/phase3-native/baseline-benchmark.json),
-[production](artifacts/phase3-native/production-benchmark.json) and
-[eager-detail](artifacts/phase3-native/eager-benchmark.json) results.
+transcript size. The baseline, production, and eager-detail samples and source
+fingerprints are recorded under `tests/manual/artifacts/phase3-native/` in Git
+at `b48eaa6895b0cff7dd806932825c2e9818c51473`. For a current production
+run, use `python -m tests.manual.benchmark_transcript --out <temporary-directory>`.
 
 The same benchmark runs at 110 x 44, with three samples per workload. It replays
 100 calls across ten turns and 500 across twenty, with 400-line thinking blocks
@@ -260,13 +261,11 @@ passed `git diff --check`. At validation time, local HEAD and remote main were
 
 ## Visual evidence
 
-Representative final exports were inspected against the approved probe:
-
-- [Approved reference](artifacts/phase3-native/approved-reference.png).
-- [Production expanded history](artifacts/phase3-native/production-expanded.png).
-- [Production inline output](artifacts/phase3-native/production-inline.png).
-- [Narrow production viewport](artifacts/phase3-native/production-narrow.png).
-- [Production Inspector](artifacts/phase3-native/production-inspector.png).
+The approved reference and production exports for expanded history, inline
+output, the narrow viewport, and Inspector are recorded under
+`tests/manual/artifacts/phase3-native/` in Git at
+`b48eaa6895b0cff7dd806932825c2e9818c51473`. To capture the current UI, run
+`python -m tests.manual.capture_transcript --out <temporary-directory>`.
 
 The native keylines, teal filled/solid summary, category colors, aligned clocks,
 inline details and original message bubbles match the reference's presentation
@@ -274,8 +273,7 @@ inside the existing production application layout. At narrow width, labels and
 counts ellipsize without covering the clock; full arguments/output remain inside
 the detail. Native tests inspect rendered strips as well as geometry, including
 hover/focus and collapsed/expanded glyphs at 60, 110 and 150 columns. Additional
-temporary exports covered waiting and successful collapse; only distinct
-representative images are retained here.
+temporary exports covered waiting and successful collapse.
 
 Capture uses the actual production MiraApp and native compositor, not a mockup.
 The supplied probe was executed separately and its actual frames compared.

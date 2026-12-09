@@ -2,7 +2,7 @@
 """EXTENDED live-LLM diagnostic for MIRA Act, Plan, and Goal context handoff.
 
 Usage from the MIRA repository, in its normal Python/Conda environment:
-    python path/to/probe_mira_handoff_live.py
+    python tests/probes/probe_mira_handoff_live_v3.py
 
 This is a candidate *probe*, not a modification to MIRA's production handoff.
 It uses real MIRA Act and Plan compiled agents and the Main/Summarization models
