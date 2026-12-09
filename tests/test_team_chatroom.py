@@ -15,6 +15,7 @@ from textual.worker import WorkerState
 from config.settings import set_tool_always_allow
 from core.interface.events import RuntimeEvent
 from core.interface.requests import MCPElicitationRequest
+from session.context import append_event
 from session.goals import goal_artifact, replace_current_goal
 from session.plans import plan_artifact, replace_current_plan
 from tests import test_agent_teams as teams
@@ -624,6 +625,116 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(effect.read_text(), "changed by the user")
             self.assertEqual(len(write_requests), 1)
             self.assertEqual(inspector.teammate.turn_id, turn_id)
+
+    async def test_inspector_recovers_only_the_selected_teammate_and_keeps_queued_mail(self):
+        model_inputs = []
+
+        async def script(messages):
+            prompts = inputs(messages)
+            model_inputs.append(prompts)
+            if prompts[0].startswith("Your name is "):
+                if "Next assignment" in prompts[-1]:
+                    return answer("PRIVATE FRESH ASSIGNMENT")
+                return answer("", {"name": "ask_user", "id": "q",
+                                   "args": {"question": "PRIVATE QUESTION", "options": ["One", "Two"]}})
+            if "a" not in results(messages):
+                return answer("", recruit("Developer", "a"), recruit("Reviewer", "b"))
+            return answer("Main finished")
+
+        app, main = await self.launch(script)
+        async with app.run_test(size=(148, 44)) as pilot:
+            await self.submit(app, pilot, "/team")
+            await self.until(lambda: main.team_enabled)
+            main._team_delivery._call_later = ManualTimer().call_later
+            await self.submit(app, pilot, "Recruit")
+            await self.until(lambda: not app.busy and len(main.team_pending_requests()) == 2)
+            developer, reviewer = (main._team.registry.resolve(name) for name in ("Developer", "Reviewer"))
+            child = main._team.session(developer)
+            other = main._team.session(reviewer)
+            child_request, other_request = child.frontend.pending, other.frontend.pending
+            cfg = {"configurable": {"thread_id": main.id}}
+            main_checkpoint = (await main.agent.aget_state(cfg)).config
+            self.assertFalse(await main.abandon_teammate(developer.id, run_id=developer.run_id))
+            await self.submit(app, pilot, "@Developer Queued before recovery")
+            await self.until(lambda: len(main.team_snapshot()["board"]) == 1)
+            board = main.team_snapshot()["board"]
+            inspector = await self.open_member(app, pilot, developer.id)
+            await self.press_button(pilot, await self.teammate_action(inspector))
+            await self.until(lambda: inspector.teammate.recovery == "interaction" and inspector._teammate_recover is not None)
+            self.assertIsNone(child.frontend.pending)
+            self.assertIsNone(inspector._teammate_panel)
+            self.assertFalse(main.respond_to_teammate(child_request, "One"))
+            steering = append_event(child.record, {
+                "type": "steering", "text": "PRIVATE UNCONFIRMED STEERING", "status": "unconfirmed",
+                "message_id": "unconfirmed-steer", "metadata": {"thread_id": child.id},
+            })
+            child.store.save(child.record)
+            run_id = developer.run_id
+            before_count = len(model_inputs)
+            with patch.object(main._team, "_save", side_effect=OSError("fixture team save failed")):
+                with self.assertRaisesRegex(OSError, "fixture team save failed"):
+                    await main.abandon_teammate(developer.id, run_id=run_id)
+            self.assertEqual(developer.status, "stopped")
+            self.assertEqual(child.pending_recovery, "abandon")
+            inspector.refresh_teammate()
+            await self.until(lambda: inspector.teammate.recovery == "abandon" and inspector._teammate_recover is not None)
+            await self.press_button(pilot, inspector._teammate_recover)
+            await self.until(lambda: developer.status == "idle" and inspector.teammate.recovery == "none")
+            self.assertEqual(len(model_inputs), before_count)
+            self.assertEqual(main.team_snapshot()["board"], board)
+            self.assertEqual(developer.run_id, run_id)
+            self.assertEqual(main._team._threads[developer.thread_id].runs[run_id], "interrupted")
+            self.assertEqual(other.frontend.pending.id, other_request.id)
+            self.assertIsNone(inspector._teammate_recover)
+            self.assertEqual((await main.agent.aget_state(cfg)).config, main_checkpoint)
+            self.assertFalse(main.store.path(child.id).exists())
+            saved = child.store.read(child.store.path(child.id))
+            settled = next(event for event in saved["events"] if event["id"] == steering["id"])
+            self.assertEqual((settled["status"], settled["text"]), ("undelivered", steering["text"]))
+            notices = [event for event in main.record["events"]
+                       if event.get("metadata", {}).get("request_id") == child_request.id]
+            self.assertEqual([notice["text"] for notice in notices], ["Developer's request was closed."])
+            self.assertNotIn("PRIVATE QUESTION", repr(main.record["events"]))
+            child_checkpoint = await child.agent.aget_state({"configurable": {"thread_id": child.id}})
+            self.assertFalse(child_checkpoint.next or child_checkpoint.interrupts)
+            self.assertEqual(results(child_checkpoint.values["messages"])["q"].status, "error")
+
+            await self.submit(app, pilot, "@Developer Next assignment")
+            await self.until(lambda: developer.run_id != run_id and developer.status == "idle")
+            self.assertTrue(any("Queued before recovery" in prompt for prompt in model_inputs[-1]))
+            self.assertIs(main._team.session(developer), child)
+            self.assertEqual(other.frontend.pending.id, other_request.id)
+
+    async def test_main_recover_command_abandons_provider_error_and_restores_input(self):
+        calls = []
+
+        async def script(messages):
+            calls.append(inputs(messages)[-1])
+            if calls[-1] == "Provider failure":
+                raise RuntimeError("fixture provider error")
+            return answer("FRESH_MAIN_RESULT")
+
+        app, main = await self.launch(script)
+        async with app.run_test(size=(135, 42)) as pilot:
+            await self.submit(app, pilot, "Provider failure")
+            await self.until(lambda: not app.busy and main.pending_recovery == "incomplete")
+            log = app.query_one(ChatLog)
+            await self.submit(app, pilot, "Rejected instruction")
+            await self.until(lambda: not app.busy and any(
+                "error: The previous operation" in renderable_plain(child) for child in log.children
+            ))
+            self.assertEqual(calls, ["Provider failure"])
+            output = "\n".join(renderable_plain(child) for child in log.children)
+            self.assertEqual(output.count("Interrupted execution detected"), 1)
+            await self.submit(app, pilot, "/recover")
+            await self.until(lambda: not app.busy and main.pending_recovery == "none")
+            output = "\n".join(renderable_plain(child) for child in log.children)
+            self.assertIn("Unfinished execution abandoned", output)
+            self.assertEqual(calls, ["Provider failure"])
+            self.assertFalse(app.query_one("#prompt", PromptBox).disabled)
+            await self.submit(app, pilot, "New instructions")
+            await self.until(lambda: not app.busy and calls[-1] == "New instructions")
+            self.assertTrue(any(event.get("text") == "FRESH_MAIN_RESULT" for event in main.record["events"]))
 
     async def test_drawer_and_disband_confirmation_preserve_main(self):
         working, hold, main_working, release_main = (asyncio.Event() for _ in range(4))

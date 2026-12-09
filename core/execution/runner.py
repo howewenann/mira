@@ -763,8 +763,9 @@ async def run_turn(
         if callable(waiting_started):
             waiting_started()
 
+        consumers = None
         try:
-            await asyncio.gather(
+            consumers = asyncio.gather(
                 consume_live_tool_errors(
                     stream,
                     event_renderer,
@@ -801,7 +802,17 @@ async def run_turn(
                 ),
                 capture_output(stream.output(), output),
             )
+            await asyncio.shield(consumers)
         except BaseException as exc:
+            # Finish native stream cancellation and its checkpoint writes before
+            # the session discovers recovery or releases the turn to a new owner.
+            try:
+                if abort := getattr(stream, "abort", None):
+                    await abort()
+            finally:
+                if consumers is not None:
+                    consumers.cancel()
+                    await asyncio.gather(consumers, return_exceptions=True)
             render_projected_tool_errors(
                 projected_tool_errors,
                 event_renderer,

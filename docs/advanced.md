@@ -320,7 +320,7 @@ use `[...]`.
 | Plans | `/plan-show` reopens the retained Plan; `/plan-resume` runs an incomplete retained Plan in Act; `/plan-clear` removes it without deleting history. |
 | Goals | `/goal <prompt>` creates an Objective + Success Criteria Goal; `/goal-show`, `/goal-resume` and `/goal-clear` reopen, resume or remove the retained Goal. |
 | Configuration | `/settings` opens General settings; `/models` opens model management; `/reload` rereads configuration/resources and rebuilds agents; `/reload-runtime` also restarts MCP. |
-| Recovery and context | `/continue` explicitly resumes an interrupted operation after reviewing possible repeated side effects; `/compact` summarizes older context now. |
+| Recovery and context | `/continue` resumes an interrupted operation, `/recover` abandons unfinished execution, and `/compact` summarizes older context. |
 | Chat and history | `/new-chat` starts another saved chat; `/clear` clears only the display; `/clear-chat` clears the current saved transcript; `/clear-all-chats` deletes saved chats/compaction archives and leaves the active chat empty. |
 | Local cleanup | `/clear-uploads` deletes the current chat's uploads; `/clear-all-uploads` deletes workspace uploads; `/clear-errors` deletes workspace error reports; `/clear-prompts` clears input history. These and the saved-chat clearing commands ask for confirmation. |
 
@@ -349,9 +349,9 @@ native slash-command language. Use `mira --help` for CLI options, including
 `--listen HOST:PORT`; see the [ACP guide](../protocols/acp/README.md).
 Its existing local/MCP prompt expansion remains
 available. Explicit skill pinning and Workflow slash launching are currently
-Textual capabilities, not one-shot CLI features. Do not pass `-p /continue` to
-retry saved work: reopen it in Textual with `mira --session SESSION_ID`, then
-type `/continue` after reviewing the side effects.
+Textual capabilities, not one-shot CLI features. For checkpoint recovery,
+reopen the saved session in Textual with `mira --session SESSION_ID`, then
+use `/continue` or `/recover`.
 
 ACP stdio and HTTP accept text prompts and protocol mode/configuration requests;
 they do not advertise or dispatch the Textual slash-command catalog. Python API
@@ -422,10 +422,11 @@ mira --resume
 mira --session SESSION_ID
 ```
 
-Pending approval or question interrupts are shown again on reopening. If work
-stopped without a checkpointed answer, resolve the underlying issue and review
-whether an external side effect already happened, then type `/continue` to resume
-the interrupted operation. Opening the session does not retry it automatically. `/compact`
+Pending approval or question interrupts are shown again on reopening. Once the
+execution has stopped, use `/continue` to resume an interrupted operation or
+`/recover` to abandon unfinished work and submit new instructions. Review any
+possible side effects before continuing. Recovery keeps conversation history and
+completed actions. `/compact`
 immediately applies the active DeepAgents summarization policy to older
 context; it does not erase the saved transcript. Use `/context-report` to
 inspect current context pressure. See [sessions](../ARCHITECTURE_DECISIONS.md#sessions-and-persistence),
@@ -446,6 +447,11 @@ Prompts without an address go to Main. A second `/team` disbands the team
 when Main is idle and has no pending checkpoint recovery. Confirm before
 stopping working teammates. Disbanding
 discards undelivered messages and retains the public history.
+
+After a teammate stops, open its Inspector to **Continue**, **Restore request**,
+or **Recover** as available. **Recover** abandons only that teammate's unfinished
+execution and keeps the same teammate available for new assignments. Existing
+queued messages and other teammates' requests stay available.
 
 ## LangGraph Workflows
 

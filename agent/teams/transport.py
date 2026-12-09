@@ -132,7 +132,7 @@ class InProcessAsyncTaskTransport:
         session = self.session(member)
         return bool(
             not self._closed and session is not None and session.runtime_state == "ready"
-            and session.recovery is None and not session._transitioning and not session.application._runtime_transition
+            and session.pending_recovery == "none" and not session._transitioning and not session.application._runtime_transition
             and member.status in {"idle", "stopped", "interrupted", "error"}
         )
 
@@ -343,12 +343,19 @@ class InProcessAsyncTaskTransport:
                 self._finish(thread, run_id, (), asyncio.CancelledError())
         finally:
             thread.stopping = False
+            self._roster_changed()
         return True
+
+    def recovery_ready(self, member: Teammate) -> bool:
+        thread = self._threads.get(member.thread_id)
+        session = thread.session if thread is not None else None
+        return bool(not self._closed and session is not None and not self._busy(thread) and not thread.stopping
+                    and session.runtime_state == "ready" and not session._transitioning
+                    and not session.application._runtime_transition)
 
     async def recover(self, member: Teammate) -> bool:
         thread = self._threads.get(member.thread_id)
-        if (self._closed or thread is None or thread.session is None or thread.session.recovery is None
-                or self._busy(thread) or thread.session.application._runtime_transition):
+        if not self.recovery_ready(member) or thread.session.pending_recovery not in {"incomplete", "interaction"}:
             return False
         prior = member.status, member.run_id, member.turn_id, thread.status
         self._accept_run(thread)
@@ -362,6 +369,35 @@ class InProcessAsyncTaskTransport:
         await asyncio.shield(thread.job)
         return True
 
+    async def abandon(self, member: Teammate) -> bool:
+        thread = self._threads.get(member.thread_id)
+        if not self.recovery_ready(member):
+            return False
+
+        def settle() -> None:
+            if self._closed:
+                return
+            # The stopped invocation already settled its mail and request waiter.
+            # Make the same teammate available without starting another run or wake.
+            prior_status, prior_thread_status = member.status, thread.status
+            run_id = member.run_id
+            was_waiting = thread.runs.get(run_id) == "waiting"
+            if was_waiting:
+                thread.runs[run_id] = "interrupted"
+            member.status = thread.status = "idle"
+            try:
+                self._save()
+            except OSError:
+                member.status, thread.status = prior_status, prior_thread_status
+                if was_waiting:
+                    thread.runs[run_id] = "waiting"
+                raise
+
+        recovered = await thread.session.abandon_pending(settle=settle)
+        if recovered:
+            self._roster_changed()
+        return recovered
+
     def _thread_record(self, thread: _Thread) -> dict:
         member = thread.member
         if self._observing_initial.get():
@@ -369,7 +405,7 @@ class InProcessAsyncTaskTransport:
             # thread is busy again. Inbox wakes are independent of recruitment.
             initial = thread.runs.get(thread.initial_run_id)
             status = "idle" if initial == "success" else thread.status
-            completion = f"{member.name} completed the initial assignment turn."
+            completion = f"{member.name} completed the initial assignment turn." if initial == "success" else ""
         else:
             status = thread.status
             completion = f"{member.name} is idle." if member.status == "idle" else ""

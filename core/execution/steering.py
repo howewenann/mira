@@ -222,4 +222,4 @@ async def restore_steering_status(session: MiraSession) -> None:
             event[field] = status
             changed = True
     if changed:
-        session.application.store.save(session.record)
+        session.store.save(session.record)

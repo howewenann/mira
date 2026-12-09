@@ -2400,6 +2400,25 @@ the original visual reference and comparison.
 
 ## Agent Teams final acceptance
 
+### Native checkpoint abandonment
+
+- In a scratch session, send `Use ask_user to ask me whether to proceed, with
+  options Proceed and Stop. Wait for my answer.` Stop the turn without
+  answering, then enter `/recover`. Expect the saved request to close and an
+  abandonment message. Submit `Reply with NEW MAIN TASK without tools.`
+  Reopen the same session and repeat the new prompt. Expect the earlier
+  conversation to remain visible and the abandoned request to stay closed.
+- Enable `/team` and send `Recruit Developer and Reviewer. Ask each teammate to
+  use ask_user to request a choice between One and Two and wait for my answer.`
+  While both are waiting, send `@Developer Keep this instruction queued.` In
+  Developer's Inspector choose **Stop**, then **Recover**. Expect Developer to
+  become idle and Reviewer’s request to remain usable. Send `@Developer Reply
+  with NEW TEAM TASK, using the queued instruction as context.` Expect the same
+  Developer to receive the new assignment and queued message. Completed actions
+  from earlier work should still be present.
+
+### Integrated team flows
+
 From the MIRA checkout, launch a fresh named session with an already configured
 tool-capable Main model. The commands below use the current checkout and the
 workspace's existing model settings. Use a configured scratch workspace in

@@ -214,7 +214,7 @@ class TeamDelivery:
         session = self.main
         direct_main = MAIN in targets and session.runtime_state == "ready"
         if MAIN in targets:
-            if session.recovery is not None:
+            if session.pending_recovery != "none":
                 raise RuntimeError("Recover Main's pending checkpoint before addressing Main.")
             if (session._transitioning or session.application._runtime_transition or session.agent is None
                     or session.runtime_state not in {"ready", "running"}
@@ -239,7 +239,7 @@ class TeamDelivery:
     async def _prompt_main(self, body: str) -> None:
         # Take the normal prompt path on the same session and checkpoint.
         session = self.main
-        if (self._closed or session.runtime_state != "ready" or session.recovery is not None
+        if (self._closed or session.runtime_state != "ready" or session.pending_recovery != "none"
                 or session._transitioning or session.application._runtime_transition):
             self._dispatch(MAIN, explicit=True)
             return
@@ -304,6 +304,12 @@ class TeamDelivery:
         self._waiting = False
         self._stopped_turn_id = self.main.mode["turn_id"]
         self._cancel_main_timer()
+
+    def main_abandoned(self, turn_id: str) -> None:
+        """Settle a discovered Main execution without scheduling a team wake."""
+        self.main_stopping()
+        self._main_execution = {"turn_id": turn_id, "status": "stopped"}
+        self.save()
 
     def turn_finished(self, session: MiraSession, final_text: str | None, error, *, automatic: bool) -> None:
         key = session._team_member.id if session._team_member else MAIN
@@ -422,7 +428,7 @@ class TeamDelivery:
             not self._closed and self._armed and not self._main_stopped
             and session is not None and session.runtime_state == "ready"
             and not session._transitioning and not session.application._runtime_transition
-            and session.recovery is None and session.agent is not None
+            and session.pending_recovery == "none" and session.agent is not None
             and not session.mode.get("planning") and not session.mode.get("goal_staging")
             and not session.mode.get("executing_plan") and not session.mode.get("executing_goal")
         )

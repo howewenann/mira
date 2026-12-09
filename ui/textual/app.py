@@ -165,6 +165,7 @@ class MiraApp(PromptInteractions, App[None]):
         self.confirming_interrupt = False
         self._team_toggle_active = False
         self._team_background_turn = ""
+        self._recovery_warning: tuple[str, str] | None = None
         self._loading_session = False
         self._session_selected = asyncio.Event()
         self._shutting_down = False
@@ -533,6 +534,17 @@ class MiraApp(PromptInteractions, App[None]):
                 return
 
         plan_prompt = text[len("/plan"):].strip() if text == "/plan" or text.startswith("/plan ") else None
+        if text == "/recover":
+            session = self.core_session
+            if session is None or session.snapshot(include_transcript=False).runtime_state != "ready":
+                self.system_message("Wait for the active operation to settle before recovering.", kind="warning")
+                self.action_focus_prompt()
+                return
+            self.busy = True
+            self._set_status(state="running")
+            prompt.disabled = True
+            self.turn_worker = self.run_worker(self._run_recovery(session), name="recover", exclusive=True)
+            return
         if text == "/continue":
             if (
                 self.core_session is None
@@ -646,6 +658,18 @@ class MiraApp(PromptInteractions, App[None]):
     async def _run_incomplete_continuation(self) -> None:
         await self._run_operation(self.core_session.continue_incomplete())
 
+    async def _run_recovery(self, session: MiraSession) -> None:
+        async def abandon() -> None:
+            if await session.abandon_pending():
+                self.system_message(
+                    "Unfinished execution abandoned. Previous work and conversation history have been preserved.",
+                    kind="info",
+                )
+            else:
+                self.system_message("There is no unfinished execution to recover.", kind="info")
+
+        await self._run_operation(abandon(), source="tui.recover", error_label="recovery failed")
+
     async def _run_operation(self, operation: Awaitable[Any], *, source: str = "tui.turn", error_label: str = "error") -> None:
         previous_goal = self.session.get("current_goal") or {}
         previous_goal_state = (previous_goal.get("id"), previous_goal.get("status"))
@@ -667,6 +691,7 @@ class MiraApp(PromptInteractions, App[None]):
             self._set_status(state="error")
         finally:
             self._refresh_session_view()
+            self._warn_pending_recovery()
             self._refresh_sessions()
             goal = self.session.get("current_goal") or {}
             if (goal.get("id"), goal.get("status")) != previous_goal_state:
@@ -1041,18 +1066,31 @@ class MiraApp(PromptInteractions, App[None]):
             self._session_selected = asyncio.Event()
 
     async def _recover_open_session(self) -> None:
-        pending = self.core_session.snapshot(include_transcript=False).pending
+        if self._warn_pending_recovery() == "interaction":
+            await self._run_operation(self.core_session.resume_pending())
+
+    def _warn_pending_recovery(self) -> str:
+        if self.core_session is None:
+            return "none"
+        snapshot = self.core_session.snapshot(include_transcript=False)
+        pending = snapshot.pending
         if pending == "none":
-            return
+            self._recovery_warning = None
+            return pending
+        key = (snapshot.session_id, pending)
+        if self._recovery_warning == key:
+            return pending
+        self._recovery_warning = key
         if pending == "incomplete":
-            self.system_message(
-                "The previous operation was interrupted before its result was checkpointed. "
-                "External side effects may already have occurred. Resolve the underlying issue "
-                "and review any possible side effects, then type /continue to resume the interrupted operation.",
-                kind="warning",
-            )
-            return
-        await self._run_operation(self.core_session.resume_pending())
+            message = ("Interrupted execution detected. Type /continue to resume or /recover to abandon the "
+                       "unfinished execution. External side effects may already have occurred.")
+        elif pending == "interaction":
+            message = ("A saved request is waiting. Answer it or use /recover once the execution has stopped. "
+                       "Completed actions will not be undone.")
+        else:
+            message = "Checkpoint recovery is required. Use /recover before starting new work."
+        self.system_message(message, kind="warning")
+        return pending
 
     async def _run_prompts_command(self) -> None:
         """List the exact shared prompt registry after lazy MCP discovery."""
@@ -2338,6 +2376,8 @@ class MiraApp(PromptInteractions, App[None]):
         elif event.state in {"ready", "cancelling"}:
             self.query_one("#prompt", PromptBox).set_running(False)
             self.query_one(Inspector).refresh_steering()
+            if event.state == "ready":
+                self._warn_pending_recovery()
         state = {"turn_started": "running", "cancelling": "cancelling", "ready": "ready"}.get(event.state)
         if state is not None and not (state == "ready" and self.status_state == "error"):
             self._set_status(state=state)

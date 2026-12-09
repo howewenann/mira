@@ -60,7 +60,7 @@ class TeamRoster(ListView):
                 status = "waiting for input"
             elif member["pending"] == "interaction":
                 status += " · input recovery pending"
-            elif member["pending"] == "incomplete":
+            elif member["pending"] in {"incomplete", "abandon"}:
                 status += " · recovery pending"
             unread = f" · {member['unread']} unread" if member["unread"] else ""
             labels[member["id"]] = f"{member['name']} · {status}{unread}"

@@ -17,6 +17,9 @@ from agent.teams.registry import ACTIVE
 from core.execution.handoff import synchronize_conversation
 from core.execution.inspection.live import InspectionUpdate, LiveInspection, LiveInspectionStore
 from core.execution.inspection.persistence import inspection_from_run
+from core.execution.recovery import (
+    RecoveryError, abandon_checkpoint, needs_tool_repair, pending_interrupts, protected_history,
+)
 from core.execution.steering import SteeringTurn, restore_steering_status
 from core.execution.turns import plan_thread_id, run_user_turn
 from core.interface import Frontend, FrontendEmitter, SessionSnapshot
@@ -45,6 +48,7 @@ class MiraSession:
         "goal_context_thread_id",
         "mode_transition",
         "turn_id",
+        "checkpoint_abandonment",
     )
 
     def __init__(
@@ -138,7 +142,7 @@ class MiraSession:
         clear_runs(self.record)
         self._inspections.clear()
 
-    async def restore_graph_state(self) -> None:
+    async def restore_graph_state(self, *, verified_thread: str = "") -> None:
         """Restore application semantics and discover saved graph work without running it."""
         await restore_steering_status(self)
         if self.semantic_graph is None:
@@ -147,6 +151,7 @@ class MiraSession:
             {"configurable": {"thread_id": f"{self.id}:session"}}
         )
         saved = snapshot.values.get("mira_session") if isinstance(snapshot.values, dict) else None
+        self.mode["checkpoint_abandonment"] = None
         if isinstance(saved, dict):
             self.record["current_plan"] = deepcopy(saved.get("current_plan"))
             self.record["current_goal"] = deepcopy(saved.get("current_goal"))
@@ -161,15 +166,24 @@ class MiraSession:
             self.record["current_goal"] = None
             self.mode["current_plan"] = None
             self.mode["current_goal"] = None
-        self.recovery = None
-        for agent, thread_id in (
+        abandonment = self.mode.get("checkpoint_abandonment") or {}
+        threads = (
             (self.agent, self.id),
             (self.plan_agent, str(self.mode.get("plan_thread_id") or plan_thread_id(self.record))),
             (self.plan_agent, str((self.mode.get("goal_staging") or {}).get("thread_id") or "")),
-        ):
-            if agent is None or not hasattr(agent, "aget_state") or not thread_id:
+        )
+        recovery = None
+        for agent, thread_id in sorted(threads, key=lambda pair: pair[1] != abandonment.get("thread_id")):
+            if not thread_id:
                 continue
-            state = await agent.aget_state({"configurable": {"thread_id": thread_id}})
+            state = (await agent.aget_state({"configurable": {"thread_id": thread_id}})
+                     if callable(getattr(agent, "aget_state", None)) else None)
+            if thread_id == abandonment.get("thread_id") and thread_id != verified_thread:
+                recovery = {"agent": agent, "thread_id": thread_id, "interrupts": [],
+                            "incomplete": True, "abandon_only": True, "turn_id": abandonment["turn_id"]}
+                break
+            if state is None:
+                continue
             transition = self.mode.get("mode_transition") or {}
             if transition.get("thread_id") == thread_id and not state.next and any(
                 message.id == transition.get("message_id")
@@ -181,16 +195,19 @@ class MiraSession:
                 stage = state.values.get("planning_stage")
                 if isinstance(stage, str):
                     self.mode["planning_stage"] = stage
-            if state.config is None or not state.next:
+            interrupts = pending_interrupts(state)
+            abandon_only = not state.next and needs_tool_repair(state)
+            if not (state.next or interrupts or abandon_only):
                 continue
-            interrupts = [interrupt for task in state.tasks for interrupt in task.interrupts]
-            self.recovery = {
+            recovery = {
                 "agent": agent, "thread_id": thread_id,
                 "interrupts": interrupts, "incomplete": not bool(interrupts),
+                "abandon_only": abandon_only,
                 "turn_id": str(self.mode.get("turn_id") or ""),
             }
             break
-        if self.recovery is None and (
+        self.recovery = recovery
+        if recovery is None and (
             self.mode.get("executing_plan") or self.mode.get("executing_goal")
         ):
             self.pause_active_artifacts()
@@ -212,6 +229,14 @@ class MiraSession:
     @property
     def id(self) -> str:
         return str(self.record.get("id") or "")
+
+    @property
+    def pending_recovery(self) -> str:
+        if self.mode.get("checkpoint_abandonment") or (self.recovery or {}).get("abandon_only"):
+            return "abandon"
+        if self.recovery is None:
+            return "none"
+        return "incomplete" if self.recovery["incomplete"] else "interaction"
 
     def can_steer(self, inspection_id: str = "") -> bool:
         """Report whether Main or the selected native execution accepts steering."""
@@ -256,17 +281,19 @@ class MiraSession:
             raise RuntimeError("MIRA session or runtime is changing; retry after the transition")
         if self._active_task is not None and not self._active_task.done():
             raise RuntimeError("MIRA session already has an active turn")
+        if self.pending_recovery == "abandon":
+            raise RecoveryError("The previous operation requires /recover before new work can begin.")
         if self.recovery is not None:
             if self.recovery["incomplete"]:
                 if not kwargs.get("continue_incomplete"):
                     raise RuntimeError(
                         "The previous operation was interrupted before its result was checkpointed. "
                         "External side effects may already have occurred. Resolve the underlying issue "
-                        "and review any possible side effects, then type /continue in the Textual app "
-                        "to resume the interrupted operation."
+                        "and review any possible side effects. Use /continue to resume or /recover "
+                        "to abandon the unfinished execution."
                     )
             if "recovery" not in kwargs:
-                raise RuntimeError("Answer the pending request before submitting another message.")
+                raise RuntimeError("Answer the pending request or use /recover before submitting another message.")
         if self.agent is None:
             raise RuntimeError(self.application.agent_unavailable_message or "Main model is not configured.")
         current = asyncio.current_task()
@@ -385,6 +412,8 @@ class MiraSession:
 
     async def continue_incomplete(self) -> Any:
         """Explicitly retry a saved incomplete graph, which may repeat side effects."""
+        if self.pending_recovery == "abandon":
+            raise RecoveryError("Use /recover to finish abandoning this checkpoint.")
         if self.recovery is None or not self.recovery["incomplete"]:
             return None
         result = await self.prompt(
@@ -394,6 +423,89 @@ class MiraSession:
         if self._team is not None:
             self._team_delivery.main_available()
         return result
+
+    async def abandon_pending(self, *, settle: Callable[[], None] | None = None) -> bool:
+        """Abandon the actual interrupted thread while this session owns the checkpoint."""
+        if (self.runtime_state != "ready" or self._transitioning or self._close_lock.locked()
+                or self.application._runtime_transition or self.application._closed
+                or (self._active_task is not None and not self._active_task.done())):
+            raise RecoveryError("Recovery requires an idle session. Wait for the active operation to settle.")
+        async with self._close_lock:
+            self._transitioning = True
+            try:
+                return await self._abandon_pending(settle)
+            finally:
+                self._end_transition()
+
+    async def _abandon_pending(self, settle: Callable[[], None] | None) -> bool:
+        recovery = self.recovery or {}
+        intent = self.mode.get("checkpoint_abandonment")
+        thread_id = (intent or {}).get("thread_id") or recovery.get("thread_id") or self.id
+        graph = self.agent if thread_id == self.id else self.plan_agent
+        if graph is None or not hasattr(graph, "aget_state"):
+            if recovery or intent is not None:
+                raise RecoveryError("The affected native graph is unavailable.")
+            return False
+        config = {"configurable": {"thread_id": thread_id}}
+        before = await graph.aget_state(config)
+        if intent is None and not (before.next or pending_interrupts(before) or needs_tool_repair(before)):
+            return False
+        turn_id = str((intent or {}).get("turn_id") or recovery.get("turn_id") or self.mode.get("turn_id") or "")
+
+        async def preserve(history: dict) -> None:
+            previous = self.mode.get("checkpoint_abandonment")
+            marker = {"thread_id": thread_id, "turn_id": turn_id, "history": history}
+            if previous != marker:
+                self.mode["checkpoint_abandonment"] = marker
+                await self.persist_graph_state()
+
+        try:
+            history = intent["history"] if intent is not None else protected_history(before)
+            self.mode["checkpoint_abandonment"] = {"thread_id": thread_id, "turn_id": turn_id, "history": history}
+            await self.persist_graph_state()
+            await abandon_checkpoint(graph, config, before, history, preserve)
+            await self.restore_graph_state(verified_thread=thread_id)
+            if self.recovery is not None and self.recovery["thread_id"] == thread_id:
+                raise RecoveryError("MIRA still detects interrupted work on the recovered checkpoint.")
+            self._reconcile_abandoned_mode(thread_id)
+            if self._team is not None:
+                self._team_delivery.main_abandoned(turn_id)
+            if settle is not None:
+                settle()
+            marker = self.mode.pop("checkpoint_abandonment")
+            try:
+                await self.persist_graph_state()
+            except (Exception, asyncio.CancelledError):
+                self.mode["checkpoint_abandonment"] = marker
+                raise
+            if self.recovery is not None:
+                raise RecoveryError("Another thread still has interrupted work. Recover that thread before new work.")
+            return True
+        except (Exception, asyncio.CancelledError):
+            with suppress(Exception):
+                await self.restore_graph_state()
+            raise
+
+    def _reconcile_abandoned_mode(self, thread_id: str) -> None:
+        """Close only the formal review or mode handoff owned by the abandoned turn."""
+        from core.application.artifacts import update_artifact_event_status
+
+        if (self.mode.get("mode_transition") or {}).get("thread_id") == thread_id:
+            self.mode["mode_transition"] = None
+        if thread_id == self.id:
+            return
+        goal_thread = (self.mode.get("goal_staging") or {}).get("thread_id")
+        plan_thread = self.mode.get("plan_thread_id") or plan_thread_id(self.record)
+        pending = self.mode.get("pending_artifact")
+        if pending and thread_id == (goal_thread if pending["kind"] == "goal" else plan_thread):
+            update_artifact_event_status(self.record, pending["kind"], pending["artifact"]["id"], "cancelled")
+            self.mode["pending_artifact"] = None
+            self.store.save(self.record)
+        if goal_thread == thread_id:
+            self.mode.update(goal_staging=None, goal_revision=None)
+        elif plan_thread == thread_id:
+            self.mode["plan_revision"] = None
+        self.mode["planning_stage"] = PLANNING_STAGE_PLAN_RESEARCH if self.mode.get("planning") else None
 
     async def cancel(self) -> None:
         """Cancel the active MIRA operation for this session."""
@@ -444,7 +556,7 @@ class MiraSession:
             return False
         if self.runtime_state != "ready":
             raise RuntimeError("Main must be idle before disbanding the team.")
-        if self.recovery is not None:
+        if self.pending_recovery != "none":
             raise RuntimeError("Recover Main's pending checkpoint before disbanding the team.")
         return any(member.status in ACTIVE or self._team.stoppable(member) for member in self._team.registry.members)
 
@@ -521,20 +633,16 @@ class MiraSession:
         members = []
         for member in self._team.recruited_members() if delivery.enabled else ():
             child = self._team.session(member)
-            pending = "none"
-            if child is not None and child.recovery is not None:
-                pending = "incomplete" if child.recovery["incomplete"] else "interaction"
             members.append({"id": member.id, "name": member.name, "session_id": member.session_id,
-                            "status": member.status, "pending": pending,
+                            "status": member.status, "pending": child.pending_recovery if child else "none",
                             "unread": delivery.mail.unread_count(member.id)})
         committed = {member["id"] for member in members}
         recruiting = tuple(
             {"id": member.id, "name": member.name, "status": "recruiting", "pending": "none", "unread": 0}
             for member in self._team.registry.members if delivery.enabled and member.id not in committed
         )
-        pending = "none" if self.recovery is None else "incomplete" if self.recovery["incomplete"] else "interaction"
         main = {"id": MAIN, "name": MAIN, "status": "idle" if self.runtime_state == "ready" else self.runtime_state,
-                "pending": pending, "unread": delivery.mail.unread_count(MAIN)}
+                "pending": self.pending_recovery, "unread": delivery.mail.unread_count(MAIN)}
         return {"enabled": delivery.enabled, "main": main, "members": tuple(members),
                 "recruiting": recruiting,
                 "board": self._team_board(delivery.mail.snapshot()) if include_board else (),
@@ -607,8 +715,8 @@ class MiraSession:
         frontend = child.frontend
         stoppable = self._team.stoppable(member)
         recovery = "none"
-        if not stoppable and child.recovery is not None:
-            recovery = "incomplete" if child.recovery["incomplete"] else "interaction"
+        if not stoppable and self._team.recovery_ready(member):
+            recovery = child.pending_recovery
         transcript = {key: child.record.get(key) for key in ("current_plan", "current_goal")}
         if include_transcript:
             transcript["events"] = child.record["events"]
@@ -649,6 +757,13 @@ class MiraSession:
         member = self._team.registry.by_id(member_id) if self._team is not None else None
         return await self._team.recover(member) if member is not None and (run_id is None or member.run_id == run_id) else False
 
+    async def abandon_teammate(self, member_id: str, *, run_id: str | None = None) -> bool:
+        """Abandon unfinished work for the selected private session only."""
+        member, child = self._teammate(member_id)
+        if child is None or (run_id is not None and member.run_id != run_id):
+            return False
+        return await self._team.abandon(member)
+
     async def set_mode(self, mode: str) -> None:
         """Select ACT or PLAN without conflating the session and graph thread."""
         from core.application.app import select_mode
@@ -680,7 +795,7 @@ class MiraSession:
             raise RuntimeError("MIRA session is closed")
         if self._transitioning or self.application._runtime_transition or (self._active_task is not None and not self._active_task.done()):
             raise RuntimeError("MIRA session already has an active operation")
-        if self.recovery is not None:
+        if self.pending_recovery != "none":
             raise RuntimeError("Answer the pending checkpoint request before changing modes")
         self._transitioning = True
 
@@ -861,7 +976,7 @@ class MiraSession:
                 "max_iterations": int(self.mode.get("rubric_max_iterations") or 3),
             },
             mcp=mcp_state,
-            pending=("incomplete" if self.recovery.get("incomplete") else "interaction") if self.recovery else "none",
+            pending=self.pending_recovery,
             execution={
                 "planning": bool(self.mode.get("planning")),
                 "executing_plan": bool(self.mode.get("executing_plan")),

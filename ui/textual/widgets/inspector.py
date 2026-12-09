@@ -30,10 +30,10 @@ from ui.textual.widgets.teammate_inspection import TeammatePrompts, TeammateTran
 
 
 class TeammateAction(Button):
-    def __init__(self, label: str, view: TeammateInspection, *, recover: bool = False) -> None:
+    def __init__(self, label: str, view: TeammateInspection, *, action: str) -> None:
         super().__init__(label, compact=True, classes="teammate-action")
         self.view = view
-        self.recover = recover
+        self.teammate_operation = action
 
 
 class Inspector(Vertical):
@@ -73,6 +73,7 @@ class Inspector(Vertical):
         self._teammate_worker: Worker | None = None
         self._teammate_action_key: tuple | None = None
         self._teammate_action: TeammateAction | None = None
+        self._teammate_recover: TeammateAction | None = None
 
     def compose(self) -> ComposeResult:
         if not self.embedded:
@@ -195,9 +196,13 @@ class Inspector(Vertical):
         status = {"waiting": "Waiting for human input", "error": "Failed"}.get(view.status, view.status.title())
         recovery = ""
         if view.recovery == "incomplete":
-            recovery = " · Interrupted before completion. Review possible side effects before continuing."
+            recovery = " · Continue or recover after reviewing possible side effects."
         elif view.recovery == "interaction":
-            recovery = " · Restore the pending request to answer it."
+            recovery = " · Restore the request or recover to abandon it."
+        elif view.recovery == "abandon":
+            recovery = " · Recover before assigning new work."
+        if view.recovery != "none":
+            recovery += " Completed actions will not be undone."
         header = self.query_one("#teammate-inspector-header", Horizontal)
         header.display = True
         header.query_one(Static).update(f"{view.name} · {status}{recovery}")
@@ -205,11 +210,15 @@ class Inspector(Vertical):
         if key != self._teammate_action_key:
             self._detach_teammate_action()
             self._teammate_action_key = key
-            if view.stoppable or view.recovery != "none":
+            if view.stoppable or view.recovery in {"incomplete", "interaction"}:
                 label = ("Stop" if view.stoppable else "Continue" if view.recovery == "incomplete"
                          else "Restore request")
-                self._teammate_action = TeammateAction(label, self.teammate, recover=not view.stoppable)
+                action = "stop" if view.stoppable else "resume"
+                self._teammate_action = TeammateAction(label, self.teammate, action=action)
                 header.mount(self._teammate_action)
+            if view.recovery != "none":
+                self._teammate_recover = TeammateAction("Recover", self.teammate, action="abandon")
+                header.mount(self._teammate_recover)
         pending = view.pending
         previous_id = previous.pending.id if previous and previous.pending else None
         if previous is None or previous.status != view.status:
@@ -246,17 +255,27 @@ class Inspector(Vertical):
     def teammate_action(self, event: Button.Pressed) -> None:
         event.stop()
         button = event.button
-        if button is not self._teammate_action or self._owner is None:
+        if button not in (self._teammate_action, self._teammate_recover) or self._owner is None:
             return
-        view = button.view
-        operation = self._owner.recover_teammate if button.recover else self._owner.stop_teammate
-        self.run_worker(self._run_teammate_action(operation, view), name="teammate-action")
+        for control in (self._teammate_action, self._teammate_recover):
+            if control is not None:
+                control.disabled = True
+        self.run_worker(self._run_teammate_action(self._owner, button), name="teammate-action")
 
-    async def _run_teammate_action(self, operation, view: TeammateInspection) -> None:
+    async def _run_teammate_action(self, owner: MiraSession, button: TeammateAction) -> None:
+        view = button.view
+        operation = {"stop": owner.stop_teammate, "resume": owner.recover_teammate,
+                     "abandon": owner.abandon_teammate}[button.teammate_operation]
         try:
-            await operation(view.member_id, run_id=view.run_id)
-        except (OSError, RuntimeError):
+            if await operation(view.member_id, run_id=view.run_id) and button.teammate_operation == "abandon":
+                self.notify("Unfinished execution abandoned. Previous work and conversation history have been preserved.")
+        except Exception:
             self.notify(f"Could not complete the action for {view.name}.", severity="error")
+        finally:
+            self.refresh_teammate()
+            for control in (self._teammate_action, self._teammate_recover):
+                if control is not None:
+                    control.disabled = False
 
     def _detach_teammate_prompt(self) -> None:
         if self._teammate_panel is not None:
@@ -267,10 +286,12 @@ class Inspector(Vertical):
             self._teammate_worker = None
 
     def _detach_teammate_action(self) -> None:
-        if self._teammate_action is not None:
-            self._teammate_action.display = False
-            self._teammate_action.remove()
-            self._teammate_action = None
+        for button in (self._teammate_action, self._teammate_recover):
+            if button is not None:
+                button.display = False
+                button.remove()
+        self._teammate_action = None
+        self._teammate_recover = None
         self._teammate_action_key = None
 
     def _detach_teammate(self) -> None:

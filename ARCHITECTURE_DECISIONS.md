@@ -1209,9 +1209,10 @@ closes owned connections before removing the directory.
 Returning to a live Main reattaches its existing team. Reopening Main from
 disk rebuilds its per-instance SDK transport and opens the original
 private sessions. An unfinished invocation becomes interrupted. A native
-interactive checkpoint stays available for an explicit answer. A checkpoint
-that requires `/continue` semantics still requires explicit recovery, which can
-repeat side effects if they were not checkpointed. Opening the session leaves
+interactive checkpoint stays available for an explicit answer. The Inspector
+can continue an interrupted checkpoint, restore a request, or abandon the
+selected teammate's work. Abandonment leaves queued mail available for a later
+assignment and keeps the original run interrupted. Opening the session leaves
 automatic delivery paused until an explicit interaction. Native task records
 can be reconstructed from committed recruitment associations. Only archived
 local thread IDs are retired. Project async tasks keep their native tools and
@@ -1255,10 +1256,20 @@ existing thread IDs in the same database. A terminal session-state graph owns
 retained artifacts, execution mode, attempts, revision/staging identity, and
 other MIRA-specific semantics. Session reopening reads these checkpoints and
 never injects a JSON-derived transcript summary into a new request. Pending
-interrupts are displayed before graph continuation; incomplete operations
-without an interrupt require an explicit `/continue` because an external side
-effect may have occurred. Closing a session closes its SQLite connection before
-deletion removes that session's directory, including SQLite sidecars.
+interrupts are displayed before graph continuation. `/continue` resumes an
+incomplete operation and may repeat uncheckpointed side effects. `/recover`
+abandons unfinished work and preserves completed actions. Closing a session
+closes its SQLite connection before deletion removes that session's directory,
+including SQLite sidecars.
+
+Main and teammate abandonment share [native checkpoint recovery](core/execution/recovery.py).
+Recovery takes the same session's lifecycle boundary after the native stream
+settles. Native `END` drains pending work. The native tools writer supplies
+explicit error results for unmatched calls, and `END` drains the graph again.
+Recovery verifies the latest checkpoint, existing message identities and
+completed results before reopening the session to new work. The existing
+semantic checkpoint retains an in-progress verification record so a partial
+failure can be retried after restart. Recovery does not run the graph.
 
 ### Durable transcript and subagent history
 
@@ -1352,10 +1363,9 @@ Both checkpoints must be complete: pending execution or an interrupt blocks
 handoff. MIRA rechecks both states before committing, verifies the resulting
 conversation and unrelated destination state, and commits mode or formal
 artifact execution state only after transfer succeeds. Reopened sessions show
-pending interrupts before continuation; incomplete operations without an
-interrupt require explicit `/continue` because an external side effect may
-have happened. A failed or cancelled Goal preparation does not replace the
-current Plan or Goal.
+pending interrupts before continuation. The user can continue or abandon
+unfinished execution once the session is idle. A failed or cancelled Goal
+preparation does not replace the current Plan or Goal.
 
 See [handoff.py](core/execution/handoff.py),
 [session.py](core/application/session.py), and
