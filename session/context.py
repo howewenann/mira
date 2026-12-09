@@ -104,6 +104,8 @@ def normalize_events(value: Any) -> list[dict[str, Any]]:
             if not text.strip():
                 continue
             event["text"] = text if event_type in {"steering", "steering_notice"} else text.strip()
+            if event_type == "assistant" and item.get("team_coordination") is True:
+                event["team_coordination"] = True
             if event_type == "user":
                 attachments = normalize_mcp_attachments(item.get("attachments"))
                 if attachments:
@@ -114,6 +116,8 @@ def normalize_events(value: Any) -> list[dict[str, Any]]:
                     status if status in ("pending", "incorporated", "undelivered", "cancelled", "unconfirmed")
                     else "unconfirmed"
                 )
+        elif event_type == "team_message" and event.get("message_id"):
+            pass
         elif event_type == "steering_boundary":
             event["message_ids"] = [str(key) for key in item.get("message_ids") or ()]
         elif event_type == "plan":

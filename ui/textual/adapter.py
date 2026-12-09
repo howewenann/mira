@@ -15,6 +15,19 @@ class TextualFrontend(RendererAdapter):
     """Connect typed Core events and requests to the Textual application."""
 
     def emit(self, event: FrontendEvent) -> None:
+        # Native team executions intentionally start with an empty context.
+        # Widgets mounted by their events still need Textual's app context.
+        with self.renderer._context():
+            self._emit_in_app(event)
+
+    def _emit_in_app(self, event: FrontendEvent) -> None:
+        current_session = getattr(self.renderer, "core_session", None)
+        if event.session_id and current_session is not None and event.session_id != current_session.id:
+            return
+        if isinstance(event, RuntimeEvent) and event.kind == "team_view":
+            with suppress(NoMatches):
+                self.renderer.team_changed(event)
+            return
         if isinstance(event, RuntimeEvent) and event.kind == "inspection":
             self.renderer.inspection_updated(event)
             return
@@ -52,7 +65,14 @@ class TextualFrontend(RendererAdapter):
     async def request(self, request: FrontendRequest) -> Any:
         """Give every Core request the app's serialized foreground ownership."""
         parent_request = super().request
+        def check_owner() -> None:
+            owner = getattr(request, "session_id", "")
+            current_session = self.renderer.core_session
+            if owner and current_session is not None and owner != current_session.id:
+                raise RuntimeError("Open the owning conversation to answer its pending request.")
+
         async def interact() -> Any:
+            check_owner()
             chat = self.renderer.query_one(ChatLog)
             chat.activity_waiting(True)
             try:
@@ -60,7 +80,9 @@ class TextualFrontend(RendererAdapter):
             finally:
                 chat.activity_waiting(False)
 
-        return await self.renderer.foreground_interrupt(interact)
+        check_owner()
+        with self.renderer._context():
+            return await self.renderer.foreground_interrupt(interact)
 
 
 __all__ = ["TextualFrontend"]

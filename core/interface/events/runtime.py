@@ -9,6 +9,7 @@ from core.interface.events.base import EventIdentity
 
 RuntimeKind = Literal[
     "startup", "waiting", "message_group", "session", "inspection", "configuration", "steering_handoff", "team",
+    "team_view",
 ]
 MCPPhase = Literal["initializing", "initialized", "error"]
 
@@ -25,8 +26,9 @@ class RuntimeEvent(EventIdentity):
     Inspection states are ``reset``, ``append``, ``delta``, and ``status``.
     Their detail contains ``inspection_id`` and a detached ``InspectionUpdate``.
     Steering handoff detail contains ``message_ids`` and an optional ``inspection_id``.
-    Team events describe historical lifecycle transitions. Their detail contains
-    the member ID, name, status and turn ID, without private transcript content.
+    Team lifecycle notices contain public member identity and status. Team view
+    events carry the owning Main session ID. A `changed` event invalidates the
+    live projection, and `published` identifies a committed public board entry.
     """
 
     kind: RuntimeKind

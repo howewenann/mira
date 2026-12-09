@@ -1,7 +1,10 @@
 """The ordered public board and its directed delivery references."""
 
+from __future__ import annotations
+
+import re
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Literal
 from uuid import uuid4
@@ -13,11 +16,32 @@ from agent.teams.registry import Teammate, TeamRegistry
 
 MAIN = "Main"
 EVERYONE = "everyone"
+HUMAN = "You"
 READ_BEFORE_REPLY = "Message not sent: new incoming mail from this recipient is pending."
+ADDRESS = re.compile(r"@([A-Za-z][A-Za-z0-9_-]*)(?=\s|$)")
+
+
+def addressed_prompt(text: str) -> tuple[list[str], str]:
+    """Read whitespace-delimited addresses at the start of a prompt."""
+    body = text.lstrip()
+    names = []
+    while match := ADDRESS.match(body):
+        names.append(match[1].casefold())
+        body = body[match.end():].lstrip()
+    return names, body
+
+
+@dataclass(slots=True, kw_only=True)
+class DeliveryState:
+    state: Literal["pending", "accepted", "presented", "board-only", "discarded"] = "pending"
+    input_id: str | None = None
+    receipt: str | None = None
+    invocation: str | None = None
+    delivery_failed: bool = False
 
 
 @dataclass(slots=True)
-class TeamMessage:
+class TeamMessage(DeliveryState):
     id: str
     sequence: int
     sender: str
@@ -27,11 +51,12 @@ class TeamMessage:
     origin: str
     sender_key: str
     recipient_key: str
-    state: Literal["pending", "accepted", "presented", "board-only", "discarded"] = "pending"
-    input_id: str | None = None
-    receipt: str | None = None
-    invocation: str | None = None
-    delivery_failed: bool = False
+    human_body: str | None = None
+    deliveries: dict[str, HumanDelivery] = field(default_factory=dict)
+
+    @property
+    def delivery(self) -> DeliveryState:
+        return self
 
     def input(self) -> HumanMessage:
         return HumanMessage(
@@ -46,15 +71,52 @@ class TeamMessage:
         return f"Message #{self.sequence} ({self.id}) accepted for {self.recipient}. Delivery: {self.state}."
 
 
+@dataclass(slots=True)
+class HumanDelivery(DeliveryState):
+    recipient: str
+
+
+@dataclass(slots=True)
+class HumanInboxEntry:
+    """One recipient's reference to a shared human board entry."""
+
+    message: TeamMessage
+    delivery: HumanDelivery
+
+    @property
+    def id(self) -> str:
+        return self.message.id
+
+    @property
+    def sequence(self) -> int:
+        return self.message.sequence
+
+    @property
+    def sender_key(self) -> str:
+        return self.message.sender_key
+
+    def input(self) -> HumanMessage:
+        return HumanMessage(
+            id=f"{TEAM_MAIL_ID_PREFIX}{uuid4().hex}",
+            content=f"Team message #{self.message.sequence} from the human user:\n{self.message.human_body}",
+            additional_kwargs={STEERING_NAMESPACE: "", "mira_team_sender": "human"},
+        )
+
+
+InboxEntry = TeamMessage | HumanInboxEntry
+
+
 class TeamMail:
     """Serialize publication and freshness checks on the owning event loop."""
 
-    def __init__(self, registry: TeamRegistry, save: Callable[[], None]) -> None:
+    def __init__(self, registry: TeamRegistry, save: Callable[[], None],
+                 receipts_changed: Callable[[set[int]], None]) -> None:
         self.registry = registry
         self._save = save
+        self._receipts_changed = receipts_changed
         self._first_active = 0
         self._board: list[TeamMessage] = []
-        self._inboxes: dict[str, dict[str, TeamMessage]] = {}
+        self._inboxes: dict[str, dict[str, InboxEntry]] = {}
         self._duplicates: dict[tuple[str, str, str, str], TeamMessage] = {}
         self._superseded_inputs: set[str] = set()
 
@@ -62,15 +124,23 @@ class TeamMail:
     def board(self) -> tuple[TeamMessage, ...]:
         return tuple(self._board)
 
+    def public_entry(self, sequence: int) -> dict | None:
+        if not 0 < sequence <= len(self._board):
+            return None
+        mail = self._board[sequence - 1]
+        return {**asdict(mail), "created_at": mail.created_at.isoformat(),
+                "historical": sequence <= self._first_active}
+
     def snapshot(self, *, disband: bool = False) -> dict:
         board = [{**asdict(mail), "created_at": mail.created_at.isoformat()} for mail in self._board]
         superseded = self._superseded_inputs.copy()
         if disband:
             for entry in board[self._first_active:]:
-                if entry["state"] in {"accepted", "pending"}:
-                    entry["state"] = "discarded"
-                    if entry["input_id"] is not None:
-                        superseded.add(entry["input_id"])
+                for receipt in entry["deliveries"].values() if entry["deliveries"] else (entry,):
+                    if receipt["state"] in {"accepted", "pending"}:
+                        receipt["state"] = "discarded"
+                        if receipt["input_id"] is not None:
+                            superseded.add(receipt["input_id"])
         return {
             "board": board,
             "first_active": len(board) if disband else self._first_active,
@@ -81,21 +151,33 @@ class TeamMail:
         self._first_active = state.get("first_active", 0)
         self._superseded_inputs.update(state.get("superseded_inputs", ()))
         for item in state.get("board", ()):
-            mail = TeamMessage(**{**item, "created_at": datetime.fromisoformat(item["created_at"])})
+            mail = TeamMessage(**{
+                **item, "created_at": datetime.fromisoformat(item["created_at"]),
+                "deliveries": {key: HumanDelivery(**value) for key, value in item.get("deliveries", {}).items()},
+            })
             self._board.append(mail)
             if mail.sequence <= self._first_active:
                 continue
-            self._duplicates[mail.sender_key, mail.recipient_key, mail.origin, mail.content] = mail
-            if mail.state in {"pending", "accepted"}:
-                mail.state = "pending"
-                self._inboxes.setdefault(mail.recipient_key, {})[mail.id] = mail
+            if mail.deliveries:
+                for key, delivery in mail.deliveries.items():
+                    self._restore_inbox(key, HumanInboxEntry(mail, delivery))
+            else:
+                self._duplicates[mail.sender_key, mail.recipient_key, mail.origin, mail.content] = mail
+                self._restore_inbox(mail.recipient_key, mail)
+
+    def _restore_inbox(self, key: str, mail: InboxEntry) -> None:
+        delivery = mail.delivery
+        if delivery.state in {"pending", "accepted"}:
+            delivery.state = "pending"
+            self._inboxes.setdefault(key, {})[mail.id] = mail
 
     def disband(self) -> None:
         for inbox in self._inboxes.values():
             for mail in inbox.values():
-                mail.state = "discarded"
-                if mail.input_id is not None:
-                    self._superseded_inputs.add(mail.input_id)
+                delivery = mail.delivery
+                delivery.state = "discarded"
+                if delivery.input_id is not None:
+                    self._superseded_inputs.add(delivery.input_id)
         self._inboxes.clear()
         self._duplicates.clear()
         self._first_active = len(self._board)
@@ -152,29 +234,52 @@ class TeamMail:
             raise
         return mail, True
 
-    def pending(self, recipient_key: str) -> list[TeamMessage]:
-        return [mail for mail in self._inboxes.get(recipient_key, {}).values() if mail.state == "pending"]
+    def commit_human(self, text: str, body: str, targets: dict[str, str], *, everyone: bool) -> TeamMessage:
+        mail = TeamMessage(
+            uuid4().hex, len(self._board) + 1, HUMAN,
+            EVERYONE if everyone else ", ".join(targets.values()), text, datetime.now(timezone.utc),
+            "human", "human", "", human_body=body,
+            deliveries={key: HumanDelivery(name) for key, name in targets.items()},
+        )
+        self._board.append(mail)
+        for key, delivery in mail.deliveries.items():
+            self._inboxes.setdefault(key, {})[mail.id] = HumanInboxEntry(mail, delivery)
+        try:
+            self._save()
+        except OSError:
+            self._board.pop()
+            for key in targets:
+                self._inboxes[key].pop(mail.id)
+            raise
+        return mail
+
+    def pending(self, recipient_key: str) -> list[InboxEntry]:
+        return [mail for mail in self._inboxes.get(recipient_key, {}).values()
+                if mail.delivery.state == "pending"]
 
     def unread_count(self, recipient_key: str) -> int:
         return len(self._inboxes.get(recipient_key, ()))
 
-    def automatic_batch(self, recipient_key: str) -> list[TeamMessage]:
+    def automatic_batch(self, recipient_key: str) -> list[InboxEntry]:
         batch = self.pending(recipient_key)
-        return batch if not any(mail.delivery_failed for mail in batch) else []
+        return batch if not any(mail.delivery.delivery_failed for mail in batch) else []
 
-    def accept(self, mail: TeamMessage, input_id: str, *, invocation: str | None = None) -> None:
-        if mail.input_id is not None:
-            self._superseded_inputs.add(mail.input_id)
-        mail.state, mail.input_id = "accepted", input_id
-        mail.receipt = input_id if invocation is not None else None
-        mail.invocation = invocation
+    def accept(self, mail: InboxEntry, input_id: str, *, invocation: str | None = None) -> None:
+        delivery = mail.delivery
+        if delivery.input_id is not None:
+            self._superseded_inputs.add(delivery.input_id)
+        delivery.state, delivery.input_id = "accepted", input_id
+        delivery.receipt = input_id if invocation is not None else None
+        delivery.invocation = invocation
         self._save()
+        self._receipts_changed({mail.sequence})
 
     def bind_invocation(self, recipient_key: str, invocation: str) -> None:
         changed = False
         for mail in self._inboxes.get(recipient_key, {}).values():
-            if mail.state == "accepted" and mail.invocation is None:
-                mail.invocation = invocation
+            delivery = mail.delivery
+            if delivery.state == "accepted" and delivery.invocation is None:
+                delivery.invocation = invocation
                 changed = True
         if changed:
             self._save()
@@ -187,24 +292,26 @@ class TeamMail:
         presented = []
         deferred_ids = set()
         for mail in tuple(inbox.values()):
-            if not blocked and mail.state == "accepted" and mail.input_id in ids:
-                presented.append((mail, mail.delivery_failed))
-                mail.state = "presented"
-                mail.delivery_failed = False
+            delivery = mail.delivery
+            if not blocked and delivery.state == "accepted" and delivery.input_id in ids:
+                presented.append((mail, delivery.delivery_failed))
+                delivery.state = "presented"
+                delivery.delivery_failed = False
             else:
                 blocked = True
-                if mail.input_id is not None:
-                    deferred_ids.add(mail.input_id)
+                if delivery.input_id is not None:
+                    deferred_ids.add(delivery.input_id)
         if presented:
             try:
                 self._save()
             except OSError:
                 for mail, delivery_failed in presented:
-                    mail.state = "accepted"
-                    mail.delivery_failed = delivery_failed
+                    mail.delivery.state = "accepted"
+                    mail.delivery.delivery_failed = delivery_failed
                 raise
             for mail, _ in presented:
                 del inbox[mail.id]
+            self._receipts_changed({mail.sequence for mail, _ in presented})
         return [
             message for message in messages
             if message.id not in deferred_ids and message.id not in self._superseded_inputs
@@ -213,17 +320,19 @@ class TeamMail:
     def settle(self, recipient_key: str, *, failed: bool = False) -> bool:
         # A receipt can be incorporated into graph state without surviving to
         # model input. Only presentation removes the reference from the inbox.
-        changed = False
+        changed = set()
         newly_failed = False
         for mail in self._inboxes.get(recipient_key, {}).values():
-            if mail.state != "accepted":
+            delivery = mail.delivery
+            if delivery.state != "accepted":
                 continue
-            changed = True
-            mail.state = "pending"
-            if failed and not mail.delivery_failed:
-                mail.delivery_failed = newly_failed = True
+            changed.add(mail.sequence)
+            delivery.state = "pending"
+            if failed and not delivery.delivery_failed:
+                delivery.delivery_failed = newly_failed = True
         if changed:
             self._save()
+            self._receipts_changed(changed)
         return newly_failed
 
     def routing_summary(self) -> str:
@@ -234,6 +343,9 @@ class TeamMail:
                 if len(recent) == 12:
                     break
         return ", ".join(
-            f"#{mail.sequence} {mail.sender} to {mail.recipient} ({mail.state})"
+            f"#{mail.sequence} {mail.sender} to {mail.recipient} ({mail.state})" if not mail.deliveries else
+            f"#{mail.sequence} {mail.sender} to " + ", ".join(
+                f"{delivery.recipient} ({delivery.state})" for delivery in mail.deliveries.values()
+            )
             for mail in reversed(recent)
         ) or "(none)"

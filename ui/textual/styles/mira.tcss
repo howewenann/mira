@@ -1044,6 +1044,8 @@ Button.steering-cancel {
     border: solid #5BB8B1;
 }
 
+.message.assistant.team-peer { border-title-color: $accent; }
+
 .message.mcp-activity {
     border: solid #4f7894;
     color: #e8edef;

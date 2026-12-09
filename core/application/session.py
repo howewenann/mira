@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable
 from copy import deepcopy
 from contextlib import suppress
 from functools import partial
@@ -11,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from agent.planning.policy import PLANNING_STAGE_GOAL_RESEARCH, PLANNING_STAGE_PLAN_RESEARCH
+from agent.teams.mail import MAIN, addressed_prompt
+from agent.teams.registry import ACTIVE
 from core.execution.handoff import synchronize_conversation
 from core.execution.inspection.live import InspectionUpdate, LiveInspection, LiveInspectionStore
 from core.execution.inspection.persistence import inspection_from_run
@@ -290,6 +293,8 @@ class MiraSession:
         delivery = self._team_delivery
         if delivery is not None:
             kwargs["on_steering_ready"] = partial(delivery.steering_ready, self)
+            if self._team is not None and not any(self.mode.get(flag) for flag in ("executing_plan", "executing_goal")):
+                kwargs["team_coordination"] = True
         elif self._suppressed_team_inputs:
             def suppress_disbanded_mail(router):
                 router.suppressed_team_inputs = self._suppressed_team_inputs
@@ -301,7 +306,10 @@ class MiraSession:
             await self.application._refresh_model(self)
             # Save before invoking the graph so cold recovery keeps this interaction.
             await self.persist_graph_state()
-            emitter.session_state("turn_started", {"steering": True})
+            detail = {"steering": True}
+            if automatic and self._team is not None:
+                detail["team_background"] = True
+            emitter.session_state("turn_started", detail)
             result = await run_user_turn(
                 agent=self.agent,
                 plan_agent=self.plan_agent,
@@ -423,17 +431,26 @@ class MiraSession:
             raise
         finally:
             self._transitioning = False
+        delivery.mode_changed(True)
 
-    async def disband_team(self) -> None:
+    def team_disband_needs_confirmation(self) -> bool:
+        """Check Main's lifecycle guards and whether active work would stop."""
+        if self._team is None:
+            return False
+        if self.runtime_state != "ready":
+            raise RuntimeError("Main must be idle before disbanding the team.")
+        if self.recovery is not None:
+            raise RuntimeError("Recover Main's pending checkpoint before disbanding the team.")
+        return any(member.status in ACTIVE for member in self._team.registry.members)
+
+    async def disband_team(self, *, confirmed: bool = True) -> None:
         """Disband from idle Main with a settled checkpoint."""
         async with self._close_lock:
             delivery = self._team_delivery if self._team is not None else None
             if delivery is None or not delivery.enabled:
                 return
-            if self.runtime_state != "ready":
-                raise RuntimeError("Main must be idle before disbanding the team.")
-            if self.recovery is not None:
-                raise RuntimeError("Recover Main's pending checkpoint before disbanding the team.")
+            if self.team_disband_needs_confirmation() and not confirmed:
+                raise RuntimeError("A teammate started working. Use /team again to confirm disbanding.")
             self._begin_transition()
             try:
                 retired_team_threads = self._retired_team_threads.union(delivery.transport.native_tasks())
@@ -445,6 +462,21 @@ class MiraSession:
                 await delivery.close(persist=True)
             finally:
                 self._end_transition()
+                if not delivery.enabled:
+                    delivery.mode_changed(False)
+
+    @property
+    def team_enabled(self) -> bool:
+        return self._team is not None and self._team_delivery.enabled
+
+    def route_team_prompt(self, text: str) -> tuple[bool, Awaitable[None] | None]:
+        """Commit a directed human submission. Return an idle Main prompt, if needed."""
+        if not self.team_enabled:
+            return False, None
+        names, body = addressed_prompt(text)
+        if not names:
+            return False, None
+        return True, self._team_delivery.send_human(text, body, names)
 
     def _build_team_pair(self, delivery: TeamDelivery | None, retired_team_threads: frozenset[str]):
         from core.application.app import build_agent_pair
@@ -468,7 +500,7 @@ class MiraSession:
         self._team = delivery.transport if delivery is not None else None
         refresh_agent_specs(self.mode, *pair)
 
-    def team_snapshot(self) -> dict[str, Any]:
+    def team_snapshot(self, *, include_board: bool = True) -> dict[str, Any]:
         """Read the active roster and public board, including archived entries."""
         from core.application.team_delivery import TeamDelivery
 
@@ -476,11 +508,13 @@ class MiraSession:
             return {"enabled": False, "members": (), "board": ()}
         delivery = self._team_delivery
         if delivery is None or self.runtime_state == "closed":
+            if not include_board or not hasattr(self.store, "session_directory"):
+                return {"enabled": False, "members": (), "board": ()}
             saved = TeamDelivery.read(self.store.session_directory(self.id) / "team.json")
             mail = saved.get("mail", {})
             return {"enabled": bool(saved.get("enabled")), "members": (), "board": self._team_board(mail)}
         members = []
-        for member in self._team.registry.members if delivery.enabled else ():
+        for member in self._team.recruited_members() if delivery.enabled else ():
             child = self._team.session(member)
             pending = "none"
             if child is not None and child.recovery is not None:
@@ -488,14 +522,36 @@ class MiraSession:
             members.append({"id": member.id, "name": member.name, "session_id": member.session_id,
                             "status": member.status, "pending": pending,
                             "unread": delivery.mail.unread_count(member.id)})
-        return {"enabled": delivery.enabled, "members": tuple(members),
-                "board": self._team_board(delivery.mail.snapshot())}
+        pending = "none" if self.recovery is None else "incomplete" if self.recovery["incomplete"] else "interaction"
+        main = {"id": MAIN, "name": MAIN, "status": "idle" if self.runtime_state == "ready" else self.runtime_state,
+                "pending": pending, "unread": delivery.mail.unread_count(MAIN)}
+        return {"enabled": delivery.enabled, "main": main, "members": tuple(members),
+                "board": self._team_board(delivery.mail.snapshot()) if include_board else ()}
+
+    def team_public_message(self, sequence: int) -> dict | None:
+        delivery = self._team_delivery
+        if self.team_enabled and (entry := delivery.mail.public_entry(sequence)) is not None:
+            return self._team_board_entry(entry, entry["historical"])
+        return None
 
     @staticmethod
     def _team_board(mail: dict) -> tuple[dict, ...]:
-        fields = ("id", "sequence", "sender", "recipient", "content", "created_at", "state", "delivery_failed")
-        return tuple({**{key: entry[key] for key in fields}, "historical": entry["sequence"] <= mail["first_active"]}
+        return tuple(MiraSession._team_board_entry(entry, entry["sequence"] <= mail.get("first_active", 0))
                      for entry in mail.get("board", ()))
+
+    @staticmethod
+    def _team_board_entry(entry: dict, historical: bool) -> dict:
+        fields = ("id", "sequence", "sender", "recipient", "content", "created_at", "state", "delivery_failed")
+        projected = {**{key: entry[key] for key in fields}, "historical": historical}
+        if deliveries := entry.get("deliveries"):
+            projected["deliveries"] = {
+                key: {field: receipt[field] for field in ("recipient", "state", "delivery_failed")}
+                for key, receipt in deliveries.items()
+            }
+            states = {receipt["state"] for receipt in deliveries.values()}
+            projected["state"] = states.pop() if len(states) == 1 else "mixed"
+            projected["delivery_failed"] = any(receipt["delivery_failed"] for receipt in deliveries.values())
+        return projected
 
     def teammate_history(self, session_id: str) -> tuple[dict, ...]:
         """Read a private transcript through its owning Main session."""
@@ -745,6 +801,7 @@ class MiraSession:
                 "plan_revision": bool(self.mode.get("plan_revision")),
             },
             history={key: self.record.get(key) for key in ("created_at", "updated_at", "custom_title", "pinned")},
+            team=self.team_snapshot() if include_transcript else {},
         )
         return deepcopy(snapshot)
 

@@ -23,6 +23,7 @@ from session.goals import current_goal, goal_artifact_text
 from session.plans import current_plan, plan_artifact_text
 
 COMPACTION_POLL_SECONDS = 10.0
+TEAM_COORDINATION_RESPONSES = frozenset({"WAITING", "NO_UPDATE"})
 
 
 class SessionRecorder:
@@ -30,13 +31,14 @@ class SessionRecorder:
 
     def __init__(
         self, record: dict[str, Any], store: Any, mode: str, *,
-        turn_id: str = "", recovering: bool = False,
+        turn_id: str = "", recovering: bool = False, team_coordination: bool = False,
     ) -> None:
         self.record = record
         self.store = store
         self.mode = mode
         self.turn_id = turn_id
         self.recovering = recovering
+        self.team_coordination = team_coordination
         self._assistant_id: int | None = None
         self._assistant_text = ""
         self._assistant_seen = False
@@ -133,7 +135,7 @@ class SessionRecorder:
         if self._assistant_id is not None and self._event(self._assistant_id) is None:
             self._assistant_id = None
         if self._assistant_id is None:
-            event = self._append_event({"type": "assistant", "mode": self.mode, "text": ""})
+            event = self._append_event(self._assistant_event(""))
             self._assistant_id = int(event["id"])
             self._last_assistant_id = self._assistant_id
             self._assistant_text = ""
@@ -142,6 +144,12 @@ class SessionRecorder:
         update_event_text(self.record, self._assistant_id, self._assistant_text)
         self.save()
         return self._event(self._assistant_id)
+
+    def _assistant_event(self, text: str) -> dict[str, Any]:
+        event = {"type": "assistant", "mode": self.mode, "text": text}
+        if self.team_coordination:
+            event["team_coordination"] = True
+        return event
 
     def reasoning_delta(self, delta: str) -> dict[str, Any] | None:
         if not delta:
@@ -499,7 +507,7 @@ class SessionRecorder:
             self.save()
             return
         if not self._assistant_seen:
-            self._append_event({"type": "assistant", "mode": self.mode, "text": text})
+            self._append_event(self._assistant_event(text))
             self.save()
 
     def finish_main(self) -> None:
@@ -638,6 +646,7 @@ class SessionEventEmitter:
         self._clock = clock
         self.semantic_state = semantic_state
         self._context_notice_rendered = False
+        self._coordination_prefix: tuple[str, dict[str, Any]] | None = None
         self._open_idless_tool_calls: list[tuple[int, str]] = []
         self._tool_timer_sequence = 0
         self._tool_timers: dict[int, dict[str, Any]] = {}
@@ -798,6 +807,7 @@ class SessionEventEmitter:
             await callback()
 
     def reasoning_delta(self, delta: str, **frontend_identity: Any) -> None:
+        self._flush_coordination_prefix()
         event = self.recorder.reasoning_delta(delta)
         call_renderer(
             self.renderer.reasoning_delta,
@@ -813,14 +823,31 @@ class SessionEventEmitter:
 
     def text_delta(self, delta: str, **frontend_identity: Any) -> None:
         event = self.recorder.text_delta(delta)
+        identity = self.recorder.frontend_identity(event, **frontend_identity)
+        if self.recorder.team_coordination:
+            if self._coordination_prefix is not None:
+                delta = self._coordination_prefix[0] + delta
+            candidate = self.recorder._assistant_text.strip()
+            if any(response.startswith(candidate) for response in TEAM_COORDINATION_RESPONSES):
+                self._coordination_prefix = (delta, identity)
+                return
+            self._coordination_prefix = None
         call_renderer(
             self.renderer.text_delta,
             delta,
-            **self.recorder.frontend_identity(event, **frontend_identity),
+            **identity,
         )
+
+    def _flush_coordination_prefix(self) -> None:
+        if self._coordination_prefix is not None:
+            text, identity = self._coordination_prefix
+            self._coordination_prefix = None
+            if text.strip() and text.strip() not in TEAM_COORDINATION_RESPONSES:
+                call_renderer(self.renderer.text_delta, text, **identity)
 
     def model_stream_finished(self, **frontend_identity: Any) -> None:
         """Close the durable message phase just as the live frontend does."""
+        self._flush_coordination_prefix()
         event = self.recorder._event(self.recorder._assistant_id or self.recorder._reasoning_id)
         callback = getattr(self.renderer, "model_stream_finished", None)
         if callable(callback):
@@ -834,6 +861,7 @@ class SessionEventEmitter:
         call_id: str = "",
         **frontend_identity: Any,
     ) -> None:
+        self._flush_coordination_prefix()
         timer_token = self._start_tool_timer(name, call_id, preparing=False)
         event = self.recorder.tool_call(name, args, call_id=call_id)
         self._tool_timers[timer_token]["event_id"] = int(event["id"])
@@ -1427,6 +1455,7 @@ class SessionEventEmitter:
         self.renderer.compaction_finished()
 
     def finish_main(self) -> None:
+        self._flush_coordination_prefix()
         self.renderer.finish_main()
         self.recorder.finish_main()
 

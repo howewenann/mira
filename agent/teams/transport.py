@@ -87,6 +87,9 @@ class InProcessAsyncTaskTransport:
     def native_tasks(self) -> dict[str, dict]:
         return {key: thread.task for key, thread in self._threads.items() if thread.committed and not self._closed}
 
+    def recruited_members(self) -> tuple[Teammate, ...]:
+        return tuple(thread.member for thread in self._threads.values() if thread.committed)
+
     def snapshot(self) -> list[dict]:
         return [
             {"member": asdict(thread.member), "created_at": thread.created_at, "metadata": thread.metadata,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from contextvars import Context
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -12,10 +13,11 @@ from uuid import uuid4
 
 from langchain_core.messages import BaseMessage, HumanMessage
 
-from agent.teams.mail import MAIN, TeamMail, TeamMessage
+from agent.teams.mail import EVERYONE, MAIN, InboxEntry, TeamMail, TeamMessage
 from agent.teams.registry import ACTIVE
 from agent.teams.transport import InProcessAsyncTaskTransport
 from core.interface.events import RuntimeEvent
+from session.context import append_event
 from session.store import write_json_atomically
 
 if TYPE_CHECKING:
@@ -33,7 +35,7 @@ class TeamDelivery:
     def __init__(self, path: Path, open_teammate: Callable[[Teammate], Awaitable[MiraSession]]) -> None:
         self.path = path
         self.transport = InProcessAsyncTaskTransport(open_teammate, self.teammate_finished, self.save)
-        self.mail = TeamMail(self.transport.registry, self.save)
+        self.mail = TeamMail(self.transport.registry, self.save, self._receipts_changed)
         self.enabled = True
         self.restoring = False
         self.main: MiraSession | None = None
@@ -51,6 +53,8 @@ class TeamDelivery:
         self._stopped_turn_id = None
         self._closed = False
         self._closing_task: asyncio.Task | None = None
+        self._change_pending = False
+        self._changed_receipts: set[int] = set()
 
     @staticmethod
     def read(path: Path) -> dict:
@@ -82,6 +86,43 @@ class TeamDelivery:
     def save(self) -> None:
         if not self.restoring:
             write_json_atomically(self.path, self._snapshot())
+            if not self._closed and not self._change_pending:
+                self._change_pending = True
+                asyncio.get_running_loop().call_soon(self._notify_change, context=Context())
+
+    def _notify_change(self) -> None:
+        self._change_pending = False
+        sequences = tuple(sorted(self._changed_receipts))
+        self._changed_receipts.clear()
+        if not self._closed:
+            self.emit("changed", {"receipts": sequences})
+
+    def _receipts_changed(self, sequences: set[int]) -> None:
+        self._changed_receipts.update(sequences)
+
+    def emit(self, state: str, detail: dict | None = None) -> None:
+        if self.main is not None:
+            self.main.frontend.emit(RuntimeEvent(kind="team_view", state=state, session_id=self.main.id,
+                                                 detail=detail))
+
+    def _published(self, mail: TeamMessage) -> None:
+        self.record_public({"type": "team_message", "message_id": mail.id,
+                            "created_at": mail.created_at.isoformat()})
+        self.emit("published", {"message_id": mail.id, "sequence": mail.sequence})
+
+    def record_public(self, event: dict) -> dict:
+        stored = append_event(self.main.record, event)
+        # The board is already durable. Replay can merge an entry even if its
+        # optional transcript reference could not be saved.
+        with suppress(OSError):
+            self.main.store.save(self.main.record)
+        return stored
+
+    def mode_changed(self, enabled: bool) -> None:
+        text = ("Team mode enabled." if enabled else
+                "Team disbanded. Undelivered messages discarded. Public history retained.")
+        event = self.record_public({"type": "info", "text": text})
+        self.emit("enabled" if enabled else "disbanded", {"text": text, "created_at": event["created_at"]})
 
     def _snapshot(self) -> dict:
         return {
@@ -95,6 +136,8 @@ class TeamDelivery:
         if self._closed:
             raise ValueError("Team is closed.")
         mail, created = self.mail.commit(member, origin, recipient, message)
+        if created:
+            self._published(mail)
         detail = ""
         if created and mail.state != "board-only":
             if mail.recipient_key == MAIN:
@@ -105,6 +148,68 @@ class TeamDelivery:
                 detail = " Delivery setup could not be saved."
         prefix = "" if created else "Identical message already recorded. "
         return prefix + mail.confirmation() + detail
+
+    def send_human(self, text: str, body: str, names: list[str]) -> Awaitable[None] | None:
+        if self._closed or not self.enabled:
+            raise RuntimeError("The team is unavailable.")
+        if not body.strip():
+            raise ValueError("Add a message after the team addresses.")
+        targets = {}
+        roster = {member.name.casefold(): member for member in self.transport.recruited_members()}
+        for name in names:
+            if name == MAIN.casefold():
+                targets[MAIN] = MAIN
+            elif name == EVERYONE:
+                targets[MAIN] = MAIN
+                targets.update((member.id, member.name) for member in roster.values())
+            elif member := roster.get(name):
+                targets[member.id] = member.name
+            else:
+                raise ValueError(f"Unknown team recipient @{name}.")
+
+        session = self.main
+        direct_main = MAIN in targets and session.runtime_state == "ready"
+        if MAIN in targets:
+            if session.recovery is not None:
+                raise RuntimeError("Recover Main's pending checkpoint before addressing Main.")
+            if (session._transitioning or session.application._runtime_transition or session.agent is None
+                    or session.runtime_state not in {"ready", "running"}
+                    or any(session.mode.get(flag) for flag in ("planning", "goal_staging"))):
+                raise RuntimeError("Main is unavailable for team messages right now.")
+
+        mail = self.mail.commit_human(text, body, targets, everyone=EVERYONE in names)
+        self._published(mail)
+        self._armed = True
+        for key in targets:
+            if key == MAIN:
+                self._main_stopped = False
+                if direct_main:
+                    self._cancel_main_timer()
+                    continue
+            try:
+                self._dispatch(key, explicit=True)
+            except OSError:
+                self.emit("delivery_pending")
+        return self._prompt_main(body) if direct_main else None
+
+    async def _prompt_main(self, body: str) -> None:
+        # Take the normal prompt path on the same session and checkpoint.
+        session = self.main
+        if (self._closed or session.runtime_state != "ready" or session.recovery is not None
+                or session._transitioning or session.application._runtime_transition):
+            self._dispatch(MAIN, explicit=True)
+            return
+        batch = self.mail.pending(MAIN)
+        if not batch:
+            return
+        messages = tuple(mail.input() for mail in batch)
+        try:
+            self._accept_batch(batch, messages)
+        except OSError:
+            with suppress(OSError):
+                self.mail.settle(MAIN, failed=True)
+            raise
+        await session.prompt(body, record_user=False, prepared_messages=list(messages))
 
     def execution(self, member: Teammate | None, runtime: Runtime | ToolRuntime) -> MiraSession | None:
         """Accept only the root graph of the recipient's current session turn."""
@@ -317,7 +422,7 @@ class TeamDelivery:
             self._main_job = None
             self.main_available()
 
-    def _accept_batch(self, batch: list[TeamMessage], messages: tuple[HumanMessage, ...]) -> None:
+    def _accept_batch(self, batch: list[InboxEntry], messages: tuple[HumanMessage, ...]) -> None:
         for mail, message in zip(batch, messages, strict=True):
             self.mail.accept(mail, message.id)
 

@@ -432,6 +432,21 @@ inspect current context pressure. See [sessions](../ARCHITECTURE_DECISIONS.md#se
 [handoff](../ARCHITECTURE_DECISIONS.md#conversation-handoff), and
 [compaction](../ARCHITECTURE_DECISIONS.md#context-management-and-compaction).
 
+### Agent teams preview
+
+In the Textual interface, `/team` enables teams for the current conversation
+and opens its team drawer. The rail button shows or hides the roster. Main
+recruits teammates as needed, and their explicit public messages appear in the
+current conversation.
+
+Start a prompt with space-separated addresses such as `@Developer @Reviewer`
+to send one public message to both teammates. Include `@Main` to add Main, or
+use `@everyone` to reach the current roster. Address Main from Act mode.
+Prompts without an address go to Main. A second `/team` disbands the team
+when Main is idle and has no pending checkpoint recovery. Confirm before
+stopping working teammates. Disbanding
+discards undelivered messages and retains the public history.
+
 ## LangGraph Workflows
 
 A MIRA Workflow is an ordinary LangGraph graph. Your Python code owns its

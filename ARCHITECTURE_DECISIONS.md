@@ -1146,7 +1146,8 @@ trusted SDK run with `multitask_strategy="reject"` on their existing thread
 and SQLite session. A reservation owns the thread from admission through turn
 completion. Native recruitment continues to observe its initial run. Idle
 Main reuses its normal session prompt path with a five-second coalescing timer
-for directed mail. The timer yields to a human turn, which can pick up the
+for agent reports. An explicit human address to idle Main starts the normal Act
+prompt immediately. The timer yields to a human turn, which can pick up the
 pending mail through steering. A waiting Main can receive a single all-idle
 wake after the roster has no active teammates. Failed, stopped and paused
 teammates are unavailable for that check. Lifecycle context describes earlier
@@ -1165,6 +1166,18 @@ Retries use fresh input IDs and preserve the original board record. A failed
 automatic delivery parks the unread queue and records a lifecycle indication.
 An explicit Main interaction or checkpoint recovery can retry it. The roster
 includes unread counts even when a recipient has finished its invocation.
+
+An addressed human submission commits one board entry with a delivery receipt
+for each resolved member. The entry retains the submitted text for display.
+The inboxes deliver its body with trusted human provenance. Human `@everyone`
+expands to the current roster. Agent announcements stay on the board.
+
+Textual projects the board inside Main's existing transcript and uses the same
+left drawer for the roster. Core emits session-owned notifications after
+publication and delivery changes. New transcript references carry durable board
+IDs. On replay, older entries without references merge by time and board order.
+The presentation layer buffers possible coordination sentinels at the start of
+a team Act response and retains the original checkpointed content.
 
 `team.json` lives next to Main's `session.json` and `checkpoints.db`. Version 1
 stores the enabled flag, active identities and native task/run associations,

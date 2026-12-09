@@ -23,6 +23,7 @@ from textual.widgets import Button, ContentSwitcher, Input, Markdown, Static, Te
 from textual.widget import Widget
 
 from mira.api import rubric_inspection_id
+from session.recorder import TEAM_COORDINATION_RESPONSES
 from ui.shared.rubric import (
     elapsed_ms,
     format_elapsed,
@@ -83,6 +84,8 @@ class ChatLog(VerticalScroll):
         **kwargs: Any,
     ) -> None:
         self.follow_tail = True
+        self.team_enabled = False
+        self._team_bubbles: dict[str, Widget] = {}
         self._programmatic_tail_scroll = False
         self._artifact_tail_anchor: tuple[str, str] | None = None
         self._last_region_size: Size | None = None
@@ -407,9 +410,37 @@ class ChatLog(VerticalScroll):
         if frontend_event is not None:
             block.frontend_event = frontend_event
 
-    def assistant_message(self, text: str, *, created_at: str = "") -> None:
+    def assistant_message(self, text: str, *, created_at: str = "", sender: str = "assistant") -> None:
         """Append a completed assistant message."""
-        self._add_assistant_block(text, created_at=created_at)
+        self._add_assistant_block(text, created_at=created_at, sender=sender)
+
+    def team_message(self, entry: dict) -> None:
+        message_id = entry["id"]
+        if message_id in self._team_bubbles:
+            self.update_team_delivery(entry)
+            return
+        sender, recipient, content = entry["sender"], entry["recipient"], entry["content"]
+        if "deliveries" in entry:
+            block = self._add_block(sender, Text(content), "message user", created_at=entry["created_at"])
+        else:
+            mention = rf"(?<![\w@-])@(?ai:{re.escape(recipient)})(?![\w-])"
+            body = content if re.search(mention, content) else f"@{recipient} {content}"
+            block = self._add_assistant_block(body, created_at=entry["created_at"], sender=sender)
+            block.set_class(sender != "Main", "team-peer")
+        block.team_message_id = message_id
+        self._team_bubbles[message_id] = block
+        self.update_team_delivery(entry)
+
+    def update_team_delivery(self, entry: dict) -> None:
+        block = self._team_bubbles.get(entry["id"])
+        if block is None:
+            return
+        if entry["state"] == "board-only":
+            block.tooltip = "Public announcement"
+            return
+        deliveries = entry.get("deliveries", {})
+        status = ", ".join(f"{item['recipient']}: {item['state']}" for item in deliveries.values())
+        block.tooltip = Text(status or f"{entry['recipient']}: {entry['state']}")
 
     def steering_message(
         self, message_id: str, text: str, status: str, *, created_at: str = "",
@@ -670,7 +701,7 @@ class ChatLog(VerticalScroll):
             "message subagent",
         )
 
-    def restore_session(self, session: dict[str, Any]) -> None:
+    def restore_session(self, session: dict[str, Any], *, team_board: tuple[dict, ...] = ()) -> None:
         """Replay persisted visible session events."""
         self.finish_main()
         self._restoring = True
@@ -679,16 +710,24 @@ class ChatLog(VerticalScroll):
         retained_goal = session.get("current_goal")
         retained_goal_id = str(retained_goal.get("id") or "") if isinstance(retained_goal, dict) else ""
         events = session.get("events", ())
+        board_by_id = {entry["id"]: entry for entry in team_board}
+        referenced = {event.get("message_id") for event in events if event["type"] == "team_message"}
+        unlinked = deque(entry for entry in team_board if entry["id"] not in referenced)
         notices = {item.get("message_id"): item["text"] for item in events
                    if item["type"] == "steering_notice" and item.get("status") == "incorporated"}
         for event in events:
+            created_at = str(event.get("created_at") or "")
+            while unlinked and unlinked[0]["created_at"] <= created_at:
+                self.team_message(unlinked.popleft())
             turn_id = str(event.get("turn_id") or "")
             self._activity_turn = None
             if turn_id:
                 self.begin_turn(turn_id, historical=True)
             event_type = event["type"]
-            created_at = str(event.get("created_at") or "")
-            if event_type == "user":
+            if event_type == "team_message":
+                if entry := board_by_id.get(event.get("message_id")):
+                    self.team_message(entry)
+            elif event_type == "user":
                 self.timestamped_user_message(event["text"], planning=event.get("mode") == "planning", created_at=created_at)
             elif event_type == "steering":
                 self.steering_message(
@@ -699,7 +738,9 @@ class ChatLog(VerticalScroll):
                 messages = event.get("message_ids", ())
                 self.steering_boundary(str(event["id"]), tuple(notices[key] for key in messages if key in notices))
             elif event_type == "assistant":
-                self.assistant_message(event["text"], created_at=created_at)
+                coordination = event.get("team_coordination")
+                if not (coordination and event["text"].strip() in TEAM_COORDINATION_RESPONSES):
+                    self.assistant_message(event["text"], created_at=created_at, sender="Main" if coordination else "assistant")
             elif event_type == "reasoning":
                 text = str(event.get("text") or "")
                 if text.strip():
@@ -809,6 +850,8 @@ class ChatLog(VerticalScroll):
                 self.system_message(event["text"], kind=kind, created_at=created_at)
                 if self._activity_turn is not None and event_type != "info":
                     self._activity_turn.state = "failed" if event_type == "system_error" else "interrupted"
+        for entry in unlinked:
+            self.team_message(entry)
         for turn in self._turns.values():
             turn.finish(turn.state)
         self._activity_turn = None
@@ -846,7 +889,8 @@ class ChatLog(VerticalScroll):
 
         if self._assistant_block is None:
             self._assistant_text = ""
-            self._assistant_block = self._add_assistant_block("", created_at=created_at)
+            sender = "Main" if self.team_enabled else "assistant"
+            self._assistant_block = self._add_assistant_block("", created_at=created_at, sender=sender)
 
         self._assistant_text += delta
         self._assistant_block.update(Text(self._assistant_text))
@@ -1819,6 +1863,7 @@ class ChatLog(VerticalScroll):
         self._startup_loading = False
         self._mcp_activity_widgets = preserved_mcp
         self._steering_blocks.clear()
+        self._team_bubbles.clear()
         self._subagent_labels = {}
         self._subagent_blocks = {}
         self._subagent_widgets = {}
@@ -1965,9 +2010,10 @@ class ChatLog(VerticalScroll):
         self._scroll_to_end()
         return block
 
-    def _add_assistant_block(self, text: str, *, created_at: str = "") -> AssistantBubble:
+    def _add_assistant_block(self, text: str, *, created_at: str = "", sender: str = "assistant") -> AssistantBubble:
         """Mount an assistant response with its compact Copy footer."""
         block = AssistantBubble(text)
+        block.border_title = escape(sender)
         if timestamp := timestamp_text(created_at):
             block.border_subtitle = escape(timestamp)
         self._mount_message(block)

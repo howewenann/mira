@@ -687,6 +687,35 @@ def mcp_activity_snapshot(
 
 
 class TextualAppTests(unittest.IsolatedAsyncioTestCase):
+    async def test_team_coordination_prefixes_do_not_flash_during_streaming(self) -> None:
+        app = make_app()
+        async with app.run_test() as pilot:
+            session = app.core_session
+            emitter = FrontendEmitter(app.application.frontend, session_id=session.id, turn_id="team-turn")
+            recorder = SessionRecorder(session.record, session.store, "action", team_coordination=True)
+            stream = SessionEventEmitter(emitter, recorder)
+            chat = app.query_one(ChatLog)
+            stream.text_delta("WAI")
+            await pilot.pause()
+            self.assertFalse(chat.query(".assistant"))
+            stream.text_delta("TING")
+            stream.model_stream_finished()
+            await pilot.pause()
+            self.assertFalse(chat.query(".assistant"))
+            self.assertEqual(session.record["events"][-1]["text"], "WAITING")
+            stream.text_delta("NO_")
+            stream.text_delta("UPDATE")
+            await pilot.pause()
+            self.assertFalse(chat.query(".assistant"))
+            stream.text_delta(" means there are no changes.")
+            stream.model_stream_finished()
+            stream.text_delta("Current status is ")
+            stream.text_delta("WAITING")
+            stream.model_stream_finished()
+            await pilot.pause()
+            self.assertEqual([renderable_plain(bubble) for bubble in chat.query(".assistant")],
+                             ["NO_UPDATE means there are no changes.", "Current status is WAITING"])
+
     async def test_withdraw_all_main_steering_during_tool_approval(self) -> None:
         from langchain_core.messages import ToolMessage
 

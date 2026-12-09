@@ -70,6 +70,10 @@
   scrollbar-color: #5bb8b1; scrollbar-background: #122023; }
 #files-panel DirectoryTree > .tree--cursor { background: #1b3036; }
 #files-panel DirectoryTree:focus > .tree--cursor { background: #21424b; }
+#team-panel { height: 1fr; width: 1fr; border: none; padding: 0 2; background: #1e1e1e; }
+#team-panel > ListItem.--highlight { background: #1b3036; }
+#team-panel .team-member-label { height: auto; }
+#team-activity { height: auto; max-height: 2; padding: 0 1; color: $text-muted; }
 
 /* One 1-cell HIT TARGET between the side-by-side border strokes.
    It consumes exactly one column in both hover and idle states, so

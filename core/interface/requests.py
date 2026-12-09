@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping
 
 
@@ -14,8 +14,15 @@ MCPApprovalDecision = Literal["allow", "deny", "always_allow"]
 ApprovalDecision = Literal["allow_once", "edit", "reject_once", "allow_always"]
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SessionRequest:
+    """Identify the conversation that owns an interactive request."""
+
+    session_id: str = field(default="", compare=False)
+
+
 @dataclass(frozen=True, slots=True)
-class ApprovalRequest:
+class ApprovalRequest(SessionRequest):
     """Request decisions for native LangGraph HITL interrupts.
 
     Core sends this when one or more action requests require approval. The
@@ -33,7 +40,7 @@ class ApprovalRequest:
 
 
 @dataclass(frozen=True, slots=True)
-class AskUserRequest:
+class AskUserRequest(SessionRequest):
     """Request one answer for MIRA's native ``ask_user`` interrupt.
 
     ``interrupt`` is the original LangGraph interrupt containing the question
@@ -45,7 +52,7 @@ class AskUserRequest:
 
 
 @dataclass(frozen=True, slots=True)
-class MCPElicitationRequest:
+class MCPElicitationRequest(SessionRequest):
     """Request answers for one native LangChain MCP elicitation interrupt.
 
     The frontend returns the upstream resume shape unchanged:
@@ -57,7 +64,7 @@ class MCPElicitationRequest:
 
 
 @dataclass(frozen=True, slots=True)
-class ArtifactReviewRequest:
+class ArtifactReviewRequest(SessionRequest):
     """Request review of a provisional MIRA Goal or Plan.
 
     ``artifact_type`` identifies the formal artifact, ``interrupt`` is the
@@ -75,7 +82,7 @@ class ArtifactReviewRequest:
 
 
 @dataclass(frozen=True, slots=True)
-class ArtifactDisplayRequest:
+class ArtifactDisplayRequest(SessionRequest):
     """Request display of the retained formal Goal or Plan.
 
     Core sends this for ``show_goal`` or ``show_plan``. Read the retained value

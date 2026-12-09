@@ -138,6 +138,7 @@ async def run_user_turn(
     inspections: LiveInspectionStore | None = None,
     steering: SteeringTurn | None = None,
     on_steering_ready: Callable[[SteeringRouter], None] | None = None,
+    team_coordination: bool = False,
 ) -> TurnResult:
     """Run one submitted MIRA interaction across all immediate native phases."""
     emitter = FrontendEmitter(
@@ -252,7 +253,7 @@ async def run_user_turn(
 
         phase_recorder = SessionRecorder(
             session, store, phase_mode, turn_id=emitter.turn_id,
-            recovering=recovery is not None,
+            recovering=recovery is not None, team_coordination=team_coordination and phase_agent is agent,
         )
         recording_emitter = PersistentSubagentRuns(
             SessionEventEmitter(

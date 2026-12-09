@@ -16,6 +16,7 @@ from textual.events import Key, MouseDown, MouseMove, MouseUp, Resize
 from textual.widgets import OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
+from agent.teams.mail import addressed_prompt
 from ui.textual.commands.help import command_help_entries, command_insertion
 from ui.textual.widgets.prompt_box import PromptBox
 from ui.textual.widgets.workspace_surfaces import ComposerActions
@@ -120,6 +121,7 @@ class AutocompleteInput(Vertical):
         super().__init__(id="autocomplete-input", **kwargs)
         self.add_class("workspace-composer")
         self.compact = compact
+        self.team_addressing = False
         self.file_provider = file_provider
         self.tool_provider = tool_provider
         self.subagent_provider = subagent_provider
@@ -290,6 +292,10 @@ class AutocompleteInput(Vertical):
             return
         cursor = _offset_from_location(prompt.value, prompt.cursor_location)
         fragment = completion_fragment(prompt.value, cursor)
+        if self.team_addressing and fragment is not None and fragment.kind == "file":
+            names, body = addressed_prompt(prompt.value[:cursor])
+            if names and not body:
+                fragment = None
         if fragment is None:
             self._dismissed_start = None
             self.dismiss()

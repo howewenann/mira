@@ -60,6 +60,7 @@ COMMAND_HELP_SECTIONS = (
             ("/continue", "resume an interrupted operation after reviewing possible repeated side effects"),
             ("/compact", "summarize older context now"),
             ("/new-chat", "start a fresh saved chat session in the TUI"),
+            ("/team", "enable or disband the team for this conversation"),
             ("/clear", "clear the chat display"),
             ("/clear-chat", "clear the current saved chat transcript in the TUI"),
             ("/clear-all-chats", "delete all saved chats and compaction archives in the TUI"),

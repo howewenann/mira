@@ -656,33 +656,33 @@ class FrontendEmitter:
         )
 
     async def ask_approvals(self, interrupts: list[Any]) -> Any:
-        return await self.frontend.request(ApprovalRequest(tuple(interrupts)))
+        return await self.frontend.request(ApprovalRequest(tuple(interrupts), session_id=self.session_id))
 
     async def ask_user(self, interrupt: Any) -> Any:
-        return await self.frontend.request(AskUserRequest(interrupt))
+        return await self.frontend.request(AskUserRequest(interrupt, session_id=self.session_id))
 
     async def answer_mcp_elicitation(self, interrupt: Any) -> Any:
-        return await self.frontend.request(MCPElicitationRequest(interrupt))
+        return await self.frontend.request(MCPElicitationRequest(interrupt, session_id=self.session_id))
 
     async def finalize_goal(
         self,
         interrupt: Any,
         artifact: Mapping[str, Any] | None = None,
     ) -> Any:
-        return await self.frontend.request(ArtifactReviewRequest("goal", interrupt, artifact))
+        return await self.frontend.request(ArtifactReviewRequest("goal", interrupt, artifact, session_id=self.session_id))
 
     async def finalize_plan(
         self,
         interrupt: Any,
         artifact: Mapping[str, Any] | None = None,
     ) -> Any:
-        return await self.frontend.request(ArtifactReviewRequest("plan", interrupt, artifact))
+        return await self.frontend.request(ArtifactReviewRequest("plan", interrupt, artifact, session_id=self.session_id))
 
     async def show_goal(self, interrupt: Any = None) -> Any:
-        return await self.frontend.request(ArtifactDisplayRequest("goal", interrupt))
+        return await self.frontend.request(ArtifactDisplayRequest("goal", interrupt, session_id=self.session_id))
 
     async def show_plan(self, interrupt: Any = None) -> Any:
-        return await self.frontend.request(ArtifactDisplayRequest("plan", interrupt))
+        return await self.frontend.request(ArtifactDisplayRequest("plan", interrupt, session_id=self.session_id))
 
     def context_notice_rendered(self) -> bool:
         return self._context_notice_rendered

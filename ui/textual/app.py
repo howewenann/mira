@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
@@ -22,7 +22,7 @@ from textual.events import Key
 from textual.reactive import reactive
 from textual.widgets import Button, ContentSwitcher, DirectoryTree, ListView, Static
 
-from mira.api import LaunchOptions, RuntimeSnapshot
+from mira.api import LaunchOptions, RuntimeSnapshot, SessionSnapshot
 from mira.settings import (
     EXECUTE_TOOL,
     tool_enabled,
@@ -68,6 +68,7 @@ from ui.textual.widgets import (
     MCPPanelScreen,
 )
 from ui.textual.widgets.subagent_panel import SubagentSelected
+from ui.textual.widgets.team import TeamActivity, TeamRoster
 from ui.textual.widgets.rubric_bubble import RubricInspectionSelected
 from ui.textual.widgets.tool_bubble import SubagentHistoryAnchor
 from ui.textual.widgets.workflow_bubble import (
@@ -118,6 +119,8 @@ ARTIFACT_STATUS_LABELS = {
 OPERATIONAL_STATES = {"starting", "ready", "running", "cancelling", "error"}
 DESTRUCTIVE_CONFIRM_HINT = "Press O to confirm, C or Esc to cancel."
 DESTRUCTIVE_CONFIRM_CHOICES = [("o", "OK (o)"), ("c", "Cancel (c)")]
+SIDEBAR_TITLES = {"history": "HISTORY", "files": "EXPLORER", "team": "TEAM"}
+SIDEBAR_BUTTONS = {"rail-chat": "history", "rail-files": "files", "rail-team": "team"}
 
 
 class MiraApp(App[None]):
@@ -172,6 +175,8 @@ class MiraApp(App[None]):
         self.status_state = "starting"
         self.turn_worker: Any | None = None
         self.confirming_interrupt = False
+        self._team_toggle_active = False
+        self._team_background_turn = ""
         self._waiting_task: Any | None = None
         self._waiting_generation = 0
         self._waiting_delay_seconds = 0.8
@@ -212,6 +217,7 @@ class MiraApp(App[None]):
                 yield Button("➕", id="new-chat", tooltip="New Chat")
                 yield Button("💬", id="rail-chat", tooltip="Chat History")
                 yield Button(DirectoryTree.ICON_NODE.strip(), id="rail-files", tooltip="File Explorer")
+                yield Button("●●", id="rail-team", tooltip="Team")
                 yield Static("", id="rail-space")
                 # The spanner is a single code point. Avoid emoji variation selectors
                 # in rail icons. Textual and Windows terminals can disagree on cell
@@ -227,6 +233,7 @@ class MiraApp(App[None]):
                         yield SessionHistory(id="sessions")
                     with Vertical(id="files-panel"):
                         yield DirectoryTree(self.workspace, id="files-tree")
+                    yield TeamRoster()
             yield DragDivider("sidebar", id="side-divider")
             with Vertical(id="main-panel"):
                 chat = ChatSurface(
@@ -234,6 +241,7 @@ class MiraApp(App[None]):
                             subagent_runs_provider=self._current_subagent_runs, id="chat-log"),
                     PromptPanel(),
                     SubagentsPanel(id="subagents-panel"),
+                    TeamActivity(),
                     AutocompleteInput(
                         compact=True,
                         tool_provider=self._active_autocomplete_tools,
@@ -310,7 +318,7 @@ class MiraApp(App[None]):
         self.application = state["application"]
         self.core_session = state["core_session"]
         self._refresh_runtime_view()
-        self._refresh_session_view(full=True)
+        snapshot = self._refresh_session_view(full=True)
         self.ready = True
         self.busy = False
         self._main_stream_active = False
@@ -325,7 +333,7 @@ class MiraApp(App[None]):
         self.query_one(SubagentsPanel).reset()
         chat.clear_log(preserve_startup_activity=True)
         chat.startup(model_name=self.model_name, session_id=self.session["id"], workspace=self.session["workspace"])
-        chat.restore_session(self.session)
+        self._restore_team_transcript(chat, snapshot.team)
         self._refresh_sessions()
         self._set_status(state="ready")
         self._sync_issues()
@@ -365,6 +373,30 @@ class MiraApp(App[None]):
             prompt.value = ""
             self.action_focus_prompt()
             return
+        if text == "/team" and self.ready and self.core_session is not None:
+            prompt.value = ""
+            self._record_prompt_history(text)
+            self.run_worker(self._toggle_team, name="team-toggle")
+            return
+        if text.startswith("@") and self.core_session is not None:
+            try:
+                addressed, operation = self.core_session.route_team_prompt(event.value)
+            except (ValueError, RuntimeError, OSError) as error:
+                self.notify(str(error), title="Team message", severity="warning")
+                return
+            if addressed:
+                prompt.value = ""
+                self._record_prompt_history(text)
+                if operation is not None:
+                    self.query_one(SubagentsPanel).prepare_turn()
+                    self.busy = True
+                    self._main_stream_active = False
+                    self._set_status(state="running")
+                    prompt.disabled = True
+                    self.turn_worker = self.run_worker(self._run_operation(operation), name="turn", exclusive=True)
+                else:
+                    self.action_focus_prompt()
+                return
         if self.busy or event.running:
             if text.startswith("/"):
                 self._notify_busy_action("using that command")
@@ -768,14 +800,51 @@ class MiraApp(App[None]):
 
     @on(Button.Pressed, "#rail-chat")
     @on(Button.Pressed, "#rail-files")
+    @on(Button.Pressed, "#rail-team")
     def press_sidebar(self, event: Button.Pressed) -> None:
         event.stop()
-        kind = "history" if event.button.id == "rail-chat" else "files"
+        kind = SIDEBAR_BUTTONS[event.button.id]
         previous_focus = self.screen.focused
         self.history_collapsed = not self.history_collapsed if self.sidebar_kind == kind else False
         self.sidebar_kind = kind
         self._sync_sidebar_visibility()
         self.call_after_refresh(self._restore_focus_after_history_toggle, previous_focus)
+
+    async def _toggle_team(self) -> None:
+        if self._team_toggle_active:
+            return
+        session = self.core_session
+        self._team_toggle_active = True
+        try:
+            if not session.team_enabled:
+                if self.busy:
+                    raise RuntimeError("Only an idle Main session can enable a team.")
+                await session.enable_team()
+                if session is self.core_session:
+                    self.sidebar_kind = "team"
+                    self.history_collapsed = False
+                    self._sync_sidebar_visibility()
+            else:
+                confirm = session.team_disband_needs_confirmation()
+                if self.busy:
+                    raise RuntimeError("Main must be idle before disbanding the team.")
+                if confirm:
+                    answer = await self.foreground_interrupt(lambda: self._prompt_choice(
+                        "Disband Team?",
+                        "Disbanding stops teammates and discards undelivered messages. Public history is retained.",
+                        [("d", "Disband (d)"), ("c", "Cancel (c)")],
+                    ))
+                    if answer != "d" or session is not self.core_session:
+                        return
+                await session.disband_team(confirmed=confirm)
+        except (RuntimeError, OSError, ValueError) as error:
+            self.notify(str(error), title="Team mode", severity="warning")
+        finally:
+            self._team_toggle_active = False
+            if session is self.core_session and not self.busy:
+                self._refresh_session_view()
+                self._set_ready_unless_error()
+                self.action_focus_prompt()
 
     @on(Button.Pressed, "#rail-settings")
     def press_workspace_settings(self, event: Button.Pressed) -> None:
@@ -944,7 +1013,7 @@ class MiraApp(App[None]):
         self.system_message("started new chat", kind="info")
         return True
 
-    def _refresh_session_view(self, *, full: bool = False) -> None:
+    def _refresh_session_view(self, *, full: bool = False) -> SessionSnapshot | None:
         if self.core_session is None:
             return
         snapshot = self.core_session.snapshot(include_transcript=full)
@@ -967,12 +1036,13 @@ class MiraApp(App[None]):
         self.context_limit_source = str(snapshot.model["context_limit_source"])
         self.effective_model_alias = str(snapshot.model["alias"])
         self.models_available = bool(snapshot.model["available"])
+        return snapshot
 
     def _activate_core_session(self, core_session: MiraSession) -> None:
         self.core_session = core_session
-        self._refresh_session_view(full=True)
+        snapshot = self._refresh_session_view(full=True)
         self.query_one(SubagentsPanel).reset()
-        self._render_current_session()
+        self._render_current_session(snapshot.team)
 
     async def _recover_open_session(self) -> None:
         pending = self.core_session.snapshot(include_transcript=False).pending
@@ -1324,13 +1394,13 @@ class MiraApp(App[None]):
         """Ask for confirmation before handling the cancel/quit shortcut."""
         self.confirming_interrupt = True
         try:
-            if self.busy and self.turn_worker is not None:
+            if self.busy and (self.turn_worker is not None or self._team_background_turn):
                 answer = await self._prompt_choice(
                     "Cancel Turn?",
                     "MIRA is still working. Cancel this turn?",
                     [("y", "Yes (y)"), ("n", "No (n)")],
                 )
-                if answer == "y" and self.busy and self.turn_worker is not None:
+                if answer == "y":
                     self._cancel_turn()
                 return
 
@@ -1346,7 +1416,7 @@ class MiraApp(App[None]):
 
     def _cancel_turn(self) -> None:
         """Cancel the active turn worker."""
-        if self.busy and self.turn_worker is not None:
+        if self.busy and (self.turn_worker is not None or self._team_background_turn):
             if self._pending_artifact_review is not None:
                 self._pending_artifact_review.cancel()
             self.finish_turn(cancelled=True)
@@ -1356,7 +1426,8 @@ class MiraApp(App[None]):
                     name="cancel-core-session",
                     exclusive=False,
                 )
-            self.turn_worker.cancel()
+            if self.turn_worker is not None:
+                self.turn_worker.cancel()
             self._set_status(state="cancelling")
 
     def action_clear_log(self) -> None:
@@ -2019,8 +2090,8 @@ class MiraApp(App[None]):
 
     async def _clear_current_chat(self) -> None:
         await self.core_session.clear()
-        self._refresh_session_view(full=True)
-        self._render_current_session()
+        snapshot = self._refresh_session_view(full=True)
+        self._render_current_session(snapshot.team)
 
     async def _clear_all_chats(self) -> tuple[int, int]:
         active_id = self.core_session.id
@@ -2034,7 +2105,7 @@ class MiraApp(App[None]):
         self.query_one("#prompt", PromptBox).set_history([])
 
 
-    def _render_current_session(self) -> None:
+    def _render_current_session(self, team: Mapping[str, Any]) -> None:
         """Rebuild visible chat output from the active session."""
         chat = self.query_one(ChatLog)
         self._restore_chat_viewport()
@@ -2045,8 +2116,46 @@ class MiraApp(App[None]):
             session_id=self.session["id"],
             workspace=str(self.session["workspace"]),
         )
-        chat.restore_session(self.session)
+        self._restore_team_transcript(chat, team)
         self._refresh_sessions()
+
+    def _restore_team_transcript(self, chat: ChatLog, team: Mapping[str, Any]) -> None:
+        self._refresh_team_widgets(team)
+        chat.restore_session(self.session, team_board=team.get("board", ()))
+
+    def _refresh_team_widgets(self, team: Mapping[str, Any] | None = None) -> None:
+        if team is None:
+            team = self.core_session.team_snapshot(include_board=False)
+        enabled = bool(team.get("enabled"))
+        members = team["members"] if enabled else ()
+        roster = (team["main"], *members) if enabled else ()
+        self.query_one(TeamRoster).reconcile(roster)
+        self.query_one(TeamActivity).reconcile(members)
+        self.query_one(ChatLog).team_enabled = enabled
+        self.query_one(AutocompleteInput).team_addressing = enabled
+
+    def team_changed(self, event: RuntimeEvent) -> None:
+        if self.core_session is None or event.session_id != self.core_session.id:
+            return
+        chat = self.query_one(ChatLog)
+        if event.state == "published":
+            entry = self.core_session.team_public_message(event.detail["sequence"])
+            if entry is not None and entry["id"] == event.detail["message_id"]:
+                chat.team_message(entry)
+            return
+        self._refresh_team_widgets()
+        if event.state == "changed":
+            for sequence in event.detail["receipts"]:
+                if entry := self.core_session.team_public_message(sequence):
+                    chat.update_team_delivery(entry)
+        if event.state in {"enabled", "disbanded"}:
+            chat.system_message(event.detail["text"], kind="info", created_at=event.detail["created_at"])
+        if event.state == "disbanded":
+            for entry in self.core_session.team_snapshot()["board"]:
+                chat.update_team_delivery(entry)
+            if self.sidebar_kind == "team":
+                self.history_collapsed = True
+                self._sync_sidebar_visibility()
 
     def reasoning_delta(self, delta: str, *, created_at: str = "") -> None:
         """Render streamed reasoning text."""
@@ -2181,6 +2290,16 @@ class MiraApp(App[None]):
         """Project Core session notifications without clearing sticky UI errors."""
         if event.session_id != str(self.session.get("id") or ""):
             return
+        if event.state == "turn_started" and (event.detail or {}).get("team_background"):
+            self._team_background_turn = event.turn_id
+            self.busy = True
+        elif event.state == "ready" and self._team_background_turn and self._team_background_turn == event.turn_id:
+            self._team_background_turn = ""
+            self.busy = False
+            self.finish_turn()
+            self.waiting_finished()
+            self._refresh_session_view()
+            self._refresh_sessions()
         if (event.state == "turn_started" and self.busy
                 and isinstance(event.detail, dict) and event.detail.get("steering")):
             prompt = self.query_one("#prompt", PromptBox)
@@ -3742,6 +3861,7 @@ class MiraApp(App[None]):
         chat.tick_tools()
         chat.tick_workflows()
         try:
+            self.query_one(TeamActivity).tick()
             self.query_one(Inspector).tick()
             self.query_one(StatusBar).tick()
         except NoMatches:
@@ -3776,9 +3896,9 @@ class MiraApp(App[None]):
         reserve = 37 if workspace.keys("right") else 0
         sidebar.styles.width = max(36, min(self.sidebar_width, 66, available - reserve))
         self.query_one("#side-divider").display = show
-        self.query_one("#session-sidebar-title", Static).update("HISTORY" if self.sidebar_kind == "history" else "EXPLORER")
-        self.query_one("#sidebar-content", ContentSwitcher).current = "history-panel" if self.sidebar_kind == "history" else "files-panel"
-        for key, kind in (("rail-chat", "history"), ("rail-files", "files")):
+        self.query_one("#session-sidebar-title", Static).update(SIDEBAR_TITLES[self.sidebar_kind])
+        self.query_one("#sidebar-content", ContentSwitcher).current = f"{self.sidebar_kind}-panel"
+        for key, kind in SIDEBAR_BUTTONS.items():
             self.query_one("#" + key).set_class(show and self.sidebar_kind == kind, "selected")
         workspace.sync_layout()
         self._sync_header_control_visibility()

@@ -200,12 +200,13 @@ class WorkspaceTests(unittest.IsolatedAsyncioTestCase):
             rail = app.query_one("#navigation-rail")
             self.assertEqual(
                 [child.id for child in rail.children],
-                ["new-chat", "rail-chat", "rail-files", "rail-space", "rail-settings"],
+                ["new-chat", "rail-chat", "rail-files", "rail-team", "rail-space", "rail-settings"],
             )
             icons = {
                 "new-chat": ("➕", "New Chat"),
                 "rail-chat": ("💬", "Chat History"),
                 "rail-files": (DirectoryTree.ICON_NODE.strip(), "File Explorer"),
+                "rail-team": ("●●", "Team"),
                 "rail-settings": ("🔧", "Settings · General"),
             }
             self.assertEqual(rail.children[0].region.y, rail.content_region.y)
