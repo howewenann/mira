@@ -10,13 +10,18 @@ import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from sys import platform
 from tempfile import NamedTemporaryFile
+from time import sleep
 from typing import Any
 
+from core.diagnostics.logging import get_diagnostics_logger
 from session.context import normalize_session
 from session.dashboard import normalize_dashboard
 from session.subagent_runs import reconcile_stale_runs
 from session.workflows import reconcile_stale_workflows
+
+RETRY_DELAYS = (0.025, 0.05, 0.1, 0.2, 0.4, 0.4)
 
 
 def write_json_atomically(path: Path, data: Any) -> None:
@@ -28,10 +33,37 @@ def write_json_atomically(path: Path, data: Any) -> None:
             json.dump(data, stream, indent=2)
             stream.flush()
             os.fsync(stream.fileno())
-        temporary.replace(path)
+        _replace_with_retry(temporary, path)
+        temporary = None  # The replace consumed the temporary path.
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def _replace_with_retry(source: Path, target: Path) -> None:
+    """Retry a Windows access denial while the caller still owns the commit."""
+    for attempt in range(len(RETRY_DELAYS) + 1):
+        try:
+            source.replace(target)
+        except PermissionError as exc:
+            if (
+                platform != "win32"
+                or getattr(exc, "winerror", None) != 5
+                or attempt == len(RETRY_DELAYS)
+            ):
+                raise
+            delay = RETRY_DELAYS[attempt]
+            get_diagnostics_logger().getChild("persistence").debug(
+                "Metadata replacement failed for %s on attempt %d (WinError 5); retrying in %.3fs",
+                target, attempt + 1, delay,
+            )
+            sleep(delay)
+        else:
+            if attempt:
+                get_diagnostics_logger().getChild("persistence").debug(
+                    "Metadata replacement succeeded for %s on attempt %d", target, attempt + 1,
+                )
+            return
 
 
 def new_session_id() -> str:
