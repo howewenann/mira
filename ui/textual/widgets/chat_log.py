@@ -44,6 +44,7 @@ from ui.textual.widgets.mcp_activity import MCPActivityCell
 from ui.textual.widgets.tool_bubble import ToolBubble, compact_tool_args, tool_lifecycle_status
 from ui.textual.widgets.activity import ActivityDetail, ActivityLabel, ActivityTurn
 from ui.textual.widgets.transcript_preview import TranscriptPreview
+from ui.textual.widgets.team import TeamNotice
 from ui.textual.widgets.workflow_bubble import (
     WorkflowAgentView,
     WorkflowTaskView,
@@ -67,7 +68,8 @@ class ChatLog(VerticalScroll):
             elif event.phase == "reasoning":
                 widget = self._reasoning_block
         elif isinstance(event, ToolEvent):
-            block = self._tool_blocks.get(f"id:{event.tool_call_id}") if event.tool_call_id else None
+            call_id = self.transcript_call_id(event.turn_id, event.tool_call_id)
+            block = self._tool_blocks.get(f"id:{call_id}") if call_id else None
             if block is None and event.origin_event_id:
                 block = next((item for item in self._tool_blocks.values()
                               if item.get("origin_event_id") == event.origin_event_id), None)
@@ -86,6 +88,8 @@ class ChatLog(VerticalScroll):
         self.follow_tail = True
         self.team_enabled = False
         self._team_bubbles: dict[str, Widget] = {}
+        self._team_notices: dict[int, TeamNotice] = {}
+        self.private_teammate = False
         self._programmatic_tail_scroll = False
         self._artifact_tail_anchor: tuple[str, str] | None = None
         self._last_region_size: Size | None = None
@@ -442,6 +446,17 @@ class ChatLog(VerticalScroll):
         status = ", ".join(f"{item['recipient']}: {item['state']}" for item in deliveries.values())
         block.tooltip = Text(status or f"{entry['recipient']}: {entry['state']}")
 
+    def team_notice(self, event: dict, owner_id: str, *, waiting: bool = False) -> None:
+        metadata = event["metadata"]
+        if (block := self._team_notices.get(event["id"])) is None:
+            block = TeamNotice(owner_id, metadata["team_member_id"])
+            if timestamp := timestamp_text(event["created_at"]):
+                block.border_subtitle = escape(timestamp)
+            self._team_notices[event["id"]] = block
+            self.mount(block)
+            self._scroll_to_end()
+        block.update(metadata["waiting"] if waiting else event["text"])
+
     def steering_message(
         self, message_id: str, text: str, status: str, *, created_at: str = "",
         cancel: Callable[[], bool] | None = None,
@@ -701,7 +716,11 @@ class ChatLog(VerticalScroll):
             "message subagent",
         )
 
-    def restore_session(self, session: dict[str, Any], *, team_board: tuple[dict, ...] = ()) -> None:
+    def restore_session(
+        self, session: dict[str, Any], *, team_board: tuple[dict, ...] = (),
+        pending_requests: frozenset[str] = frozenset(), live_turn_id: str = "", stream_event_id: int = 0,
+        cancel_steering: Callable[[str], Callable[[], bool] | None] | None = None,
+    ) -> None:
         """Replay persisted visible session events."""
         self.finish_main()
         self._restoring = True
@@ -724,34 +743,40 @@ class ChatLog(VerticalScroll):
             if turn_id:
                 self.begin_turn(turn_id, historical=True)
             event_type = event["type"]
+            stream_open = stream_event_id and event["id"] == stream_event_id
             if event_type == "team_message":
                 if entry := board_by_id.get(event.get("message_id")):
                     self.team_message(entry)
             elif event_type == "user":
                 self.timestamped_user_message(event["text"], planning=event.get("mode") == "planning", created_at=created_at)
             elif event_type == "steering":
+                message_id = str(event.get("message_id") or event["id"])
                 self.steering_message(
-                    str(event.get("message_id") or event["id"]), event["text"],
-                    event["status"], created_at=created_at,
+                    message_id, event["text"], event["status"], created_at=created_at,
+                    cancel=cancel_steering(message_id) if cancel_steering and event["status"] == "pending" else None,
                 )
             elif event_type == "steering_boundary":
                 messages = event.get("message_ids", ())
                 self.steering_boundary(str(event["id"]), tuple(notices[key] for key in messages if key in notices))
             elif event_type == "assistant":
                 coordination = event.get("team_coordination")
-                if not (coordination and event["text"].strip() in TEAM_COORDINATION_RESPONSES):
+                if stream_open:
+                    self.text_delta(event["text"], created_at=created_at)
+                elif not (coordination and event["text"].strip() in TEAM_COORDINATION_RESPONSES):
                     self.assistant_message(event["text"], created_at=created_at, sender="Main" if coordination else "assistant")
             elif event_type == "reasoning":
                 text = str(event.get("text") or "")
-                if text.strip():
+                if stream_open:
+                    self.reasoning_delta(text, created_at=created_at)
+                elif text.strip():
                     self._add_block("thinking", Text(text), "message reasoning", created_at=created_at)
             elif event_type == "tool_call":
                 self.tool_call(
                     event["name"],
                     event.get("args", {}),
-                    call_id=str(event.get("call_id") or ""),
+                    call_id=self.transcript_call_id(turn_id, str(event.get("call_id") or "")),
                     created_at=created_at,
-                    start_timing=False,
+                    start_timing=bool(live_turn_id and turn_id == live_turn_id and not event.get("status")),
                     terminal_status=str(event.get("status") or ""),
                     duration_ms=event.get("duration_ms"),
                     origin_event_id=int(event.get("id") or 0),
@@ -761,7 +786,7 @@ class ChatLog(VerticalScroll):
                 callback(
                     event["name"],
                     event["output"],
-                    call_id=str(event.get("call_id") or ""),
+                    call_id=self.transcript_call_id(turn_id, str(event.get("call_id") or "")),
                     created_at=created_at,
                     duration_ms=event.get("duration_ms"),
                 )
@@ -846,16 +871,27 @@ class ChatLog(VerticalScroll):
             elif event_type == "correction":
                 self.correction(event, created_at=created_at)
             elif event_type in {"info", "system_error", "interrupted"}:
+                if event_type == "info" and (metadata := event.get("metadata", {})).get("team_member_id"):
+                    self.team_notice(event, session["id"], waiting=metadata.get("request_id") in pending_requests)
+                    continue
                 kind = {"info": "info", "system_error": "error", "interrupted": "warning"}[event_type]
                 self.system_message(event["text"], kind=kind, created_at=created_at)
                 if self._activity_turn is not None and event_type != "info":
                     self._activity_turn.state = "failed" if event_type == "system_error" else "interrupted"
         for entry in unlinked:
             self.team_message(entry)
-        for turn in self._turns.values():
-            turn.finish(turn.state)
+        for turn_id, turn in self._turns.items():
+            if turn_id != live_turn_id:
+                turn.finish(turn.state)
         self._activity_turn = None
         self._restoring = False
+        if live_turn_id:
+            self.begin_turn(live_turn_id)
+
+    def transcript_call_id(self, turn_id: str, call_id: str) -> str:
+        if self.private_teammate and turn_id and call_id:
+            return f"{turn_id}:{call_id}"
+        return call_id
 
     def reasoning_delta(self, delta: str, *, created_at: str = "") -> None:
         """Append streamed reasoning text to the current reasoning block."""
@@ -1864,6 +1900,7 @@ class ChatLog(VerticalScroll):
         self._mcp_activity_widgets = preserved_mcp
         self._steering_blocks.clear()
         self._team_bubbles.clear()
+        self._team_notices.clear()
         self._subagent_labels = {}
         self._subagent_blocks = {}
         self._subagent_widgets = {}

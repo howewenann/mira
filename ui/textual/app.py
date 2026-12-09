@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import sys
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
@@ -35,18 +34,7 @@ from mira.api import report_error as write_error_report
 from mira import MiraApplication, MiraSession
 from mira.api import ContextOverflowError, MessageEvent, RuntimeEvent, ToolEvent
 from ui.shared.trace import TraceStream
-from ui.shared.interrupts import (
-    ASK_USER_OPEN_OPTION,
-    action_choices,
-    action_preview,
-    action_requests,
-    action_title,
-    ask_user_options,
-    ask_user_question,
-    ask_user_request,
-    mcp_elicitation_preview,
-    mcp_elicitation_request,
-)
+from ui.textual.prompt_interactions import PromptInteractions
 from ui.textual.artifact_review import PendingArtifactReview
 from ui.textual.adapter import TextualFrontend
 from ui.textual.commands.dispatcher import handle_command
@@ -68,7 +56,7 @@ from ui.textual.widgets import (
     MCPPanelScreen,
 )
 from ui.textual.widgets.subagent_panel import SubagentSelected
-from ui.textual.widgets.team import TeamActivity, TeamRoster
+from ui.textual.widgets.team import TeamActivity, TeamRoster, TeamRosterItem, TeammateSelected
 from ui.textual.widgets.rubric_bubble import RubricInspectionSelected
 from ui.textual.widgets.tool_bubble import SubagentHistoryAnchor
 from ui.textual.widgets.workflow_bubble import (
@@ -123,7 +111,7 @@ SIDEBAR_TITLES = {"history": "HISTORY", "files": "EXPLORER", "team": "TEAM"}
 SIDEBAR_BUTTONS = {"rail-chat": "history", "rail-files": "files", "rail-team": "team"}
 
 
-class MiraApp(App[None]):
+class MiraApp(PromptInteractions, App[None]):
     """Textual-first interactive MIRA UI."""
 
     CSS_PATH = ["styles/mira.tcss", "styles/workspace.tcss"]
@@ -177,6 +165,9 @@ class MiraApp(App[None]):
         self.confirming_interrupt = False
         self._team_toggle_active = False
         self._team_background_turn = ""
+        self._loading_session = False
+        self._session_selected = asyncio.Event()
+        self._shutting_down = False
         self._waiting_task: Any | None = None
         self._waiting_generation = 0
         self._waiting_delay_seconds = 0.8
@@ -842,9 +833,10 @@ class MiraApp(App[None]):
         finally:
             self._team_toggle_active = False
             if session is self.core_session and not self.busy:
-                self._refresh_session_view()
-                self._set_ready_unless_error()
-                self.action_focus_prompt()
+                with suppress(NoMatches):
+                    self._refresh_session_view()
+                    self._set_ready_unless_error()
+                    self.action_focus_prompt()
 
     @on(Button.Pressed, "#rail-settings")
     def press_workspace_settings(self, event: Button.Pressed) -> None:
@@ -866,7 +858,7 @@ class MiraApp(App[None]):
             or self._foreground_interrupt_owner is not None
             or self._pending_artifact_review is not None
             or (settings is not None and settings.display)
-            or self.query_one(PromptPanel).active
+            or self.query_one("#prompt-panel", PromptPanel).active
         )
         if interrupt_owns_focus:
             focus_id = getattr(previous_focus, "id", None)
@@ -900,7 +892,7 @@ class MiraApp(App[None]):
             or self._foreground_interrupt_owner is not None
             or self._pending_artifact_review is not None
             or (settings is not None and settings.display)
-            or self.query_one(PromptPanel).active
+            or self.query_one("#prompt-panel", PromptPanel).active
         ):
             return
         try:
@@ -1040,9 +1032,13 @@ class MiraApp(App[None]):
 
     def _activate_core_session(self, core_session: MiraSession) -> None:
         self.core_session = core_session
+        self._team_background_turn = core_session.team_background_turn
         snapshot = self._refresh_session_view(full=True)
         self.query_one(SubagentsPanel).reset()
         self._render_current_session(snapshot.team)
+        if not self._loading_session:
+            self._session_selected.set()
+            self._session_selected = asyncio.Event()
 
     async def _recover_open_session(self) -> None:
         pending = self.core_session.snapshot(include_transcript=False).pending
@@ -1385,7 +1381,7 @@ class MiraApp(App[None]):
         """Confirm before cancelling a turn or quitting the app."""
         if self.confirming_interrupt:
             return
-        if self.query_one(PromptPanel).active:
+        if self.query_one("#prompt-panel", PromptPanel).active:
             self._cancel_turn()
             return
         self.run_worker(self._confirm_interrupt_or_quit(), name="confirm-interrupt", exclusive=False)
@@ -1863,7 +1859,7 @@ class MiraApp(App[None]):
 
     async def _run_reload(self, *, full_runtime: bool) -> bool:
         """Run one reload scope with shared status and error handling."""
-        if self.query_one(PromptPanel).active:
+        if self.query_one("#prompt-panel", PromptPanel).active:
             if isinstance(self.screen, MCPPanelScreen):
                 self.screen.dismiss()
             self.system_message("answer the current prompt before reloading", kind="warning")
@@ -2121,15 +2117,16 @@ class MiraApp(App[None]):
 
     def _restore_team_transcript(self, chat: ChatLog, team: Mapping[str, Any]) -> None:
         self._refresh_team_widgets(team)
-        chat.restore_session(self.session, team_board=team.get("board", ()))
+        pending = frozenset(team.get("pending_requests", ()))
+        chat.restore_session(self.session, team_board=team.get("board", ()), pending_requests=pending)
 
     def _refresh_team_widgets(self, team: Mapping[str, Any] | None = None) -> None:
         if team is None:
             team = self.core_session.team_snapshot(include_board=False)
         enabled = bool(team.get("enabled"))
-        members = team["members"] if enabled else ()
+        members = (*team["members"], *team.get("recruiting", ())) if enabled else ()
         roster = (team["main"], *members) if enabled else ()
-        self.query_one(TeamRoster).reconcile(roster)
+        self.query_one(TeamRoster).reconcile(roster, owner_id=self.core_session.id if self.core_session else "")
         self.query_one(TeamActivity).reconcile(members)
         self.query_one(ChatLog).team_enabled = enabled
         self.query_one(AutocompleteInput).team_addressing = enabled
@@ -2143,7 +2140,15 @@ class MiraApp(App[None]):
             if entry is not None and entry["id"] == event.detail["message_id"]:
                 chat.team_message(entry)
             return
+        if event.state == "notice":
+            metadata = event.detail["metadata"]
+            pending = metadata.get("request_id") in self.core_session.team_pending_requests()
+            chat.team_notice(event.detail, self.core_session.id, waiting=pending)
+            self._refresh_team_widgets()
+            self.query_one(Inspector).refresh_teammate()
+            return
         self._refresh_team_widgets()
+        self.query_one(Inspector).refresh_teammate()
         if event.state == "changed":
             for sequence in event.detail["receipts"]:
                 if entry := self.core_session.team_public_message(sequence):
@@ -2156,6 +2161,25 @@ class MiraApp(App[None]):
             if self.sidebar_kind == "team":
                 self.history_collapsed = True
                 self._sync_sidebar_visibility()
+
+    @on(ListView.Selected, "#team-panel")
+    def select_teammate(self, event: ListView.Selected) -> None:
+        if isinstance(event.item, TeamRosterItem):
+            event.stop()
+            self.open_teammate_inspector(TeammateSelected(event.item.owner_id, event.item.member_id))
+
+    @on(TeammateSelected)
+    def open_teammate_inspector(self, event: TeammateSelected) -> None:
+        event.stop()
+        session = self.core_session
+        if session is not None and session.id == event.owner_id:
+            inspector = self.query_one(Inspector)
+            if inspector.open_teammate(session, event.member_id):
+                self._show_inspector(inspector)
+
+    def teammate_event(self, owner_id: str, member_id: str, event) -> None:
+        if self.core_session is not None and self.core_session.id == owner_id:
+            self.query_one(Inspector).teammate_event(owner_id, member_id, event)
 
     def reasoning_delta(self, delta: str, *, created_at: str = "") -> None:
         """Render streamed reasoning text."""
@@ -2290,12 +2314,16 @@ class MiraApp(App[None]):
         """Project Core session notifications without clearing sticky UI errors."""
         if event.session_id != str(self.session.get("id") or ""):
             return
+        if event.state == "closed":
+            if not self._shutting_down:
+                self._restore_chat_viewport()
+            return
         if event.state == "turn_started" and (event.detail or {}).get("team_background"):
             self._team_background_turn = event.turn_id
             self.busy = True
         elif event.state == "ready" and self._team_background_turn and self._team_background_turn == event.turn_id:
             self._team_background_turn = ""
-            self.busy = False
+            self.busy = self._loading_session
             self.finish_turn()
             self.waiting_finished()
             self._refresh_session_view()
@@ -2305,7 +2333,7 @@ class MiraApp(App[None]):
             prompt = self.query_one("#prompt", PromptBox)
             prompt.set_running(True)
             prompt.disabled = False
-            if prompt.is_on_screen and not self.query_one(PromptPanel).active and len(self.screen_stack) == 1:
+            if prompt.is_on_screen and not self.query_one("#prompt-panel", PromptPanel).active and len(self.screen_stack) == 1:
                 prompt.focus()
         elif event.state in {"ready", "cancelling"}:
             self.query_one("#prompt", PromptBox).set_running(False)
@@ -2688,8 +2716,15 @@ class MiraApp(App[None]):
         self.run_worker(self._open_inspector_tab(inspector.focus_target), name="open-inspector")
 
     async def _open_inspector_tab(self, focus_target: Any) -> None:
-        await self.query_one(Workspace).open_inspector()
-        self.call_after_refresh(focus_target.focus)
+        workspace = self.query_one(Workspace)
+        await workspace.open_inspector()
+
+        def focus_visible_inspector() -> None:
+            view = workspace.views.get("inspector")
+            if view is not None and workspace.active.get(view.group) == "inspector" and focus_target.is_mounted:
+                focus_target.focus()
+
+        self.call_after_refresh(focus_visible_inspector)
 
     def _show_workflow_inspector(self, inspector: Inspector) -> None:
         """Use the retained workspace tab for Workflow inspection."""
@@ -3006,139 +3041,15 @@ class MiraApp(App[None]):
         """Ask the user to approve, edit, or reject interrupted actions."""
         return await self.foreground_interrupt(lambda: self._ask_approvals(interrupts))
 
-    async def _ask_approvals(self, interrupts: list[Any]) -> list[dict[str, Any]]:
-        """Resolve one serialized group of tool approvals."""
-        self.waiting_finished()
-        decisions: list[dict[str, Any]] = []
-        for interrupt in interrupts:
-            for index, action in enumerate(action_requests(interrupt)):
-                while True:
-                    answer = await self._prompt_choice(
-                        action_title(action),
-                        action_preview(action),
-                        action_choices(interrupt, action, index),
-                        allow_steering=True,
-                    )
-                    if answer is None:
-                        continue
-                    if answer == "e":
-                        decision = await self.edit_decision(action)
-                        if decision is None:
-                            continue
-                        decisions.append(decision)
-                    elif answer == "r":
-                        decisions.append({"type": "reject_once"})
-                    elif answer == "l":
-                        decisions.append({"type": "allow_always"})
-                    else:
-                        decisions.append({"type": "allow_once"})
-                    break
-        return decisions
-
     async def ask_user(self, interrupt: Any) -> str:
         """Ask the user for a concrete next-step choice from an ask_user interrupt."""
         return await self.foreground_interrupt(lambda: self._ask_user(interrupt))
-
-    async def _ask_user(self, interrupt: Any) -> str:
-        """Resolve one serialized ask_user interaction."""
-        self.waiting_finished()
-        request = ask_user_request(interrupt)
-        question = ask_user_question(request)
-        options = ask_user_options(request)
-        choices = [(str(index), f"{index} {option}") for index, option in enumerate(options, start=1)]
-        while True:
-            answer = await self._prompt_choice("Question", question, choices, vertical=True)
-            if answer is None:
-                continue
-            selected = (
-                options[int(answer) - 1]
-                if answer.isdigit() and 0 < int(answer) <= len(options)
-                else None
-            )
-            if selected is None:
-                continue
-            if selected != ASK_USER_OPEN_OPTION:
-                return selected
-            response = await self._prompt_text("Question", ASK_USER_OPEN_OPTION)
-            if response is None:
-                continue
-            result = response.strip()
-            if result:
-                return result
 
     async def answer_mcp_elicitation(self, interrupt: Any) -> dict[str, Any]:
         """Collect native MCP form or URL answers through the shared prompt panel."""
         return await self.foreground_interrupt(
             lambda: self._answer_mcp_elicitation(interrupt)
         )
-
-    async def _answer_mcp_elicitation(self, interrupt: Any) -> dict[str, Any]:
-        """Resolve one serialized MCP elicitation interaction."""
-        self.waiting_finished()
-        payload = mcp_elicitation_request(interrupt)
-        responses: dict[str, dict[str, Any]] = {}
-        for request in payload.get("requests", []):
-            if not isinstance(request, dict):
-                continue
-            while True:
-                if request.get("mode") == "form":
-                    schema = request.get("requested_schema")
-                    response = await self._prompt_mcp_form(
-                        str(request.get("message") or "MCP input required"),
-                        schema if isinstance(schema, dict) else {},
-                    )
-                    if response is None:
-                        continue
-                    responses[str(request.get("key") or "")] = response
-                    break
-                action = await self._prompt_choice(
-                    "MCP Input",
-                    "\n\n".join(
-                        part
-                        for part in (
-                            str(request.get("message") or "MCP input required"),
-                            mcp_elicitation_preview(request),
-                        )
-                        if part
-                    ),
-                    [("a", "Accept"), ("d", "Decline"), ("c", "Cancel tool")],
-                    vertical=True,
-                )
-                if action is None:
-                    continue
-                response: dict[str, Any] = {
-                    "action": {"a": "accept", "d": "decline"}.get(action, "cancel")
-                }
-                responses[str(request.get("key") or "")] = response
-                break
-        return {"responses": responses}
-
-    async def edit_decision(self, action: Any) -> dict[str, Any] | None:
-        """Prompt for edited JSON args and return a LangGraph decision."""
-        if not isinstance(action, dict):
-            return {"type": "reject_once"}
-
-        edited_text = await self._prompt_json("Edited Args", json.dumps(action.get("args", {}), indent=2))
-        if edited_text is None:
-            return None
-
-        try:
-            edited_args = json.loads(edited_text)
-        except json.JSONDecodeError:
-            self.system_message("invalid JSON; rejecting action", kind="warning")
-            return {"type": "reject_once"}
-
-        if not isinstance(edited_args, dict):
-            self.system_message("edited args must be a JSON object; rejecting action", kind="warning")
-            return {"type": "reject_once"}
-
-        return {
-            "type": "edit",
-            "edited_action": {
-                "name": action.get("name", "tool"),
-                "args": edited_args,
-            },
-        }
 
     async def _prompt_choice(
         self,
@@ -3151,7 +3062,7 @@ class MiraApp(App[None]):
     ) -> str | None:
         """Show a choice prompt in the main window."""
         return await self._with_prompt_lock(
-            lambda: self.query_one(PromptPanel).choose(
+            lambda: self.query_one("#prompt-panel", PromptPanel).choose(
                 title,
                 message,
                 choices,
@@ -3170,16 +3081,16 @@ class MiraApp(App[None]):
         """Show a text prompt in the main window."""
         if foreground_owned:
             return await self._wait_for_prompt_panel(
-                lambda: self.query_one(PromptPanel).ask_text(title, message)
+                lambda: self.query_one("#prompt-panel", PromptPanel).ask_text(title, message)
             )
         return await self._with_prompt_lock(
-            lambda: self.query_one(PromptPanel).ask_text(title, message)
+            lambda: self.query_one("#prompt-panel", PromptPanel).ask_text(title, message)
         )
 
     async def _prompt_json(self, title: str, text: str) -> str | None:
         """Show a JSON editor prompt in the main window."""
         return await self._with_prompt_lock(
-            lambda: self.query_one(PromptPanel).edit_json(title, text)
+            lambda: self.query_one("#prompt-panel", PromptPanel).edit_json(title, text)
         )
 
     async def _prompt_mcp_form(
@@ -3189,7 +3100,7 @@ class MiraApp(App[None]):
     ) -> dict[str, Any] | None:
         """Show a schema-driven MCP form in the shared prompt area."""
         return await self._with_prompt_lock(
-            lambda: self.query_one(PromptPanel).ask_mcp_form(
+            lambda: self.query_one("#prompt-panel", PromptPanel).ask_mcp_form(
                 "MCP Input",
                 message,
                 schema,
@@ -3232,6 +3143,8 @@ class MiraApp(App[None]):
 
         async with self._foreground_interrupt_lock:
             self._foreground_interrupt_owner = task
+            if self._team_background_turn:
+                self._sync_interactivity()
             focused = self.screen.focused if self.is_mounted else None
             settings = self._settings_panel
             settings_visible = bool(
@@ -3254,6 +3167,8 @@ class MiraApp(App[None]):
                         focused.focus()
                 finally:
                     self._foreground_interrupt_owner = None
+                    if self._team_background_turn:
+                        self._sync_interactivity()
 
     def waiting_started(
         self,
@@ -3272,7 +3187,7 @@ class MiraApp(App[None]):
         if not self.is_mounted or not self.busy or self._main_stream_active:
             return
         try:
-            if self.query_one(PromptPanel).active:
+            if self.query_one("#prompt-panel", PromptPanel).active:
                 return
         except NoMatches:
             return
@@ -3440,7 +3355,7 @@ class MiraApp(App[None]):
         except NoMatches:
             pass
         try:
-            self.query_one(SessionHistory).disabled = locked
+            self.query_one(SessionHistory).disabled = locked and not self._can_leave_background_turn()
         except NoMatches:
             pass
         try:
@@ -3556,8 +3471,9 @@ class MiraApp(App[None]):
     @on(Workspace.ViewsChanged)
     def workspace_views_changed(self, event: Workspace.ViewsChanged) -> None:
         event.stop()
-        self._sync_sidebar_visibility()
-        self._set_status(state=self.status_state)
+        with suppress(NoMatches):
+            self._sync_sidebar_visibility()
+            self._set_status(state=self.status_state)
 
     def _record_effective_model(self) -> None:
         self._refresh_session_view()
@@ -3774,10 +3690,14 @@ class MiraApp(App[None]):
             return
         if item.session_id == str(self.session.get("id") or ""):
             return
-        if self.busy:
+        if self.busy and not self._can_leave_background_turn():
             self._notify_busy_action("switching sessions")
             return
         self.run_worker(self._load_session(item.session_id), name="load-session", exclusive=True)
+
+    def _can_leave_background_turn(self) -> bool:
+        return bool(self._team_background_turn and not self._loading_session
+                    and self._foreground_interrupt_owner is None)
 
     async def _load_session(self, session_id: str) -> None:
         """Load and install a selected session without rebuilding shared resources."""
@@ -3787,13 +3707,20 @@ class MiraApp(App[None]):
 
         prompt = self.query_one("#prompt", PromptBox)
         prompt.disabled = True
+        self._loading_session = True
         self.busy = True
         self._set_status(state="running")
         try:
-            core_session = await self.application.open_session(session_id, resume=True)
+            core_session = self.application.active_team_session(session_id)
+            if core_session is None:
+                core_session = await self.application.open_session(session_id, resume=True)
             self._activate_core_session(core_session)
-            await self._recover_open_session()
-            self._set_status(state="ready")
+            self._loading_session = False
+            self._session_selected.set()
+            self._session_selected = asyncio.Event()
+            if not self._team_background_turn:
+                await self._recover_open_session()
+                self._set_status(state="ready")
         except Exception as exc:
             error_path = self._write_error_report(
                 exc,
@@ -3803,9 +3730,19 @@ class MiraApp(App[None]):
             self.system_message(f"session load error: {exc}\nerror report: {error_path}", kind="error")
             self._set_status(state="error")
         finally:
-            self.busy = False
-            prompt.disabled = False
-            self.action_focus_prompt()
+            self._loading_session = False
+            self._session_selected.set()
+            self._session_selected = asyncio.Event()
+            self.busy = bool(self._team_background_turn)
+            if self.busy:
+                self._set_status(state="running")
+                if not self.query_one("#prompt-panel", PromptPanel).active:
+                    prompt.set_running(True)
+                    prompt.disabled = not self.core_session.can_steer()
+            else:
+                prompt.set_running(False)
+                prompt.disabled = False
+                self.action_focus_prompt()
 
 
     async def approve_mcp_server(self, state: Any, preview: str) -> str:
@@ -3824,6 +3761,7 @@ class MiraApp(App[None]):
         return {"a": "allow", "l": "always_allow"}.get(answer, "deny")
 
     async def on_unmount(self) -> None:
+        self._shutting_down = True
         for task in self._mcp_activity_tasks.values():
             task.cancel()
         self._mcp_activity_tasks.clear()

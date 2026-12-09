@@ -33,7 +33,9 @@ LEADER_RULES = (
 COLLAB = (
     "You are an independent teammate. Use send_message to share deliverables and request necessary help. "
     "Your ordinary final response is private. If awaiting another agent, end your turn. "
-    "Incoming directed messages wake you. Do not poll."
+    "Incoming directed messages wake you. Do not poll. "
+    "If private human steering materially changes the work, summarize the change in your report "
+    "without quoting the private instruction."
 )
 
 

@@ -16,9 +16,10 @@ ApprovalDecision = Literal["allow_once", "edit", "reject_once", "allow_always"]
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SessionRequest:
-    """Identify the conversation that owns an interactive request."""
+    """Identify the conversation and turn that own an interactive request."""
 
     session_id: str = field(default="", compare=False)
+    turn_id: str = field(default="", compare=False)
 
 
 @dataclass(frozen=True, slots=True)

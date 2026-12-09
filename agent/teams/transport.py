@@ -46,11 +46,13 @@ class InProcessAsyncTaskTransport:
         self, open_teammate: Callable[[Teammate], Awaitable[MiraSession]],
         on_finished: Callable[[Teammate, tuple[HumanMessage, ...]], None],
         save: Callable[[], None],
+        roster_changed: Callable[[], None],
     ) -> None:
         self.registry = TeamRegistry()
         self._open_teammate = open_teammate
         self._on_finished = on_finished
         self._save = save
+        self._roster_changed = roster_changed
         self._threads: dict[str, _Thread] = {}
         self._recruiting: ContextVar[Teammate | None] = ContextVar("mira_recruiting", default=None)
         self._waking: ContextVar[tuple[Teammate, dict] | None] = ContextVar("mira_inbox_wake", default=None)
@@ -63,6 +65,7 @@ class InProcessAsyncTaskTransport:
     def recruiting(self, member: Teammate) -> Iterator[None]:
         token = self._recruiting.set(member)
         try:
+            self._roster_changed()
             yield
         finally:
             self._recruiting.reset(token)
@@ -317,6 +320,12 @@ class InProcessAsyncTaskTransport:
     def _busy(thread: _Thread) -> bool:
         return thread.job is not None and thread.job is not asyncio.current_task() and not thread.job.done()
 
+    def stoppable(self, member: Teammate) -> bool:
+        thread = self._threads.get(member.thread_id)
+        return bool(not self._closed and thread is not None and not thread.stopping
+                    and member.status in ACTIVE | {"waiting"}
+                    and thread.job is not None and not thread.job.done())
+
     async def stop(self, member: Teammate) -> bool:
         thread = self._threads.get(member.thread_id)
         if self._closed or thread is None or not self._busy(thread) or thread.stopping:
@@ -382,6 +391,7 @@ class InProcessAsyncTaskTransport:
         thread = self._threads.get(member.thread_id)
         if thread is None:
             self.registry.release(member)
+            self._roster_changed()
             return
         thread.rollback = asyncio.create_task(self._rollback(thread), context=Context())
         await asyncio.shield(thread.rollback)
@@ -394,6 +404,7 @@ class InProcessAsyncTaskTransport:
         finally:
             self._threads.pop(thread.member.thread_id, None)
             self.registry.release(thread.member)
+            self._roster_changed()
 
     async def close(self, *, persist: bool) -> None:
         if self._http.is_closed:

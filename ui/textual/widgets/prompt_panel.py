@@ -37,9 +37,10 @@ class PromptPanel(Vertical):
     MAX_BUTTON_WIDTH = 32
     BUTTON_GAP = 1
 
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(id="prompt-panel", **kwargs)
+    def __init__(self, *, id: str = "prompt-panel", auto_focus: bool = True, **kwargs: Any) -> None:
+        super().__init__(id=id, **kwargs)
         self.can_focus = True
+        self.auto_focus = auto_focus
         self.display = False
         self._future: asyncio.Future[Any] | None = None
         self._mode = ""
@@ -63,16 +64,20 @@ class PromptPanel(Vertical):
         yield Static("", id="prompt-panel-title")
         with VerticalScroll(id="prompt-panel-body"):
             yield Static("", id="prompt-panel-message")
-            yield Vertical(id="prompt-panel-form-host")
-        yield Input(id="prompt-panel-input")
-        yield TextArea("", show_line_numbers=False, id="prompt-panel-editor")
+            form_host = Vertical(id="prompt-panel-form-host")
+            form_host.display = False
+            yield form_host
+        answer = Input(id="prompt-panel-input")
+        answer.display = False
+        yield answer
+        editor = TextArea("", show_line_numbers=False, id="prompt-panel-editor")
+        editor.display = False
+        yield editor
         yield Vertical(id="prompt-panel-buttons")
 
-    def on_mount(self) -> None:
-        """Hide controls that only appear for some prompt modes."""
-        self.query_one("#prompt-panel-input", Input).display = False
-        self.query_one("#prompt-panel-editor", TextArea).display = False
-        self.query_one("#prompt-panel-form-host", Vertical).display = False
+    def on_unmount(self) -> None:
+        if self._future is not None:
+            self._future.cancel()
 
     async def choose(
         self,
@@ -86,14 +91,15 @@ class PromptPanel(Vertical):
         await self._open("choice", title, message)
         self._vertical_choices = vertical
         self.set_class(vertical, "vertical-choices")
-        self.focus()
+        if self.auto_focus:
+            self.focus()
         self._shortcuts = choice_shortcuts(choices)
         self._button_specs = []
         for index, (value, label) in enumerate(choices):
             button_id = f"prompt-choice-{index}"
             self._button_values[button_id] = value
             self._button_specs.append((button_id, label))
-        self._schedule_button_reflow(focus_first=True)
+        self._schedule_button_reflow(focus_first=self.auto_focus)
         return await self._wait()
 
     async def ask_text(self, title: str, message: str) -> str | None:
@@ -103,7 +109,8 @@ class PromptPanel(Vertical):
         answer.value = ""
         answer.display = True
         self._mount_action_buttons(("prompt-submit", "Submit"), ("prompt-cancel", "Cancel"))
-        self.call_after_refresh(answer.focus)
+        if self.auto_focus:
+            self.call_after_refresh(answer.focus)
         return await self._wait()
 
     async def edit_json(self, title: str, text: str) -> str | None:
@@ -114,7 +121,8 @@ class PromptPanel(Vertical):
         editor.text = text
         editor.display = True
         self._mount_action_buttons(("prompt-save", "Save"), ("prompt-cancel", "Cancel"))
-        self.call_after_refresh(editor.focus)
+        if self.auto_focus:
+            self.call_after_refresh(editor.focus)
         return await self._wait()
 
     async def ask_mcp_form(
@@ -135,7 +143,8 @@ class PromptPanel(Vertical):
             ("prompt-mcp-decline", "Decline"),
             ("prompt-mcp-cancel", "Cancel tool"),
         )
-        self.call_after_refresh(form.focus_first_field)
+        if self.auto_focus:
+            self.call_after_refresh(form.focus_first_field)
         return await self._wait()
 
     async def _open(self, mode: str, title: str, message: str) -> None:
@@ -200,11 +209,11 @@ class PromptPanel(Vertical):
             self.query_one("#prompt-panel-input", Input).display = False
             self.query_one("#prompt-panel-editor", TextArea).display = False
             await self._clear_form()
+            await self._clear_buttons()
         except NoMatches:
+            pass  # The panel may be unmounted while its children are closing.
+        finally:
             self._future = None
-            return
-        await self._clear_buttons()
-        self._future = None
 
     def _mount_action_buttons(self, *buttons: tuple[str, str]) -> None:
         """Mount a stable footer button row."""

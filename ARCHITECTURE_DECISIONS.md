@@ -1156,6 +1156,23 @@ teammate stops can wake Main once. Recruitment alone never wakes Main. Native
 observations update async task bookkeeping, while team lifecycle notices use
 the registry's transitions and contain status and identity only.
 
+An Inspector selection is scoped to its Main and the registry's logical
+teammate ID. The initial view replays the teammate's session record. Subsequent
+typed events update that Inspector's ChatLog in place, with tool calls scoped
+to their turn. Private steering uses the teammate's existing steering inbox,
+including its withdrawal rules. The public transcript receives status-only
+steering, interaction and lifecycle notices.
+
+Each live teammate interrupt has a waiter owned by the teammate frontend.
+The request retains its original native payload and Main, session, teammate,
+run and turn identifiers. Textual mounts the normal prompt controls inside
+the selected Inspector. Detaching those controls leaves the native waiter
+intact. Stopping the invocation or closing its owning team releases the
+waiter. Live requests keep the member unavailable for a new invocation.
+Directed mail waits in its existing inbox until the current interaction
+resumes. Recorded request notices use historical wording unless their
+runtime request is still pending.
+
 Read Before Reply checks unread mail and publishes the outgoing message in one
 synchronous event-loop step. The board commit is durable before dispatch.
 Steering and wake-up IDs count as presented at the final model request after
@@ -1189,7 +1206,8 @@ Public session operations use that nested storage to recognize private IDs
 before Main opens, including after disbanding. Deleting Main or clearing history
 closes owned connections before removing the directory.
 
-Reopening Main rebuilds its per-instance SDK transport and opens the original
+Returning to a live Main reattaches its existing team. Reopening Main from
+disk rebuilds its per-instance SDK transport and opens the original
 private sessions. An unfinished invocation becomes interrupted. A native
 interactive checkpoint stays available for an explicit answer. A checkpoint
 that requires `/continue` semantics still requires explicit recovery, which can

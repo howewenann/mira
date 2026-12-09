@@ -14,6 +14,12 @@ from ui.textual.widgets.chat_log import ChatLog
 class TextualFrontend(RendererAdapter):
     """Connect typed Core events and requests to the Textual application."""
 
+    teammate_interactions = True
+
+    def emit_teammate(self, owner_id: str, member_id: str, event: FrontendEvent) -> None:
+        with self.renderer._context(), suppress(NoMatches):
+            self.renderer.teammate_event(owner_id, member_id, event)
+
     def emit(self, event: FrontendEvent) -> None:
         # Native team executions intentionally start with an empty context.
         # Widgets mounted by their events still need Textual's app context.
@@ -65,14 +71,16 @@ class TextualFrontend(RendererAdapter):
     async def request(self, request: FrontendRequest) -> Any:
         """Give every Core request the app's serialized foreground ownership."""
         parent_request = super().request
-        def check_owner() -> None:
-            owner = getattr(request, "session_id", "")
-            current_session = self.renderer.core_session
-            if owner and current_session is not None and owner != current_session.id:
-                raise RuntimeError("Open the owning conversation to answer its pending request.")
+        owner = getattr(request, "session_id", "")
+        hidden = object()
+
+        def visible() -> bool:
+            current = self.renderer.core_session
+            return not owner or (not self.renderer._loading_session and (current is None or current.id == owner))
 
         async def interact() -> Any:
-            check_owner()
+            if not visible():
+                return hidden
             chat = self.renderer.query_one(ChatLog)
             chat.activity_waiting(True)
             try:
@@ -80,9 +88,20 @@ class TextualFrontend(RendererAdapter):
             finally:
                 chat.activity_waiting(False)
 
-        check_owner()
         with self.renderer._context():
-            return await self.renderer.foreground_interrupt(interact)
+            while True:
+                if not visible():
+                    current = self.renderer.core_session
+                    if current is not None and current.id != owner:
+                        application = self.renderer.application
+                        background = application.active_team_session(owner) if application is not None else None
+                        if background is None or not background.team_background_turn:
+                            raise RuntimeError("Open the owning conversation to answer its pending request.")
+                    await self.renderer._session_selected.wait()
+                    continue
+                result = await self.renderer.foreground_interrupt(interact)
+                if result is not hidden:
+                    return result
 
 
 __all__ = ["TextualFrontend"]

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from contextlib import suppress
 from functools import partial
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from agent.teams.registry import Teammate
     from core.application.app import MiraApplication
     from core.application.team_delivery import TeamDelivery
+    from core.application.teams import TeammateInspection, TeammateRequest
     from session.store import SessionStore
 
 
@@ -84,6 +85,7 @@ class MiraSession:
         self._transitioning = False
         self._close_lock = asyncio.Lock()
         self.recovery: dict[str, Any] | None = None
+        self.team_background_turn = ""
         self._inspections = LiveInspectionStore(self._inspection_updated)
         application._sessions[self.id] = self
 
@@ -288,6 +290,8 @@ class MiraSession:
         )
         kwargs.pop("continue_incomplete", None)
         automatic = kwargs.pop("team_automatic", False)
+        if automatic and self._team is not None:
+            self.team_background_turn = emitter.turn_id
         turn_error: BaseException | None = None
         result = None
         delivery = self._team_delivery
@@ -362,6 +366,7 @@ class MiraSession:
             finally:
                 self._active_task = None
                 self.runtime_state = "ready"
+                self.team_background_turn = ""
                 emitter.session_state("ready")
                 if delivery is not None:
                     delivery.turn_finished(self, result.final_text if result is not None else None,
@@ -441,7 +446,7 @@ class MiraSession:
             raise RuntimeError("Main must be idle before disbanding the team.")
         if self.recovery is not None:
             raise RuntimeError("Recover Main's pending checkpoint before disbanding the team.")
-        return any(member.status in ACTIVE for member in self._team.registry.members)
+        return any(member.status in ACTIVE or self._team.stoppable(member) for member in self._team.registry.members)
 
     async def disband_team(self, *, confirmed: bool = True) -> None:
         """Disband from idle Main with a settled checkpoint."""
@@ -522,11 +527,26 @@ class MiraSession:
             members.append({"id": member.id, "name": member.name, "session_id": member.session_id,
                             "status": member.status, "pending": pending,
                             "unread": delivery.mail.unread_count(member.id)})
+        committed = {member["id"] for member in members}
+        recruiting = tuple(
+            {"id": member.id, "name": member.name, "status": "recruiting", "pending": "none", "unread": 0}
+            for member in self._team.registry.members if delivery.enabled and member.id not in committed
+        )
         pending = "none" if self.recovery is None else "incomplete" if self.recovery["incomplete"] else "interaction"
         main = {"id": MAIN, "name": MAIN, "status": "idle" if self.runtime_state == "ready" else self.runtime_state,
                 "pending": pending, "unread": delivery.mail.unread_count(MAIN)}
         return {"enabled": delivery.enabled, "main": main, "members": tuple(members),
-                "board": self._team_board(delivery.mail.snapshot()) if include_board else ()}
+                "recruiting": recruiting,
+                "board": self._team_board(delivery.mail.snapshot()) if include_board else (),
+                "pending_requests": self.team_pending_requests() if include_board else ()}
+
+    def team_pending_requests(self) -> tuple[str, ...]:
+        if not self.team_enabled:
+            return ()
+        return tuple(
+            pending.id for member in self._team.recruited_members()
+            if (child := self._team.session(member)) is not None and (pending := child.frontend.pending) is not None
+        )
 
     def team_public_message(self, sequence: int) -> dict | None:
         delivery = self._team_delivery
@@ -568,15 +588,66 @@ class MiraSession:
         store = SessionStore(directory / "teammates")
         return tuple(store.read(store.path(session_id))["events"])
 
-    async def stop_teammate(self, member_id: str) -> bool:
+    def _teammate(self, member_id: str) -> tuple[Teammate | None, MiraSession | None]:
+        if self.team_enabled:
+            member = self._team.registry.by_id(member_id)
+            if member in self._team.recruited_members() and (child := self._team.session(member)) is not None:
+                return member, child
+        return None, None
+
+    def teammate_inspection(
+        self, member_id: str, *, include_transcript: bool = True,
+    ) -> TeammateInspection | None:
+        """Read a detached private view through its owning Main session."""
+        from core.application.teams import TeammateInspection
+
+        member, child = self._teammate(member_id)
+        if child is None:
+            return None
+        frontend = child.frontend
+        stoppable = self._team.stoppable(member)
+        recovery = "none"
+        if not stoppable and child.recovery is not None:
+            recovery = "incomplete" if child.recovery["incomplete"] else "interaction"
+        transcript = {key: child.record.get(key) for key in ("current_plan", "current_goal")}
+        if include_transcript:
+            transcript["events"] = child.record["events"]
+        return TeammateInspection(
+            self.id, member.id, child.id, member.name, member.status, member.run_id, member.turn_id,
+            stoppable, child.can_steer(), recovery, deepcopy(frontend.pending),
+            deepcopy(transcript),
+            frontend.stream_event_id, tuple(deepcopy(tuple(frontend.drafts.values()))) if include_transcript else (),
+        )
+
+    def steer_teammate(self, member_id: str, run_id: str | None, text: str) -> str | None:
+        member, child = self._teammate(member_id)
+        if child is None or member.run_id != run_id:
+            return None
+        receipt = child.steer(text)
+        if receipt:
+            self._team_delivery.public_notice(member_id, f"{member.name} received a human steering instruction.")
+        return receipt
+
+    def teammate_steering_cancel_action(self, member_id: str, message_id: str) -> Callable[[], bool] | None:
+        _, child = self._teammate(member_id)
+        if child is not None and child.can_cancel_steering(message_id):
+            return partial(child.cancel_steering, message_id)
+        return None
+
+    def respond_to_teammate(self, pending: TeammateRequest, response: Any) -> bool:
+        member, child = self._teammate(pending.member_id)
+        return bool(child is not None and pending.main_id == self.id and pending.session_id == child.id
+                    and member.run_id == pending.run_id and child.frontend.respond(pending, response))
+
+    async def stop_teammate(self, member_id: str, *, run_id: str | None = None) -> bool:
         """Cancel only the selected teammate's current invocation."""
         member = self._team.registry.by_id(member_id) if self._team is not None else None
-        return await self._team.stop(member) if member is not None else False
+        return await self._team.stop(member) if member is not None and (run_id is None or member.run_id == run_id) else False
 
-    async def recover_teammate(self, member_id: str) -> bool:
+    async def recover_teammate(self, member_id: str, *, run_id: str | None = None) -> bool:
         """Explicitly invoke MIRA's checkpoint recovery in the private session."""
         member = self._team.registry.by_id(member_id) if self._team is not None else None
-        return await self._team.recover(member) if member is not None else False
+        return await self._team.recover(member) if member is not None and (run_id is None or member.run_id == run_id) else False
 
     async def set_mode(self, mode: str) -> None:
         """Select ACT or PLAN without conflating the session and graph thread."""

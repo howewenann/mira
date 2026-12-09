@@ -34,7 +34,9 @@ class TeamDelivery:
 
     def __init__(self, path: Path, open_teammate: Callable[[Teammate], Awaitable[MiraSession]]) -> None:
         self.path = path
-        self.transport = InProcessAsyncTaskTransport(open_teammate, self.teammate_finished, self.save)
+        self.transport = InProcessAsyncTaskTransport(
+            open_teammate, self.teammate_finished, self.save, lambda: self.emit("roster_changed"),
+        )
         self.mail = TeamMail(self.transport.registry, self.save, self._receipts_changed)
         self.enabled = True
         self.restoring = False
@@ -81,6 +83,9 @@ class TeamDelivery:
         if self.main.recovery is not None and not self.main.recovery["incomplete"]:
             self._main_execution["status"] = "waiting"
         self.restoring = False
+        for member in self.transport.recruited_members():
+            if member.status in {"interrupted", "waiting"}:
+                self._public_lifecycle(member, member.status)
         self.save()
 
     def save(self) -> None:
@@ -117,6 +122,34 @@ class TeamDelivery:
         with suppress(OSError):
             self.main.store.save(self.main.record)
         return stored
+
+    def public_notice(self, member_id: str, text: str, **metadata) -> dict:
+        stored = self.record_public({"type": "info", "text": text,
+                                     "metadata": {"team_member_id": member_id, **metadata}})
+        if not self._closed:
+            self.emit("notice", stored.copy())
+        return stored
+
+    def settle_request(self, notice: dict, name: str, answered: bool) -> None:
+        notice["text"] = f"{name}'s request was {'answered' if answered else 'closed'}."
+        with suppress(OSError):
+            self.main.store.save(self.main.record)
+        self.emit("notice", notice.copy())
+
+    def _public_lifecycle(self, member: Teammate, status: str) -> None:
+        messages = {
+            "error": f"{member.name}'s execution failed.",
+            "stopped": f"{member.name} was stopped.",
+            "interrupted": f"{member.name}'s execution was interrupted.",
+            "waiting": f"{member.name} has a checkpoint awaiting input.",
+        }
+        if status not in messages:
+            return
+        key = f"{member.id}:{member.run_id}:{status}"
+        if not any(event.get("metadata", {}).get("team_lifecycle") == key for event in self.main.record["events"]):
+            child = self.transport.session(member)
+            recovery = " Open the Inspector to recover." if child is not None and child.recovery else ""
+            self.public_notice(member.id, messages[status] + recovery, team_lifecycle=key)
 
     def mode_changed(self, enabled: bool) -> None:
         text = ("Team mode enabled." if enabled else
@@ -235,6 +268,8 @@ class TeamDelivery:
         self.mail.bind_invocation(key, session.mode["turn_id"])
         if key == MAIN:
             self._cancel_main_timer()
+        else:
+            self.emit("member_changed", {"member_id": key})
         self._dispatch(key)
 
     def turn_started(self, session: MiraSession, *, automatic: bool) -> None:
@@ -307,6 +342,8 @@ class TeamDelivery:
         self.save()
         self.main.frontend.emit(RuntimeEvent(kind="team", state=status, session_id=self.main.id,
                                              turn_id=notice["turn_id"] or "", detail={**notice, "historical": True}))
+        if member is not None:
+            self._public_lifecycle(member, status)
 
     def lifecycle_context(self) -> str:
         if not self._notices:
@@ -338,6 +375,11 @@ class TeamDelivery:
         inbox = router.inbox() if router is not None else None
         batch = self.mail.pending(key) if (explicit or key in self._explicit_turns) else self.mail.automatic_batch(key)
         member = self.transport.registry.by_id(key) if key != MAIN else None
+        if member is not None and member.status == "waiting":
+            # Keep directed mail queued until the native interaction resumes.
+            if explicit and inbox is not None and inbox.active:
+                self._explicit_turns.add(key)
+            return
         if inbox is not None and inbox.active:
             session = self.main if key == MAIN else self.transport.session(member)
             if session is not None and session.runtime_state == "running":
@@ -378,7 +420,8 @@ class TeamDelivery:
         peer_events = [notice for notice in self._notices if notice["member_id"] is not None]
         return any(notice["status"] != "idle" for notice in peer_events) or (
             self._waiting and bool(peer_events)
-            and all(member.status not in ACTIVE for member in self.transport.registry.members)
+            and all(member.status not in ACTIVE and not self.transport.stoppable(member)
+                    for member in self.transport.registry.members)
         )
 
     def _launch_main(self, coalesced: bool) -> None:
@@ -459,7 +502,8 @@ class TeamDelivery:
     def disband(self) -> None:
         archive = self._archived_members + [thread["member"] for thread in self.transport.snapshot()]
         for member in archive[len(self._archived_members):]:
-            if member["status"] in ACTIVE:
+            live = self.transport.registry.by_id(member["id"])
+            if member["status"] in ACTIVE or self.transport.stoppable(live):
                 member["status"] = "interrupted"
         write_json_atomically(self.path, {
             **self._snapshot(), "enabled": False, "waiting": False, "notices": [], "members": [],

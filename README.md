@@ -106,6 +106,7 @@ the agent stacks, middleware behavior, and upstream integrations.
 | Reload agents / full runtime | `/reload` / `/reload-runtime` |
 | View configuration problems | `/issues` |
 | Open MCP status and controls | `/mcp` |
+| Enable or disband an agent team | `/team` |
 
 Type `/` to autocomplete commands and `@` to autocomplete local files, tools,
 subagents, and MCP resources. Sessions save chat and execution state
@@ -119,6 +120,9 @@ right dock, and `×` closes them. Chat stays in the main pane. Drag the gaps bes
 History or the dock to resize them. The prompt contains Add file and a model
 alias dropdown; the footer reports the active model. See the
 [workspace guide](ui/textual/README.md) for navigation and the BTW preview.
+
+Select a teammate in the Team drawer or click its request notice to open its
+private Inspector. Use it to answer requests, steer, stop, or recover that teammate.
 
 ## Optional local tracing
 

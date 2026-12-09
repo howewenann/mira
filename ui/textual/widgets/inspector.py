@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
+from uuid import uuid4
 
 from textual import on
 from textual.app import ComposeResult
@@ -11,7 +13,10 @@ from textual.containers import Horizontal, Vertical
 from textual.events import Click
 from textual.message import Message
 from textual.widgets import Button, Static
+from textual.worker import Worker
 
+from core.application.teams import TeammateInspection, TeammateRequest
+from mira import MiraSession
 from mira.api import (
     InspectionEvent,
     InspectionUpdate,
@@ -19,6 +24,16 @@ from mira.api import (
 )
 from ui.textual.widgets.chat_log import ChatLog, DEFAULT_TOOL_OUTPUT_CHARS
 from ui.textual.widgets.prompt_box import PromptBox
+from ui.shared.adapter import RendererAdapter
+from ui.textual.widgets.prompt_panel import PromptPanel
+from ui.textual.widgets.teammate_inspection import TeammatePrompts, TeammateTranscript
+
+
+class TeammateAction(Button):
+    def __init__(self, label: str, view: TeammateInspection, *, recover: bool = False) -> None:
+        super().__init__(label, compact=True, classes="teammate-action")
+        self.view = view
+        self.recover = recover
 
 
 class Inspector(Vertical):
@@ -51,12 +66,21 @@ class Inspector(Vertical):
         self.workflow_task_id = ""
         self._steering_notices: dict[str, str] = {}
         self._prompt: PromptBox | None = None
+        self.teammate: TeammateInspection | None = None
+        self._owner: MiraSession | None = None
+        self._teammate_log: TeammateTranscript | None = None
+        self._teammate_panel: PromptPanel | None = None
+        self._teammate_worker: Worker | None = None
+        self._teammate_action_key: tuple | None = None
+        self._teammate_action: TeammateAction | None = None
 
     def compose(self) -> ComposeResult:
         if not self.embedded:
             with Horizontal(id="inspector-header"):
                 yield Static("Inspector", id="inspector-title", markup=False)
                 yield Button("x", id="inspector-close", compact=True)
+        with Horizontal(id="teammate-inspector-header"):
+            yield Static("", id="teammate-inspector-status", markup=False)
         yield ChatLog(
             tool_output_chars=self.tool_output_chars,
             id="inspector-log",
@@ -83,6 +107,9 @@ class Inspector(Vertical):
         prompt.disabled = not available
 
     def refresh_steering(self) -> None:
+        if self.teammate is not None:
+            self.refresh_teammate()
+            return
         if self.inspection_id:
             snapshot = self._inspection(self.inspection_id)
             self._set_steering(bool(self._steer and snapshot and snapshot.steerable))
@@ -90,6 +117,12 @@ class Inspector(Vertical):
     @on(PromptBox.Submitted, "#inspector-steer")
     def submit_steering(self, event: PromptBox.Submitted) -> None:
         event.stop()
+        view = self.teammate
+        if view is not None:
+            if (event.inspection_id == self.inspection_id and event.value.strip()
+                    and self._owner.steer_teammate(view.member_id, view.run_id, event.value)):
+                event.prompt.value = ""
+            return
         if (self._steer is not None and self.inspection_id
                 and event.inspection_id == self.inspection_id and event.value.strip()):
             if self._steer(self.inspection_id, event.value):
@@ -100,6 +133,7 @@ class Inspector(Vertical):
         inspection = self._inspection(inspection_id)
         if inspection is None:
             return False
+        self._detach_teammate()
         changed_target = self.inspection_id != inspection.id
         self._snapshot = inspection
         self.workflow_task_id = ""
@@ -109,6 +143,145 @@ class Inspector(Vertical):
         self._set_steering(bool(self._steer and inspection.steerable), clear=changed_target)
         return True
 
+    def open_teammate(self, owner: MiraSession, member_id: str) -> bool:
+        """Seed the private viewport from the ordinary session transcript."""
+        if self._owner is owner and self.teammate and self.teammate.member_id == member_id:
+            return True
+        view = owner.teammate_inspection(member_id)
+        if view is None:
+            return False
+        self.stop_inspection()
+        self._owner = owner
+        self._set_title(f"Inspector · teammate · {view.name}")
+        log = self.query_one(ChatLog)
+        log.clear_log()
+        log.private_teammate = True
+
+        def cancel(message_id: str):
+            return owner.teammate_steering_cancel_action(member_id, message_id)
+
+        self._teammate_log = TeammateTranscript(log, cancel)
+        log.restore_session(view.transcript, live_turn_id=(view.turn_id or "") if view.stoppable else "",
+                            stream_event_id=view.stream_event_id, cancel_steering=cancel)
+        for draft in view.drafts:
+            self._teammate_log.emit(draft)
+        self._update_teammate(view)
+        return True
+
+    def teammate_event(self, owner_id: str, member_id: str, event) -> None:
+        view = self.teammate
+        if view is None or (owner_id, member_id, event.session_id) != (view.main_id, view.member_id, view.session_id):
+            return
+        if event.turn_id != view.turn_id:
+            self.refresh_teammate()
+            if self.teammate is None or event.turn_id != self.teammate.turn_id:
+                return
+        self._teammate_log.emit(event)
+
+    def refresh_teammate(self) -> None:
+        view = self.teammate
+        if view is not None:
+            current = self._owner.teammate_inspection(view.member_id, include_transcript=False)
+            if current is None:
+                self.post_message(self.Closed())
+            else:
+                self._update_teammate(current)
+
+    def _update_teammate(self, view: TeammateInspection) -> None:
+        previous = self.teammate
+        self.teammate = replace(view, transcript={}, drafts=())
+        self.inspection_id = f"teammate:{view.main_id}:{view.member_id}:{view.run_id}"
+        self._set_steering(view.steerable, clear=previous is None or previous.run_id != view.run_id)
+        status = {"waiting": "Waiting for human input", "error": "Failed"}.get(view.status, view.status.title())
+        recovery = ""
+        if view.recovery == "incomplete":
+            recovery = " · Interrupted before completion. Review possible side effects before continuing."
+        elif view.recovery == "interaction":
+            recovery = " · Restore the pending request to answer it."
+        header = self.query_one("#teammate-inspector-header", Horizontal)
+        header.display = True
+        header.query_one(Static).update(f"{view.name} · {status}{recovery}")
+        key = (view.main_id, view.member_id, view.run_id, view.stoppable, view.recovery)
+        if key != self._teammate_action_key:
+            self._detach_teammate_action()
+            self._teammate_action_key = key
+            if view.stoppable or view.recovery != "none":
+                label = ("Stop" if view.stoppable else "Continue" if view.recovery == "incomplete"
+                         else "Restore request")
+                self._teammate_action = TeammateAction(label, self.teammate, recover=not view.stoppable)
+                header.mount(self._teammate_action)
+        pending = view.pending
+        previous_id = previous.pending.id if previous and previous.pending else None
+        if previous is None or previous.status != view.status:
+            self.query_one(ChatLog).activity_waiting(view.status == "waiting")
+        if (pending.id if pending else None) != previous_id:
+            self._detach_teammate_prompt()
+            if pending is not None:
+                panel = PromptPanel(id=f"teammate-prompt-{uuid4().hex}", auto_focus=False, classes="teammate-prompt")
+                self._teammate_panel = panel
+                self._teammate_worker = self.run_worker(
+                    self._present_teammate_request(self._owner, pending, panel, {
+                        key: view.transcript.get(key) for key in ("current_plan", "current_goal")
+                    }),
+                    name="teammate-interaction",
+                )
+
+    async def _present_teammate_request(self, owner, pending: TeammateRequest, panel, artifacts: dict) -> None:
+        if panel is not self._teammate_panel:
+            return
+        try:
+            await self.mount(panel)
+            if panel is not self._teammate_panel:
+                return
+            # Keep this panel bound to the original request through its entire lifecycle.
+            surface = TeammatePrompts(panel, self.query_one(ChatLog), artifacts)
+            answer = await RendererAdapter(surface).request(pending.request)
+            if panel is self._teammate_panel:
+                owner.respond_to_teammate(pending, answer)
+        finally:
+            if panel.parent is not None:
+                panel.remove()
+
+    @on(Button.Pressed, ".teammate-action")
+    def teammate_action(self, event: Button.Pressed) -> None:
+        event.stop()
+        button = event.button
+        if button is not self._teammate_action or self._owner is None:
+            return
+        view = button.view
+        operation = self._owner.recover_teammate if button.recover else self._owner.stop_teammate
+        self.run_worker(self._run_teammate_action(operation, view), name="teammate-action")
+
+    async def _run_teammate_action(self, operation, view: TeammateInspection) -> None:
+        try:
+            await operation(view.member_id, run_id=view.run_id)
+        except (OSError, RuntimeError):
+            self.notify(f"Could not complete the action for {view.name}.", severity="error")
+
+    def _detach_teammate_prompt(self) -> None:
+        if self._teammate_panel is not None:
+            self._teammate_panel.display = False
+            self._teammate_panel = None
+        if self._teammate_worker is not None:
+            self._teammate_worker.cancel()
+            self._teammate_worker = None
+
+    def _detach_teammate_action(self) -> None:
+        if self._teammate_action is not None:
+            self._teammate_action.display = False
+            self._teammate_action.remove()
+            self._teammate_action = None
+        self._teammate_action_key = None
+
+    def _detach_teammate(self) -> None:
+        if self.teammate is None:
+            return
+        self._detach_teammate_prompt()
+        self._detach_teammate_action()
+        self.query_one("#teammate-inspector-header").display = False
+        self.query_one(ChatLog).private_teammate = False
+        self.teammate = self._owner = self._teammate_log = None
+
     def open_workflow_state(
         self,
         name: str,
@@ -116,6 +289,7 @@ class Inspector(Vertical):
         snapshot: dict[str, str] | None = None,
     ) -> None:
         """Show one retained Workflow final state value bubble."""
+        self._detach_teammate()
         self.inspection_id = ""
         self._snapshot = None
         self.workflow_task_id = ""
@@ -129,6 +303,7 @@ class Inspector(Vertical):
 
     def open_workflow_node(self, view: Any) -> None:
         """Render Input, agent summaries, and the available terminal boundary."""
+        self._detach_teammate()
         self.inspection_id = ""
         self._snapshot = None
         self.workflow_task_id = str(view.task_id)
@@ -156,6 +331,7 @@ class Inspector(Vertical):
 
     def stop_inspection(self) -> None:
         """Stop displaying updates without changing captured state."""
+        self._detach_teammate()
         self.inspection_id = ""
         self._snapshot = None
         self.workflow_task_id = ""
@@ -164,7 +340,9 @@ class Inspector(Vertical):
     def on_click(self, event: Click) -> None:
         """Give Escape ownership to the Inspector after a non-button click."""
         widget = event.widget
-        if widget is not None and not isinstance(widget, Button) and self._prompt not in (widget, *widget.ancestors):
+        if (widget is not None and not isinstance(widget, Button)
+                and self._prompt not in (widget, *widget.ancestors)
+                and self._teammate_panel not in (widget, *widget.ancestors)):
             self.query_one("#inspector-log", ChatLog).focus()
 
     @on(Button.Pressed, "#inspector-close")
@@ -228,7 +406,8 @@ class Inspector(Vertical):
 
     def tick(self) -> None:
         """Use the same live clocks while observing another execution context."""
-        if self.inspection_id and self._snapshot is not None and self._snapshot.status in {"RUNNING", "WAITING"}:
+        if ((self.teammate is not None and self.teammate.status == "running")
+                or (self.inspection_id and self._snapshot is not None and self._snapshot.status in {"RUNNING", "WAITING"})):
             self.query_one("#inspector-log", ChatLog).tick_tools()
 
     def _render_event(self, event: InspectionEvent) -> None:
