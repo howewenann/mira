@@ -725,7 +725,28 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((renderable_plain(first.execution), renderable_plain(first.health)),
                              ("Idle", "Ready"))
 
-            app.query_one("#session-sidebar").styles.width = 36
+            sidebar = app.query_one("#session-sidebar")
+            for width in (36, 44):
+                with self.subTest(sidebar_width=width):
+                    app.sidebar_width = width
+                    app._sync_sidebar_visibility()
+                    first.update_member({**roster_data[0], "status": "waiting_for_teammates"})
+                    await pilot.pause()
+                    self.assertEqual(sidebar.region.width, width)
+                    rows = list(roster._rows.values())
+                    self.assertTrue(all(a.region.bottom == b.region.y for a, b in zip(rows, rows[1:])))
+                    self.assertEqual([line.region.height for line in first.children], [1, 1, 1])
+                    field = first.execution.parent.query_one(".team-member-field")
+                    self.assertEqual(field.content_region.width, cell_len("Status"))
+                    self.assertEqual(first.execution.region.x - field.region.right, 1)
+                    self.assertGreaterEqual(first.execution.content_region.width, cell_len("Waiting for teammates"))
+                    self.assertEqual(first.execution.region.right, first.content_region.right)
+                    painted = app.screen._compositor.render_strips()[field.region.y]
+                    self.assertEqual(painted.crop(field.region.x, field.region.right).text, "Status")
+                    self.assertTrue(painted.crop(first.execution.region.x, first.execution.region.right).text
+                                    .endswith("Waiting for teammates"))
+
+            sidebar.styles.width = 36
             roster.reconcile((*roster_data[1:], {**roster_data[0], "status": "interrupted", "pending": "incomplete"}),
                              owner_id="team")
             await pilot.pause()
@@ -742,6 +763,73 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             roster.focus()
             await pilot.press("down")
             self.assertIs(roster.highlighted_child, first)
+            for _ in members[1:]:
+                await pilot.press("down")
+            self.assertIs(roster.highlighted_child, roster._rows[members[-1].id])
+            await wait_until(lambda: roster.scroll_y > 0)
+
+    async def test_roster_selection_preserves_focus_feedback_and_returns_lead_to_chat(self) -> None:
+        from agent.teams.registry import LEAD
+        from core.application.teams import TeammateInspection
+        from ui.textual.widgets.inspector import Inspector
+        from ui.textual.widgets.team import TeamRoster
+
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        app = make_app(workspace=Path(directory))
+        async with app.run_test(size=(132, 37)) as pilot:
+            session = app.core_session
+            roster = app.query_one(TeamRoster)
+            workspace = app.query_one(Workspace)
+            inspector = app.query_one(Inspector)
+            roster.reconcile((
+                {"id": LEAD, "name": "Lead", "status": "idle", "pending": "none", "unread": 0},
+                {"id": "advocate", "name": "Advocate", "status": "idle", "pending": "none", "unread": 0,
+                 "recruitment_index": 0},
+            ), owner_id=session.id)
+            await pilot.click("#rail-team")
+            lead, advocate = (roster._rows[member_id] for member_id in (LEAD, "advocate"))
+
+            def cell_background(x, y):
+                strip = app.screen._compositor.render_strips()[y].crop(x, x + 1)
+                segment, = strip
+                return segment.style.bgcolor
+
+            await pilot.pause()
+            panel_cell = roster.region.x, roster.region.bottom - 2
+            normal_background = cell_background(*panel_cell)
+            view = TeammateInspection(
+                main_id=session.id, member_id="advocate", session_id="peer-session", name="Advocate",
+                status="idle", run_id=None, turn_id=None, stoppable=False, steerable=False, recovery="none",
+                pending=None, transcript={}, stream_event_id=0, drafts=(),
+            )
+
+            def open_advocate(member_id):
+                self.assertEqual(member_id, "advocate")
+                self.assertTrue(roster.has_focus)
+                self.assertIs(roster.highlighted_child, advocate)
+                self.assertEqual(cell_background(*panel_cell), normal_background)
+                self.assertNotEqual(cell_background(advocate.content_region.right - 1, advocate.label.region.y),
+                                    cell_background(lead.content_region.right - 1, lead.label.region.y))
+                return view
+
+            with patch.object(session, "teammate_inspection", side_effect=open_advocate) as inspect:
+                await pilot.click(advocate.label)
+                await wait_until(lambda: workspace.active["main"] == "inspector")
+                private_log = inspector.query_one(ChatLog)
+                private_log.system_message("Retained private transcript")
+                await pilot.pause()
+                private_children = tuple(private_log.children)
+                inspector_view = workspace.views["inspector"]
+                await pilot.click(lead.label)
+                self.assertEqual(workspace.active["main"], "chat")
+                await pilot.press("down", "enter")
+                await wait_until(lambda: workspace.active["main"] == "inspector")
+                self.assertIs(workspace.views["inspector"], inspector_view)
+                self.assertEqual(tuple(private_log.children), private_children)
+                roster.focus()
+                await pilot.press("up", "enter")
+                self.assertEqual(workspace.active["main"], "chat")
+                inspect.assert_called_once_with("advocate")
 
     async def test_team_ux_keeps_only_the_requested_tooltips_on_workspace_controls(self) -> None:
         from ui.textual.widgets.team import TeamNotice
@@ -3678,21 +3766,27 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(list(sidebar.query("#new-chat")))
             collapse = header.query_one("#history-collapse", Button)
             count = header.query_one("#team-member-count", Static)
-            button_region = collapse.region
-            header_region = header.region
-            padding = header.styles.padding
-            for rail_id in ("rail-team", "rail-files", "rail-chat"):
-                with self.subTest(rail=rail_id):
-                    await pilot.click(f"#{rail_id}")
-                    await pilot.pause()
-                    self.assertEqual(collapse.region, button_region)
-                    self.assertEqual(header.region, header_region)
-                    self.assertEqual(header.styles.padding, padding)
-                    self.assertEqual(count.display, rail_id == "rail-team")
-                    if count.display:
-                        self.assertEqual(count.region.right, collapse.region.x)
-                        self.assertEqual(count.region.y, collapse.region.y)
-                        self.assertEqual(count.styles.text_align, "right")
+            for width in (36, 44):
+                app.sidebar_width = width
+                app._sync_sidebar_visibility()
+                await pilot.pause()
+                header_region = header.region
+                padding = header.styles.padding
+                for rail_id in ("rail-team", "rail-files", "rail-chat"):
+                    with self.subTest(sidebar_width=width, rail=rail_id):
+                        await pilot.click(f"#{rail_id}")
+                        await pilot.pause()
+                        self.assertEqual(sidebar.region.width, width)
+                        self.assertEqual(sidebar.region.right - collapse.region.right, 2)
+                        self.assertEqual(collapse.region.y - sidebar.region.y, 1)
+                        self.assertEqual((collapse.region.width, collapse.region.height), (3, 1))
+                        self.assertEqual(header.region, header_region)
+                        self.assertEqual(header.styles.padding, padding)
+                        self.assertEqual(count.display, rail_id == "rail-team")
+                        if count.display:
+                            self.assertEqual(count.region.right + 1, collapse.region.x)
+                            self.assertEqual(count.region.y, collapse.region.y)
+                            self.assertEqual(count.styles.content_align_horizontal, "right")
             collapse.press()
             await pilot.pause()
             self.assertTrue(app.history_collapsed)

@@ -78,9 +78,9 @@ class TeamRosterItem(ListItem):
             self.execution = Static(classes="team-member-value", markup=False)
             self.health = Static(classes="team-member-value", markup=False)
             super().__init__(
-                Horizontal(self.label, self.unread),
-                Horizontal(Static("Status", classes="team-member-field"), self.execution),
-                Horizontal(Static("Health", classes="team-member-field"), self.health),
+                Horizontal(self.label, self.unread, classes="team-member-line"),
+                Horizontal(Static("Status", classes="team-member-field"), self.execution, classes="team-member-line"),
+                Horizontal(Static("Health", classes="team-member-field"), self.health, classes="team-member-line"),
                 classes="team-member-card",
             )
             self.update_member(member)

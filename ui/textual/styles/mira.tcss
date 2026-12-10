@@ -5,6 +5,7 @@ Screen {
 
 #session-sidebar-title {
     width: 1fr;
+    min-width: 0;
     height: 1;
     color: #eef7f8;
     text-style: bold;

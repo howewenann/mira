@@ -56,9 +56,14 @@
 #session-sidebar-header { height: 2; min-height: 2; max-height: 2;
   margin: 0; padding: 0 1; background: #0c0f10; border: none; }
 #session-sidebar-title { color: #c2cbd0; text-style: bold; }
-#team-member-count { width: auto; height: 1; color: #c2cbd0; text-align: right; }
-#history-collapse { width: 3; min-width: 3; height: 1; min-height: 1;
-  border: none; padding: 0; background: transparent; color: #7ce3dc; }
+#team-member-count { width: auto; height: 1; margin: 0 1 0 0;
+  color: #c2cbd0; content-align: right middle; }
+#history-collapse { width: 3; min-width: 3; max-width: 3; height: 1; min-height: 1; max-height: 1;
+  border: none; padding: 0; margin: 0; background: transparent; color: #7ce3dc;
+  content-align: center middle; text-style: none; }
+#history-collapse:hover, #history-collapse:focus, #history-collapse.-active {
+  background: transparent; background-tint: transparent; tint: transparent; }
+#history-collapse:focus { color: #d6fff6; text-style: bold; }
 #sidebar-content, #history-panel, #files-panel { height: 1fr; width: 1fr;
   background: #1e1e1e; }
 #sessions { height: 1fr; width: 1fr; padding: 0;
@@ -71,17 +76,21 @@
   scrollbar-color: #5bb8b1; scrollbar-background: #122023; }
 #files-panel DirectoryTree > .tree--cursor { background: #1b3036; }
 #files-panel DirectoryTree:focus > .tree--cursor { background: #21424b; }
-#team-panel { height: 1fr; width: 1fr; border: none; padding: 0 2; background: #0c0f10; }
-#team-panel .team-member-card {
-  height: 5; margin-bottom: 1; padding: 0 1; border: solid #51696c; background: #15191b; }
-#team-panel > ListItem.--highlight { background: #1b3036; }
-#team-panel .team-member-card Static, #team-panel .team-member-card Horizontal {
+/* Keep the 28 content cells available at width 36 even when the list scrolls. */
+#team-panel { height: 1fr; width: 1fr; border: none; padding: 0 1;
+  scrollbar-size-vertical: 0; background: #0c0f10; }
+#team-panel:focus { background-tint: transparent; }
+#team-panel > .team-member-card {
+  width: 1fr; height: 5; min-height: 5; max-height: 5; box-sizing: border-box;
+  margin: 0; padding: 0 1; border: solid #51696c; background: #151f22; }
+#team-panel > ListItem.-highlight { background: #1b3036; }
+#team-panel .team-member-line { width: 1fr; height: 1; margin: 0; padding: 0; }
+#team-panel .team-member-card Static {
   height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
-#team-panel .team-member-label, #team-panel .team-member-field { width: 1fr; }
-#team-panel .team-member-label { text-style: bold; }
-#team-panel .team-member-field { color: #aeb8be; }
-#team-panel .team-member-value, #team-panel .team-member-unread { width: auto; }
-#team-panel .team-member-unread { color: #D6B35A; padding-left: 1; }
+#team-panel .team-member-label { width: 1fr; min-width: 0; text-style: bold; }
+#team-panel .team-member-field { width: 6; min-width: 6; max-width: 6; margin: 0 1 0 0; color: #aeb8be; }
+#team-panel .team-member-value { width: 1fr; min-width: 0; content-align: right middle; }
+#team-panel .team-member-unread { width: auto; content-align: right middle; color: #D6B35A; }
 #team-activity { height: auto; max-height: 2; padding: 0 1; color: $text-muted; }
 
 /* One 1-cell HIT TARGET between the side-by-side border strokes.

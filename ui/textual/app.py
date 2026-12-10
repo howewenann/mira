@@ -21,6 +21,7 @@ from textual.events import Key
 from textual.reactive import reactive
 from textual.widgets import Button, ContentSwitcher, DirectoryTree, ListView, Static
 
+from agent.teams.registry import LEAD
 from core.execution.recovery import interrupted_tool_warning
 from mira.api import LaunchOptions, RuntimeSnapshot, SessionSnapshot
 from mira.settings import (
@@ -2232,7 +2233,11 @@ class MiraApp(PromptInteractions, App[None]):
     def select_teammate(self, event: ListView.Selected) -> None:
         if isinstance(event.item, TeamRosterItem):
             event.stop()
-            self.open_teammate_inspector(TeammateSelected(event.item.owner_id, event.item.member_id))
+            if event.item.member_id == LEAD:
+                if self.core_session is not None and self.core_session.id == event.item.owner_id:
+                    self.query_one(Workspace).activate("chat")
+            else:
+                self.open_teammate_inspector(TeammateSelected(event.item.owner_id, event.item.member_id))
 
     @on(TeammateSelected)
     def open_teammate_inspector(self, event: TeammateSelected) -> None:
