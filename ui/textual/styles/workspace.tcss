@@ -56,8 +56,7 @@
 #session-sidebar-header { height: 2; min-height: 2; max-height: 2;
   margin: 0; padding: 0 1; background: #0c0f10; border: none; }
 #session-sidebar-title { color: #c2cbd0; text-style: bold; }
-#team-member-count { width: auto; height: 1; color: #c2cbd0; }
-#session-sidebar.team-sidebar #session-sidebar-header { padding: 0 2; }
+#team-member-count { width: auto; height: 1; color: #c2cbd0; text-align: right; }
 #history-collapse { width: 3; min-width: 3; height: 1; min-height: 1;
   border: none; padding: 0; background: transparent; color: #7ce3dc; }
 #sidebar-content, #history-panel, #files-panel { height: 1fr; width: 1fr;

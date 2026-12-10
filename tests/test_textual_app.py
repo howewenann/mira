@@ -3676,7 +3676,24 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([child.id for child in header.children if child.display],
                              ["session-sidebar-title", "history-collapse"])
             self.assertFalse(list(sidebar.query("#new-chat")))
-            app.query_one("#history-collapse", Button).press()
+            collapse = header.query_one("#history-collapse", Button)
+            count = header.query_one("#team-member-count", Static)
+            button_region = collapse.region
+            header_region = header.region
+            padding = header.styles.padding
+            for rail_id in ("rail-team", "rail-files", "rail-chat"):
+                with self.subTest(rail=rail_id):
+                    await pilot.click(f"#{rail_id}")
+                    await pilot.pause()
+                    self.assertEqual(collapse.region, button_region)
+                    self.assertEqual(header.region, header_region)
+                    self.assertEqual(header.styles.padding, padding)
+                    self.assertEqual(count.display, rail_id == "rail-team")
+                    if count.display:
+                        self.assertEqual(count.region.right, collapse.region.x)
+                        self.assertEqual(count.region.y, collapse.region.y)
+                        self.assertEqual(count.styles.text_align, "right")
+            collapse.press()
             await pilot.pause()
             self.assertTrue(app.history_collapsed)
             self.assertFalse(sidebar.display)

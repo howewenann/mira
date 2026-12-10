@@ -3913,7 +3913,6 @@ class MiraApp(PromptInteractions, App[None]):
         self.query_one("#session-sidebar-title", Static).update(SIDEBAR_TITLES[self.sidebar_kind])
         count_label = self.query_one("#team-member-count", Static)
         count_label.display = self.sidebar_kind == "team"
-        self.query_one("#session-sidebar").set_class(count_label.display, "team-sidebar")
         if count_label.display:
             count = self.query_one(TeamRoster).member_count
             count_label.update(f"{count} {'member' if count == 1 else 'members'}")
