@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -15,8 +16,10 @@ from langchain_core.tools import tool
 from langgraph.types import Command
 
 from agent.teams.deepagents_compat import bind_native_start
-from agent.teams.registry import TEAM_MEMBER
+from agent.teams.registry import LEAD, TEAM_MEMBER
 from agent.teams.transport import InProcessAsyncTaskTransport
+from agent.teams.work_tools import LEAD_TOOLS, MEMBER_TOOLS, READ, TOOLS
+from agent.tools.specs import tool_name
 
 if TYPE_CHECKING:
     from agent.teams.registry import Teammate
@@ -24,6 +27,9 @@ if TYPE_CHECKING:
 
 
 LEADER_RULES = (
+    "For shared work, TaskCreate with blocked_by=[] or existing task ID strings. "
+    "Correct dependencies before TaskAssign. Unassigned ready work is immediately claimable. "
+    "Use ShutdownRequest for each teammate before asking the user to disband with /team. "
     "You are Lead, leading a collaborative team. Recruitment immediately starts the assignment. "
     "Give each teammate useful work and specify what to report and to whom. Use send_message for follow-up. "
     "Avoid repeating existing assignments. If waiting for results, end the turn with exactly WAITING. "
@@ -31,6 +37,11 @@ LEADER_RULES = (
     "After answering, reply exactly NO_UPDATE to routine events unless there is a substantive update."
 )
 COLLAB = (
+    "Start assigned work with TaskStart when unblocked. Availability notices are advisory. "
+    "On work_available (including self_known results), inspect TaskList or TaskGet before TaskClaim. "
+    "Claim starts work atomically. If another teammate won, leave their task alone. "
+    "Do the work, TaskComplete it and send the actual result to Lead. "
+    "Use ShutdownRespond for shutdown_request, refusing if you have unfinished work. "
     "You are an independent teammate. Use send_message to share deliverables and request necessary help. "
     "Your ordinary final response is private. If awaiting another agent, end your turn. "
     "Incoming directed messages wake you. Do not poll. "
@@ -57,11 +68,23 @@ class TeamCommunicationMiddleware(UnsupportedContentMiddleware):
     # Replace the existing late slot. DeepAgents inserts new middleware before
     # its skills, prompt caching and unsupported-content middleware.
     name = UnsupportedContentMiddleware.__name__
-    tools = [send_message]
 
     def __init__(self, delivery: TeamDelivery, member: Teammate | None) -> None:
         self.delivery = delivery
         self.member = member
+        self.tools = [send_message, *(MEMBER_TOOLS if member else LEAD_TOOLS)]
+
+    def blocks_recovery_call(self, request) -> bool:
+        """Also guard a native tools node resumed before the first model call."""
+        if not self.delivery.awaiting_recovery_mail(self.member):
+            return False
+        call = request.tool_call
+        name = call["name"]
+        if name not in TOOLS or request.tool is not TOOLS[name]:
+            return True
+        actor = self.member.id if self.member else LEAD
+        committed = self.delivery.work.state.calls.get(actor, {})
+        return name not in READ and call["id"] not in committed
 
     async def awrap_model_call(self, request, handler):
         request = self._filter_request(request)
@@ -73,30 +96,66 @@ class TeamCommunicationMiddleware(UnsupportedContentMiddleware):
                 f"Current team roster: {self.delivery.roster()}.\n"
                 f"Recent public message routing: {self.delivery.mail.routing_summary()}."
                 f"{self.delivery.lifecycle_context() if self.member is None else ''}"
+                f"\nShared work is separate from native async runs. Notices are not reports. "
+                f"Current shared work: {self.delivery.work.summary()}"
             )
+            if self.delivery.awaiting_recovery_mail(self.member):
+                guidance += "\nQueued recovery instructions are pending. End this response without acting."
             request = request.override(
                 system_message=append_to_system_message(request.system_message, guidance),
                 messages=messages,
             )
+        else:
+            request = request.override(tools=[t for t in request.tools if tool_name(t) not in TOOLS])
         return await handler(request)
 
     async def awrap_tool_call(self, request, handler):
         call = request.tool_call
-        if call["name"] != send_message.name:
+        name = call["name"]
+        if name != send_message.name and name not in TOOLS:
             return await handler(request)
+        metadata = {}
         try:
             session = self.delivery.execution(self.member, request.runtime)
-            if session is None or request.tool is not send_message:
+            if session is None or request.tool is not TOOLS.get(name, send_message):
                 raise ValueError("Team communication requires an active team invocation.")
             args = call["args"]
-            if args.keys() != {"recipient", "message"}:
-                raise ValueError("Supply a recipient and message.")
-            content = self.delivery.send(self.member, session.mode["turn_id"], args["recipient"], args["message"])
+            if not isinstance(args, dict):
+                raise ValueError("Supply an object of named arguments.")
+            if name == send_message.name:
+                if args.keys() != {"recipient", "message"}:
+                    raise ValueError("Supply a recipient and message.")
+                content = self.delivery.send(self.member, session.mode["turn_id"], args["recipient"], args["message"])
+            else:
+                work = self.delivery.work
+                if name == "TaskClaim" and self.member:
+                    self._require_inspection(request)
+                content = work.call(self.member, session.mode["turn_id"], call,
+                                    checkpoint_id=request.runtime.execution_info.checkpoint_id)
+                if name in READ:
+                    result = json.loads(content)["result"]
+                    rows = result if isinstance(result, list) else [result]
+                    metadata["mira_work_read"] = {row["id"]: [work.state.team_id, row["availability_epoch"]]
+                                                  for row in rows if work.state.eligible(row["id"])}
+                else:
+                    metadata["mira_work"] = work.state.team_id
         except ValueError as exc:
-            return ToolMessage(str(exc), name=send_message.name, tool_call_id=call["id"], status="error")
+            return ToolMessage(str(exc), name=name, tool_call_id=call["id"], status="error")
         except OSError:
-            return ToolMessage("Team mail could not be saved.", name=send_message.name, tool_call_id=call["id"], status="error")
-        return ToolMessage(content, name=send_message.name, tool_call_id=call["id"])
+            return ToolMessage("Team state could not be saved.", name=name, tool_call_id=call["id"], status="error")
+        return ToolMessage(content, name=name, tool_call_id=call["id"], additional_kwargs=metadata)
+
+    def _require_inspection(self, request) -> None:
+        state = self.delivery.work.state
+        key = request.tool_call["args"].get("task_id")
+        if not isinstance(key, str) or not state.eligible(key):
+            return  # Normal transition validation or replay supplies the result.
+        expected = [state.team_id, state.items[key].epoch]
+        for message in reversed(request.runtime.state.get("messages", ())):
+            if isinstance(message, ToolMessage) and message.name in READ and message.status == "success":
+                if message.additional_kwargs.get("mira_work_read", {}).get(key) == expected:
+                    return
+        raise ValueError("Inspect this availability epoch with TaskGet or TaskList before claiming.")
 
 
 class WithoutTeamCommunication(AgentMiddleware):

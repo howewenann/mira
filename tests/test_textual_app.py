@@ -14,7 +14,7 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
 import aiosqlite
 from langchain_core.messages import AIMessage
@@ -687,6 +687,24 @@ def mcp_activity_snapshot(
 
 
 class TextualAppTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unsettled_team_requires_explicit_force_disband(self) -> None:
+        app = make_app()
+        async with app.run_test(size=(124, 45)):
+            session = app.core_session
+            with (
+                patch.object(type(session), "team_enabled", new_callable=PropertyMock, return_value=True),
+                patch.object(session, "team_disband_needs_confirmation", return_value=True),
+                patch.object(app, "foreground_interrupt", new=lambda show: show()),
+                patch.object(app, "_prompt_choice", new=AsyncMock(return_value="c")) as choice,
+                patch.object(session, "disband_team", new=AsyncMock()) as disband,
+            ):
+                await app._toggle_team()
+                self.assertIn("shutdown acknowledgements", choice.call_args.args[1])
+                disband.assert_not_awaited()
+                choice.return_value = "d"
+                await app._toggle_team()
+                disband.assert_awaited_once_with(confirmed=True)
+
     async def test_team_rail_and_roster_keep_fixed_geometry_and_stable_identity_colors(self) -> None:
         from agent.teams.registry import TeamRegistry
         from ui.textual.widgets.team import TEAM_PALETTE, TeamRoster

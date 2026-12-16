@@ -107,6 +107,9 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             prompt.value = "@LEAD @DEV"
             await self.until(lambda: {item.kind for item in completion.items} >= {"team", "file"})
             await self.submit(app, pilot, "/team")
+            await self.until(lambda: app.query_one(PromptPanel).active)
+            self.assertTrue(owner.team_enabled)
+            await pilot.press("d")
             await self.until(lambda: not owner.team_enabled)
             app.action_focus_prompt()
             prompt.value = "@DEV"
@@ -1130,6 +1133,9 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(prompts.count(single), 1)
             self.assertEqual(len(model_calls), calls_before_switch)
             await self.submit(app, pilot, "/team")
+            await self.until(lambda: app.query_one(PromptPanel).active)
+            self.assertTrue(reopened.team_enabled)
+            await pilot.press("d")
             await self.until(lambda: not reopened.team_enabled)
             self.assertEqual(len(self.bubbles(app)), 7)
             await self.submit(app, pilot, "Continue alone")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Literal
@@ -185,9 +186,31 @@ class TeamMail:
     def suppressed_inputs(self) -> frozenset[str]:
         return frozenset(self._superseded_inputs)
 
+    @contextmanager
+    def publication_batch(self, *, save_work: bool = False):
+        """Stage directed entries and save them with the caller's state before dispatch."""
+        published = []
+        try:
+            yield published
+            if published or save_work:
+                self._save()
+        except BaseException:
+            for mail in reversed(published):
+                self._board.pop()
+                del self._duplicates[mail.sender_key, mail.recipient_key, mail.origin, mail.content]
+                self._inboxes.get(mail.recipient_key, {}).pop(mail.id, None)
+            raise
+
     def commit(
         self, sender: Teammate | None, origin: str, recipient: str, content: str,
     ) -> tuple[TeamMessage, bool]:
+        with self.publication_batch() as published:
+            mail = self.stage(published, sender, origin, recipient, content)
+        return mail, bool(published)
+
+    def stage(
+        self, published: list[TeamMessage], sender: Teammate | None, origin: str, recipient: str, content: str,
+    ) -> TeamMessage:
         if not isinstance(content, str) or not content.strip():
             raise ValueError("Message must not be empty.")
         if not isinstance(recipient, str):
@@ -212,7 +235,7 @@ class TeamMail:
             raise ValueError(READ_BEFORE_REPLY)
         identity = sender_key, target_key, origin, content
         if previous := self._duplicates.get(identity):
-            return previous, False
+            return previous
         mail = TeamMessage(
             uuid4().hex, len(self._board) + 1,
             sender_name, target_name, content, datetime.now(timezone.utc),
@@ -224,14 +247,8 @@ class TeamMail:
             self._inboxes.setdefault(target_key, {})[mail.id] = mail
         self._board.append(mail)
         self._duplicates[identity] = mail
-        try:
-            self._save()
-        except OSError:
-            self._board.pop()
-            del self._duplicates[identity]
-            self._inboxes.get(target_key, {}).pop(mail.id, None)
-            raise
-        return mail, True
+        published.append(mail)
+        return mail
 
     def commit_human(self, text: str, body: str, targets: dict[str, str], *, everyone: bool) -> TeamMessage:
         mail = TeamMessage(

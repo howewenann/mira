@@ -16,6 +16,7 @@ from agent.execution import executable_tool_registry
 from agent.factory import create_deep_agent
 from agent.teams.middleware import TeamMiddleware
 from agent.teams.registry import TEAM_MEMBER
+from agent.teams.work_tools import TOOLS as WORK_TOOLS
 from core.application.teams import _TeammateFrontend
 from core.interface.events import RuntimeEvent
 from core.interface.requests import AskUserRequest
@@ -126,6 +127,8 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     await main.disband_team()
                 self.assertTrue(teams.NATIVE_TOOLS <= set(executable_tool_registry(main.agent)))
                 self.assertEqual("recruit_teammate" in executable_tool_registry(main.agent), phase == "enabled")
+                self.assertEqual("TaskCreate" in executable_tool_registry(main.agent), phase == "enabled")
+                self.assertFalse(WORK_TOOLS.keys() & executable_tool_registry(main.plan_agent).keys())
                 fork.tool_names.clear()
                 label = f"fork-{phase}"
                 await bounded(main.prompt(label))
@@ -133,6 +136,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 tools, = fork.tool_names.values()
                 self.assertTrue({"task", "read_file"} <= tools)
                 self.assertFalse((teams.NATIVE_TOOLS | {"recruit_teammate", "send_message"}) & tools)
+                self.assertFalse(WORK_TOOLS.keys() & tools)
 
     async def test_project_async_tasks_survive_disband_and_reenable(self):
         async def script(messages):

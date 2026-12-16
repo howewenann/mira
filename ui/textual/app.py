@@ -851,9 +851,10 @@ class MiraApp(PromptInteractions, App[None]):
                     raise RuntimeError("Lead must be idle before disbanding the team.")
                 if confirm:
                     answer = await self.foreground_interrupt(lambda: self._prompt_choice(
-                        "Disband Team?",
-                        "Disbanding stops teammates and discards undelivered messages. Public history is retained.",
-                        [("d", "Disband (d)"), ("c", "Cancel (c)")],
+                        "Force disband team?",
+                        "Work, delivery or shutdown acknowledgements are unsettled. Forcing disband stops teammates "
+                        "and discards shared tasks and undelivered messages. Public history is retained.",
+                        [("d", "Force disband (d)"), ("c", "Cancel (c)")],
                     ))
                     if answer != "d" or session is not self.core_session:
                         return

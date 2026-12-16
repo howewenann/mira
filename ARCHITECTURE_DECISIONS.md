@@ -1243,6 +1243,44 @@ the board's sequence numbers.
 See [team mail](agent/teams/mail.py), [delivery](core/application/team_delivery.py),
 and [native transport](agent/teams/transport.py).
 
+### Shared team work
+
+Each active TeamDelivery owns one [work registry](agent/teams/work_registry.py).
+Native tasks identify recruited threads. A thread may own many work items
+over its lifetime. Only root team Act graphs get the role-specific
+[tools](agent/teams/work_tools.py). The communication middleware verifies the
+session router, thread, member and original tool object. Programmatic tools
+and synchronous forks have no access. Teammates must inspect eligible work
+in a prior TaskGet or TaskList result for the current availability epoch.
+[Transitions](agent/teams/work.py) recheck eligibility while committing the
+claim so concurrent readers cannot both win.
+
+The first mutation upgrades the active team file to version 2. One
+checksummed replacement covers the roster, board, items, saved tool results,
+shutdown exchanges and pending notices. Admission uses the same native
+read-before-reply check as ordinary mail. Dispatch happens only after the
+replacement succeeds. Deferred notices retry at the sender's next trusted
+model input, retaining their identity and original turn. Assignment changes,
+starting work or a new eligibility epoch supersede stale notices.
+
+[Restart checks](agent/teams/work_store.py) compare retained, team-tagged
+SQLite results and each actor's latest mutation source checkpoint with the
+team file. A repeated mutation ID for that actor returns its saved result
+only for the same tool and arguments. Checkpoints, session transcripts and
+the team file remain independent commits. This detects conflicting evidence
+but cannot prove exactly-once external effects or detect every rollback of
+an entire set of files. Preserve matching backups. Clear the chat only
+after disbanding a team that has persisted shared work.
+
+Recovery may resume a model or tools node before steering runs. Until queued
+instructions reach native input, the execution guard allows registry reads
+and committed result replay. A second missing model boundary stops recovery.
+ShutdownRequest and ShutdownRespond publish directed mail. A response must
+match the presented request, and unfinished ownership forces refusal.
+Graceful disband requires idle sessions, completed work, delivered replies
+and empty queues. Explicit forced disband retires the entire team and its
+registry. It never deletes a single native teammate.
+
 ## Sessions and persistence
 
 A MIRA session has replayable user-facing history and native graph checkpoints. These serve different purposes.

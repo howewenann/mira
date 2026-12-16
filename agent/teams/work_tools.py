@@ -1,0 +1,81 @@
+"""Flat model schemas only. Execution belongs to the owning team middleware."""
+
+from langchain_core.tools import tool
+
+from agent.teams.registry import LEAD
+
+_SCOPE = "Shared work requires a trusted root team invocation."
+
+
+@tool("TaskCreate")
+async def create(subject: str, description: str, blocked_by: list[str]) -> str:
+    """Create unassigned work with existing task IDs as dependencies. Use [] for none. Exact duplicates return the current item."""
+    raise RuntimeError(_SCOPE)
+
+
+@tool("TaskGet")
+async def get(task_id: str) -> str:
+    """Inspect one shared task, its dependencies and unresolved blockers by ID."""
+    raise RuntimeError(_SCOPE)
+
+
+@tool("TaskList")
+async def list_tasks() -> str:
+    """Inspect all shared work including owners and blockers. Do not poll."""
+    raise RuntimeError(_SCOPE)
+
+
+@tool("TaskAssign")
+async def assign(task_id: str, owner: str) -> str:
+    """Assign or reassign pending work to one recruited teammate by name."""
+    raise RuntimeError(_SCOPE)
+
+
+@tool("TaskSetDependencies")
+async def dependencies(task_id: str, blocked_by: list[str]) -> str:
+    """Replace dependencies on pending unassigned work. Use [] to remove all dependencies."""
+    raise RuntimeError(_SCOPE)
+
+
+@tool("TaskStart")
+async def start(task_id: str) -> str:
+    """Start an unblocked task assigned to you."""
+    raise RuntimeError(_SCOPE)
+
+
+@tool("TaskClaim")
+async def claim(task_id: str) -> str:
+    """After TaskGet or TaskList, atomically take and start one unblocked unassigned pending task."""
+    raise RuntimeError(_SCOPE)
+
+
+@tool("TaskComplete")
+async def complete(task_id: str) -> str:
+    """Complete your in-progress task only after performing the work."""
+    raise RuntimeError(_SCOPE)
+
+
+@tool("ShutdownRequest")
+async def request_shutdown(owner: str) -> str:
+    """Ask one recruited teammate by name to acknowledge or refuse graceful shutdown."""
+    raise RuntimeError(_SCOPE)
+
+
+@tool("ShutdownRespond")
+async def respond(request_id: str, accept: bool) -> str:
+    """Answer a presented shutdown request by ID. Unfinished assigned work forces refusal."""
+    raise RuntimeError(_SCOPE)
+
+
+READ = {get.name, list_tasks.name}
+LEAD_TOOLS = (get, list_tasks, create, assign, dependencies, request_shutdown)
+MEMBER_TOOLS = (get, list_tasks, start, claim, complete, respond)
+TOOLS = {spec.name: spec for spec in (*LEAD_TOOLS, *MEMBER_TOOLS)}
+
+
+def validate(actor: str, name: str, args: dict) -> None:
+    spec = TOOLS.get(name)
+    if spec is None or spec not in (LEAD_TOOLS if actor == LEAD else MEMBER_TOOLS):
+        raise ValueError("Tool is unavailable for this team role.")
+    if not isinstance(args, dict) or args.keys() != spec.args.keys():
+        raise ValueError(f"{name} expects exactly: {', '.join(spec.args) or 'no arguments'}.")

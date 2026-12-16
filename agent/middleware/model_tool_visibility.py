@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from langchain.agents.middleware.types import AgentMiddleware
 from langchain_core.messages import ToolMessage
 
 from agent.tools.specs import tool_name as resource_tool_name
+
+if TYPE_CHECKING:
+    from agent.teams.middleware import TeamCommunicationMiddleware
 
 
 class ModelToolVisibilityMiddleware(AgentMiddleware[Any, Any, Any]):
@@ -18,9 +21,11 @@ class ModelToolVisibilityMiddleware(AgentMiddleware[Any, Any, Any]):
         excluded_tools: tuple[str, ...] = (),
         *,
         allowed_tools: tuple[str, ...] | None = None,
+        team: TeamCommunicationMiddleware | None = None,
     ) -> None:
         self.excluded_tools = set(excluded_tools)
         self.allowed_tools = set(allowed_tools) if allowed_tools is not None else None
+        self.team = team
 
     def wrap_model_call(self, request: Any, handler: Any) -> Any:
         return handler(self._filter_request(request))
@@ -45,6 +50,9 @@ class ModelToolVisibilityMiddleware(AgentMiddleware[Any, Any, Any]):
         if not isinstance(call, dict):
             return None
         name = str(call.get("name") or "")
+        if self.team is not None and self.team.blocks_recovery_call(request):
+            return ToolMessage("Not executed. Read queued recovery instructions first.",
+                               name=name, tool_call_id=call["id"], status="error")
         if self._is_available(name):
             return None
         return ToolMessage(

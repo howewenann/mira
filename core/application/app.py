@@ -266,6 +266,10 @@ class MiraApplication:
         saved_team = {}
         if teammate_store is None:
             saved_team = TeamDelivery.read(store.session_directory(str(record["id"])) / "team.json")
+            if not saved_team and any("team_mode" in event.get("metadata", {}) for event in record["events"]):
+                from core.execution.recovery import RecoveryError
+
+                raise RecoveryError("Missing team.json. Restore the team file with its matching session checkpoints.")
         retired_team_threads = frozenset(member["thread_id"] for member in saved_team.get("archived_members", ()))
         connection = await aiosqlite.connect(str(store.database_path(str(record["id"]))))
         checkpointer = AsyncSqliteSaver(connection)

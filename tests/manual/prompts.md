@@ -2400,6 +2400,9 @@ the original visual reference and comparison.
 
 ## Agent Teams final acceptance
 
+For shared tasks, competing claims, recovery mail, restart and graceful
+shutdown, follow [Shared work acceptance with LM Studio](team-work.md).
+
 ### Native checkpoint abandonment
 
 - In a scratch session, send `Use ask_user to ask me whether to proceed, with

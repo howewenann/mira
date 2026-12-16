@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from agent.planning.policy import PLANNING_STAGE_GOAL_RESEARCH, PLANNING_STAGE_PLAN_RESEARCH
 from agent.teams.mail import EVERYONE, addressed_prompt
-from agent.teams.registry import ACTIVE, LEAD
+from agent.teams.registry import LEAD
 from core.execution.handoff import synchronize_conversation
 from core.execution.inspection.live import InspectionUpdate, LiveInspection, LiveInspectionStore
 from core.execution.inspection.persistence import inspection_from_run
@@ -556,16 +556,31 @@ class MiraSession:
             raise RuntimeError("Lead must be idle before disbanding the team.")
         if self.pending_recovery != "none":
             raise RuntimeError("Recover Lead's pending checkpoint before disbanding the team.")
-        return any(member.status in ACTIVE or self._team.stoppable(member) for member in self._team.registry.members)
+        delivery = self._team_delivery
+        work = delivery.work
+        if (delivery.lead_status() != "idle" or delivery.mail.unread_count(LEAD) or work.state.pending
+                or self.team_pending_requests() or any(row.status != "completed" for row in work.state.items.values())):
+            return True
+        for member in self._team.registry.members:
+            child = self._team.session(member)
+            if (member.status != "idle" or child is None or child.pending_recovery != "none"
+                    or not self._team.recovery_ready(member) or delivery.mail.unread_count(member.id)
+                    or not work.acknowledged(member.id)):
+                return True
+        return False
 
-    async def disband_team(self, *, confirmed: bool = True) -> None:
-        """Disband from idle Lead with a settled checkpoint."""
+    async def disband_team(self, *, confirmed: bool | None = None) -> None:
+        """Require graceful shutdown unless the caller confirms forced disband."""
         async with self._close_lock:
             delivery = self._team_delivery if self._team is not None else None
             if delivery is None or not delivery.enabled:
                 return
+            # Preserve the original direct disband API for mail-only teams.
+            if confirmed is None:
+                confirmed = not delivery.work.state.calls
             if self.team_disband_needs_confirmation() and not confirmed:
-                raise RuntimeError("A teammate started running. Use /team again to confirm disbanding.")
+                raise RuntimeError("Graceful disband requires completed work, idle members, delivered mail "
+                                   "and shutdown acknowledgements. Use /team to confirm forced disband.")
             self._begin_transition()
             try:
                 retired_team_threads = self._retired_team_threads.union(delivery.transport.native_tasks())
@@ -1032,6 +1047,8 @@ class MiraSession:
 
     async def clear(self) -> None:
         """Clear this conversation's transcript, inspections and native threads."""
+        if self._team_delivery is not None and self._team_delivery.work.state.calls:
+            raise RuntimeError("Disband the team before clearing its shared work checkpoints.")
         self._begin_transition()
         try:
             if self.checkpointer is not None:

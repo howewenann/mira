@@ -294,11 +294,16 @@ def _build_agent(
                 max_iterations=rubric_max_iterations(config),
             )
         )
+    communication = None
+    if team_delivery is not None and not planning:
+        from agent.teams.middleware import TeamCommunicationMiddleware
+
+        communication = TeamCommunicationMiddleware(team_delivery, team_member)
     extra_middleware = [
         *(extra_middleware or []),
         *rubric_middleware,
         *([ProjectToolErrorMiddleware(project_tool_names)] if project_tool_names else []),
-        ModelToolVisibilityMiddleware(excluded_tools),
+        ModelToolVisibilityMiddleware(excluded_tools, team=communication),
     ]
     subagents = subagents_with_project_tool_errors(subagents, project_tool_names)
     subagents = subagents_with_model_compatibility(subagents, Path(workspace))
@@ -309,10 +314,8 @@ def _build_agent(
         from agent.teams.middleware import WithoutTaskMiddleware
 
         extra_middleware.append(WithoutTaskMiddleware())
-    if team_delivery is not None:
-        from agent.teams.middleware import TeamCommunicationMiddleware, send_message
-
-        extra_middleware.append(TeamCommunicationMiddleware(team_delivery, team_member))
+    if communication is not None:
+        extra_middleware.append(communication)
     if not planning and not teammate and (team_delivery is not None or retired_team_threads):
         project_agents = [spec for spec in subagents if isinstance(spec, dict) and "graph_id" in spec]
         if team_delivery is not None or project_agents:
@@ -386,12 +389,12 @@ def _build_agent(
             for spec in subagents
             if (name := _subagent_name(spec))
         ) if "task" in executable_tools else ()
-        # Mail dispatch requires the root ToolNode's original call ID and
+        # Team operations require the root ToolNode's original call ID and
         # trusted turn. Do not forward it through generic programmatic tools.
-        context_tools = (
-            {name: tool for name, tool in executable_tools.items() if name != send_message.name}
-            if team_delivery is not None else executable_tools
-        )
+        context_tools = executable_tools
+        if communication is not None:
+            root_only = {tool.name for tool in communication.tools}
+            context_tools = {name: tool for name, tool in executable_tools.items() if name not in root_only}
         _attach_execution_context(agent, context_tools, subagent_names, Path(workspace))
         _attach_workflow_agents(
             agent,
