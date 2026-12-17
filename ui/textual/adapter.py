@@ -18,7 +18,7 @@ class TextualFrontend(RendererAdapter):
 
     def emit_teammate(self, owner_id: str, member_id: str, event: FrontendEvent) -> None:
         with self.renderer._context(), suppress(NoMatches):
-            self.renderer.teammate_event(owner_id, member_id, event)
+            self.renderer.team_ui.teammate_event(owner_id, member_id, event)
 
     def emit(self, event: FrontendEvent) -> None:
         # Native team executions intentionally start with an empty context.
@@ -32,7 +32,7 @@ class TextualFrontend(RendererAdapter):
             return
         if isinstance(event, RuntimeEvent) and event.kind == "team_view":
             with suppress(NoMatches):
-                self.renderer.team_changed(event)
+                self.renderer.team_ui.team_changed(event)
             return
         if isinstance(event, RuntimeEvent) and event.kind == "inspection":
             self.renderer.inspection_updated(event)
@@ -85,13 +85,13 @@ class TextualFrontend(RendererAdapter):
             session = self.renderer.core_session
             chat.activity_waiting(True)
             if session is not None and session.team_enabled:
-                self.renderer._refresh_team_widgets()
+                self.renderer.team_ui.refresh()
             try:
                 return await parent_request(request)
             finally:
                 chat.activity_waiting(False)
                 if session is self.renderer.core_session and session is not None and session.team_enabled:
-                    self.renderer._refresh_team_widgets()
+                    self.renderer.team_ui.refresh()
 
         with self.renderer._context():
             while True:

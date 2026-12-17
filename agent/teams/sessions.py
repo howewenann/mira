@@ -3,61 +3,66 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from agent.teams.delivery import TeamDelivery
+from agent.teams.transport import InProcessAsyncTaskTransport
 from core.interface import NullFrontend
 from core.interface.events import FrontendEvent, MessageEvent, RuntimeEvent, ToolEvent
 from core.interface.requests import ApprovalRequest, ArtifactReviewRequest, FrontendRequest, SessionRequest
+from core.interface.teams import TeammateRequest
 from session.store import SessionStore
 
 if TYPE_CHECKING:
+    from agent.execution.steering import SteeringRouter
+    from agent.teams.lifecycle import TeamBinding
     from agent.teams.registry import Teammate
     from core.application.app import MiraApplication
     from core.application.session import MiraSession
-    from core.application.team_delivery import TeamDelivery
 
 
-def make_team(application: MiraApplication, main_id: str) -> TeamDelivery:
-    from core.application.team_delivery import TeamDelivery
-
-    async def open_member(member: Teammate) -> MiraSession:
-        return await open_teammate(application, main_id, member, delivery)
-
-    delivery = TeamDelivery(application.store.session_directory(main_id) / "team.json", open_member)
+def local_delivery(path: Path, open_member: Callable[[Teammate], Awaitable[MiraSession]]) -> TeamDelivery:
+    """Wire callbacks before the first recruitment. Nothing starts during construction."""
+    transport = InProcessAsyncTaskTransport(
+        open_member, lambda member, messages: delivery.teammate_finished(member, messages),
+        lambda: delivery.save(), lambda: delivery.emit("roster_changed"),
+    )
+    delivery = TeamDelivery(path, transport)
     return delivery
 
 
-@dataclass(frozen=True, slots=True)
-class TeammateRequest:
-    id: str
-    main_id: str
-    member_id: str
-    session_id: str
-    run_id: str
-    turn_id: str
-    request: SessionRequest
+class LocalTurn:
+    """One trusted Lead or teammate turn, bound when its steering router opens."""
 
+    def __init__(self, session: MiraSession, router: SteeringRouter) -> None:
+        self._session = session
+        self.router = router
+        self.id = session.mode["turn_id"]
 
-@dataclass(frozen=True, slots=True)
-class TeammateInspection:
-    main_id: str
-    member_id: str
-    session_id: str
-    name: str
-    status: str
-    run_id: str | None
-    turn_id: str | None
-    stoppable: bool
-    steerable: bool
-    recovery: str
-    pending: TeammateRequest | None
-    transcript: dict
-    stream_event_id: int
-    drafts: tuple[ToolEvent, ...]
-    interrupted_tool: bool = False
+    def matches(self, delivery: TeamDelivery, member: Teammate | None, runtime) -> bool:
+        session = self._session
+        binding = session._team
+        if binding.delivery is not delivery or binding.member is not member:
+            return False
+        if member is None:
+            if session is not delivery.main:
+                return False
+        elif binding.local is None or binding.local.session(member) is not session:
+            return False
+        info = runtime.execution_info
+        router = getattr(runtime.context, "steering", None)
+        return (session.runtime_state == "running" and session.mode["turn_id"] == self.id
+                and info is not None and info.thread_id == session.id and "|" not in info.checkpoint_ns
+                and router is not None and router is session._steering.router and router is self.router)
+
+    def inbox(self):
+        if self._session.runtime_state == "running":
+            return self.router.inbox()
+        return None
 
 
 class _TeammateFrontend(NullFrontend):
@@ -109,7 +114,7 @@ class _TeammateFrontend(NullFrontend):
             return await super().request(request)
         if (not isinstance(request, SessionRequest) or request.session_id != member.session_id
                 or request.turn_id != member.turn_id or not member.run_id or delivery._closed
-                or delivery.transport.registry.by_id(member.id) is not member or self.pending is not None):
+                or delivery.registry.by_id(member.id) is not member or self.pending is not None):
             raise RuntimeError("The teammate interaction has no active owner.")
         pending = TeammateRequest(uuid4().hex, delivery.main.id, member.id,
                                   request.session_id, member.run_id, request.turn_id, request)
@@ -149,8 +154,9 @@ class _TeammateFrontend(NullFrontend):
 
 
 async def open_teammate(
-    application: MiraApplication, main_id: str, member: Teammate, delivery: TeamDelivery,
+    application: MiraApplication, main_id: str, team: TeamBinding,
 ) -> MiraSession:
+    member = team.member
     store = SessionStore(application.store.session_directory(main_id) / "teammates")
     existing = member.session_id is not None
     session_id = member.session_id if existing else application.new_session_id()
@@ -159,8 +165,7 @@ async def open_teammate(
     member.session_id = session_id
     try:
         session = await application._open_session(
-            session_id, teammate_store=store, frontend=_TeammateFrontend(member, delivery),
-            team_delivery=delivery, team_member=member,
+            session_id, private_store=store, frontend=_TeammateFrontend(member, team.delivery), team=team,
         )
     except BaseException:
         if session := application._sessions.get(session_id):

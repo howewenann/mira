@@ -17,8 +17,10 @@ from langchain_core.messages import HumanMessage
 from langgraph_sdk.client import LangGraphClient
 
 from agent.teams.registry import ACTIVE, TEAM_MEMBER, TeamRegistry, Teammate
+from agent.teams.work_store import check_checkpoint
 
 if TYPE_CHECKING:
+    from agent.teams.work import WorkState
     from core.application.session import MiraSession
 
 
@@ -100,7 +102,20 @@ class InProcessAsyncTaskTransport:
             for thread in self._threads.values() if thread.committed
         ]
 
-    async def restore(self, saved: list[dict]) -> None:
+    def recovery_status(self, member: Teammate) -> str | None:
+        session = self.session(member)
+        return session.pending_recovery if session is not None else None
+
+    def archive(self) -> list[dict]:
+        members = []
+        for thread in self.snapshot():
+            member = thread["member"]
+            if member["status"] in ACTIVE or self.stoppable(self.registry.by_id(member["id"])):
+                member["status"] = "interrupted"
+            members.append(member)
+        return members
+
+    async def restore(self, saved: list[dict], work: WorkState) -> None:
         members = []
         for item in saved:
             member = Teammate(**item["member"])
@@ -121,6 +136,8 @@ class InProcessAsyncTaskTransport:
                     thread.member.status = "waiting"
                     thread.runs[thread.member.run_id] = "waiting"
             thread.status = self._thread_status(thread)
+        for thread in self._threads.values():
+            await check_checkpoint(thread.session, thread.member.id, work)
 
     @staticmethod
     def _thread_status(thread: _Thread) -> str:

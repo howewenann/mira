@@ -46,6 +46,7 @@ from agent.planning.policy import (
 from agent.resources import build_resources
 from agent.subagents.compilation import compile_dynamic_subagents
 from agent.subagents.discovery import resolve_subagent_tool_allowlists
+from agent.teams.construction import TeamConstruction
 from agent.tools.specs import backend_supports_delete, collect_tool_specs, tool_name
 from agent.tools.skill_validation import VALIDATE_SKILL_TOOL
 from agent.workflows.agents import WorkflowAgentRegistry
@@ -78,8 +79,7 @@ from config.settings import (
 from tracing.middleware_spans import middleware_span_policy
 
 if TYPE_CHECKING:
-    from agent.teams.registry import Teammate
-    from core.application.team_delivery import TeamDelivery
+    from agent.teams.lifecycle import TeamBinding
 
 SETTINGS_INTERRUPTS = "__mira_settings_interrupts__"
 ACTION_EXCLUDED_TOOLS = (
@@ -111,9 +111,7 @@ def build_agent(
     mcp_manager: Any | None = None,
     resources: Any | None = None,
     *,
-    team_delivery: TeamDelivery | None = None,
-    team_member: Teammate | None = None,
-    retired_team_threads: frozenset[str] = frozenset(),
+    team: TeamBinding | None = None,
 ) -> Any:
     """Build the normal action agent with read/write filesystem access."""
     agent = _build_agent(
@@ -130,10 +128,7 @@ def build_agent(
         mcp_manager=mcp_manager,
         planning=False,
         resources=resources,
-        teammate=team_member is not None,
-        team_delivery=team_delivery,
-        team_member=team_member,
-        retired_team_threads=retired_team_threads,
+        team=team,
     )
     return agent
 
@@ -146,7 +141,7 @@ def build_plan_agent(
     mcp_manager: Any | None = None,
     resources: Any | None = None,
     *,
-    teammate: bool = False,
+    team: TeamBinding | None = None,
 ) -> Any:
     """Build the planning agent with project write tools hidden and denied."""
     agent = _build_agent(
@@ -173,7 +168,7 @@ def build_plan_agent(
         mcp_manager=mcp_manager,
         planning=True,
         resources=resources,
-        teammate=teammate,
+        team=team,
     )
     return agent
 
@@ -194,10 +189,7 @@ def _build_agent(
     mcp_manager: Any | None = None,
     planning: bool = False,
     resources: Any | None = None,
-    teammate: bool = False,
-    team_delivery: TeamDelivery | None = None,
-    team_member: Teammate | None = None,
-    retired_team_threads: frozenset[str] = frozenset(),
+    team: TeamBinding | None = None,
 ) -> Any:
     """Create a DeepAgents agent from shared MIRA wiring.
 
@@ -261,7 +253,8 @@ def _build_agent(
         and (not planning or _local_tool_available_in_plan(config, local_metadata, tool_name(tool)))
     ]
     tools.extend(mcp_tools)
-    if teammate:
+    team_build = TeamConstruction(team, planning=planning)
+    if team_build.teammate:
         tools = [tool for tool in tools if tool_name(tool) not in excluded_tools]
     builtin_tool_names = {
         name
@@ -269,7 +262,7 @@ def _build_agent(
         if (name := tool_name(tool)) is not None
     }
     subagents, subagent_tool_issues = resolve_subagent_tool_allowlists(
-        [] if teammate else resources.subagents,
+        [] if team_build.teammate else resources.subagents,
         tools,
         builtin_tool_names,
         resources.subagent_discovery,
@@ -294,45 +287,21 @@ def _build_agent(
                 max_iterations=rubric_max_iterations(config),
             )
         )
-    communication = None
-    if team_delivery is not None and not planning:
-        from agent.teams.middleware import TeamCommunicationMiddleware
-
-        communication = TeamCommunicationMiddleware(team_delivery, team_member)
+    communication = team_build.communication
     extra_middleware = [
         *(extra_middleware or []),
         *rubric_middleware,
         *([ProjectToolErrorMiddleware(project_tool_names)] if project_tool_names else []),
-        ModelToolVisibilityMiddleware(excluded_tools, team=communication),
+        ModelToolVisibilityMiddleware(
+            excluded_tools, guard=communication.recovery_error if communication else None,
+        ),
     ]
     subagents = subagents_with_project_tool_errors(subagents, project_tool_names)
     subagents = subagents_with_model_compatibility(subagents, Path(workspace))
     subagents = subagents_with_execution_context(subagents)
     subagents = subagents_with_repeated_tool_call_guard(subagents, config.get("settings"))
     workflow_subagents = tuple(subagents)
-    if teammate:
-        from agent.teams.middleware import WithoutTaskMiddleware
-
-        extra_middleware.append(WithoutTaskMiddleware())
-    if communication is not None:
-        extra_middleware.append(communication)
-    if not planning and not teammate and (team_delivery is not None or retired_team_threads):
-        project_agents = [spec for spec in subagents if isinstance(spec, dict) and "graph_id" in spec]
-        if team_delivery is not None or project_agents:
-            from agent.teams.middleware import TeamMiddleware, WithoutTeamCommunication, WithoutTeamMiddleware
-
-            transport = team_delivery.transport if team_delivery is not None else None
-            extra_middleware.append(TeamMiddleware(transport, project_agents, retired_team_threads))
-            # Stock async middleware is parent-only. Override this caller-supplied
-            # replacement by name when DeepAgents copies custom middleware to a fork.
-            fork_overrides: list[AgentMiddleware] = [WithoutTeamMiddleware()]
-            if team_delivery is not None:
-                fork_overrides.append(WithoutTeamCommunication())
-            subagents = [
-                {**spec, "middleware": [*spec.get("middleware", []), *fork_overrides]}
-                if isinstance(spec, dict) and spec.get("mode") == "fork" and "runnable" not in spec else spec
-                for spec in subagents if not isinstance(spec, dict) or "graph_id" not in spec
-            ]
+    subagents = team_build.configure(subagents, extra_middleware)
     settings = (config or {}).get("settings")
     with middleware_span_policy(middleware_span_mode(settings)):
         if dynamic_subagents_enabled(settings) and not dynamic_subagent_response_schema_enabled(settings):
@@ -359,7 +328,7 @@ def _build_agent(
                 excluded_tools,
             ),
             extra_middleware=[ExecutionContextMiddleware(), *extra_middleware],
-            enable_eval=not teammate,
+            enable_eval=not team_build.teammate,
         )
 
         agent = create_deep_agent(
@@ -389,13 +358,7 @@ def _build_agent(
             for spec in subagents
             if (name := _subagent_name(spec))
         ) if "task" in executable_tools else ()
-        # Team operations require the root ToolNode's original call ID and
-        # trusted turn. Do not forward it through generic programmatic tools.
-        context_tools = executable_tools
-        if communication is not None:
-            root_only = {tool.name for tool in communication.tools}
-            context_tools = {name: tool for name, tool in executable_tools.items() if name not in root_only}
-        _attach_execution_context(agent, context_tools, subagent_names, Path(workspace))
+        _attach_execution_context(agent, team_build.context_tools(executable_tools), subagent_names, Path(workspace))
         _attach_workflow_agents(
             agent,
             WorkflowAgentRegistry(

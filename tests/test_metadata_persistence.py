@@ -14,7 +14,8 @@ from tempfile import TemporaryDirectory
 from time import sleep
 from unittest.mock import AsyncMock, call, patch
 
-from core.application.team_delivery import TeamDelivery
+from agent.teams.delivery import TeamDelivery
+from agent.teams.sessions import local_delivery
 from session.store import SessionStore, write_json_atomically
 
 
@@ -196,7 +197,7 @@ class MetadataOwnerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_team_save_keeps_the_next_writer_ordered_behind_a_retry(self) -> None:
         path = self.directory / "team.json"
-        delivery = TeamDelivery(path, AsyncMock())
+        delivery = local_delivery(path, AsyncMock())
         delivery.save()
         await asyncio.sleep(0)
         replace = Path.replace

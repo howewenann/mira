@@ -1133,6 +1133,35 @@ restore outstanding automatic notifications for the interrupted turn.
 
 ### Agent Teams delivery
 
+[Agent Teams](agent/teams/) owns team policy and coordination. Each session
+has a [binding](agent/teams/lifecycle.py) that identifies its role and keeps
+retired thread IDs and suppressed inputs available after disband. The
+application opens and registers sessions, owns SQLite connections and rebuilds
+agent pairs. The session retains its lifecycle lock and native turn, stop and
+recovery operations. Both delegate team decisions to the package, including
+private ID checks, restart preparation, disband eligibility and graph scope.
+[Construction](agent/teams/construction.py) applies role and fork restrictions
+at the factory's existing middleware positions. Tool visibility calls the
+team recovery guard before executing a tool, including a resumed tools node.
+
+[Delivery](agent/teams/delivery.py) accepts a transport. The work registry uses
+committed membership and the same mail transaction for all transports.
+[Local session wiring](agent/teams/sessions.py) binds the SDK transport and
+validates the active router, thread, root namespace and turn before admitting
+native team operations. The [loopback transport](agent/teams/transport.py)
+owns native run associations, private session access and teammate checkpoint
+checks. The Lead still runs through its own MIRA session. A transport without
+local sessions cannot offer native recruitment, private inspection or local
+recovery. The deterministic transport in [shared work tests](tests/test_team_work.py)
+exercises coordination only. There is no remote execution adapter.
+
+[Team views](agent/teams/views.py) project public and owner-only data.
+[Interface types](core/interface/teams.py) carry detached inspection and
+request details through [mira.teams](mira/teams.py). The headless teammate
+frontend owns each live waiter. [Textual](ui/textual/teams.py) owns the team
+drawer and commands, and the [Inspector](ui/textual/widgets/teammate_inspection.py)
+mounts and detaches controls without transferring ownership of the request.
+
 An enabled Lead session owns the team registry and public message board.
 Directed inboxes reference the same board records. The root
 team tool checks the native thread and steering router for the current turn
@@ -1240,7 +1269,7 @@ discarded and both the public board and private transcripts stay accessible
 through the owning Lead. Enabling again starts an empty roster and preserves
 the board's sequence numbers.
 
-See [team mail](agent/teams/mail.py), [delivery](core/application/team_delivery.py),
+See [team mail](agent/teams/mail.py), [delivery](agent/teams/delivery.py),
 and [native transport](agent/teams/transport.py).
 
 ### Shared team work

@@ -10,6 +10,7 @@ from inspect import Parameter, signature
 from typing import Any
 
 from agent.middleware.context_overflow import pop_context_overflow_notice
+from agent.teams.messages import CoordinationStream
 from core.application.artifacts import (
     prepare_artifact_review,
     resolve_artifact_review,
@@ -23,7 +24,6 @@ from session.goals import current_goal, goal_artifact_text
 from session.plans import current_plan, plan_artifact_text
 
 COMPACTION_POLL_SECONDS = 10.0
-TEAM_COORDINATION_RESPONSES = frozenset({"WAITING", "NO_UPDATE"})
 
 
 class SessionRecorder:
@@ -646,7 +646,7 @@ class SessionEventEmitter:
         self._clock = clock
         self.semantic_state = semantic_state
         self._context_notice_rendered = False
-        self._coordination_prefix: tuple[str, dict[str, Any]] | None = None
+        self._coordination = CoordinationStream() if recorder.team_coordination else None
         self._open_idless_tool_calls: list[tuple[int, str]] = []
         self._tool_timer_sequence = 0
         self._tool_timers: dict[int, dict[str, Any]] = {}
@@ -824,26 +824,17 @@ class SessionEventEmitter:
     def text_delta(self, delta: str, **frontend_identity: Any) -> None:
         event = self.recorder.text_delta(delta)
         identity = self.recorder.frontend_identity(event, **frontend_identity)
-        if self.recorder.team_coordination:
-            if self._coordination_prefix is not None:
-                delta = self._coordination_prefix[0] + delta
-            candidate = self.recorder._assistant_text.strip()
-            if any(response.startswith(candidate) for response in TEAM_COORDINATION_RESPONSES):
-                self._coordination_prefix = (delta, identity)
+        if self._coordination is not None:
+            visible = self._coordination.push(self.recorder._assistant_text, delta, identity)
+            if visible is None:
                 return
-            self._coordination_prefix = None
-        call_renderer(
-            self.renderer.text_delta,
-            delta,
-            **identity,
-        )
+            delta, identity = visible
+        call_renderer(self.renderer.text_delta, delta, **identity)
 
     def _flush_coordination_prefix(self) -> None:
-        if self._coordination_prefix is not None:
-            text, identity = self._coordination_prefix
-            self._coordination_prefix = None
-            if text.strip() and text.strip() not in TEAM_COORDINATION_RESPONSES:
-                call_renderer(self.renderer.text_delta, text, **identity)
+        if self._coordination is not None and (visible := self._coordination.flush()):
+            text, identity = visible
+            call_renderer(self.renderer.text_delta, text, **identity)
 
     def model_stream_finished(self, **frontend_identity: Any) -> None:
         """Close the durable message phase just as the live frontend does."""

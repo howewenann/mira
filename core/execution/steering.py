@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 from langchain_core.messages import HumanMessage
 
-from agent.execution.steering import TEAM_MAIL_ID_PREFIX, STEERING_NAMESPACE, STEERING_NOTICE, SteeringRouter, SteeringStatus
+from agent.execution.steering import STEERING_NAMESPACE, STEERING_NOTICE, SteeringRouter, SteeringStatus
+from agent.teams.messages import is_team_mail
 from core.execution.inspection.live import InspectionEvent, LiveInspectionStore
 from session.context import agent_state, append_event
 
@@ -46,7 +47,7 @@ class SteeringTurn:
     ) -> SteeringRouter:
         def record(message: HumanMessage, status: SteeringStatus) -> None:
             message_id = str(message.id)
-            if message_id.startswith(TEAM_MAIL_ID_PREFIX):
+            if is_team_mail(message_id):
                 return
             notice = message.additional_kwargs.get(STEERING_NOTICE)
             event = next((item for item in reversed(recorder.record.get("events", ()))
@@ -110,7 +111,7 @@ class SteeringTurn:
             inspections.steering_changed(namespace)
 
         def boundary(namespace: str, messages: list[HumanMessage]) -> None:
-            messages = [message for message in messages if not str(message.id).startswith(TEAM_MAIL_ID_PREFIX)]
+            messages = [message for message in messages if not is_team_mail(str(message.id))]
             if not messages:
                 return
             ids = [str(message.id) for message in messages]

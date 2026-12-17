@@ -4,18 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable
 from contextlib import suppress
 from contextvars import Context
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
 from langchain_core.messages import BaseMessage, HumanMessage
 
 from agent.teams.mail import EVERYONE, InboxEntry, TeamMail, TeamMessage
-from agent.teams.registry import ACTIVE, LEAD
-from agent.teams.transport import InProcessAsyncTaskTransport
+from agent.teams.registry import ACTIVE, LEAD, TeamRegistry, Teammate
 from agent.teams.work_registry import WorkRegistry
 from agent.teams.work_store import check_checkpoint, read_work, with_work
 from core.execution.recovery import RecoveryError
@@ -27,27 +26,46 @@ if TYPE_CHECKING:
     from langgraph.prebuilt import ToolRuntime
     from langgraph.runtime import Runtime
 
-    from agent.execution.steering import SteeringRouter
-    from agent.teams.registry import Teammate
+    from agent.teams.sessions import LocalTurn
+    from agent.teams.work import WorkState
     from core.application.session import MiraSession
+
+
+class TeamTransport(Protocol):
+    """Operations needed by delivery. Local SDK and inspection APIs stay separate."""
+
+    registry: TeamRegistry
+
+    @property
+    def accepting(self) -> bool: ...
+
+    def recruited_members(self) -> tuple[Teammate, ...]: ...
+    def wake(self, member: Teammate, messages: tuple[HumanMessage, ...]) -> bool: ...
+    def stoppable(self, member: Teammate) -> bool: ...
+    def recovery_status(self, member: Teammate) -> str | None: ...
+    def recovery_ready(self, member: Teammate) -> bool: ...
+    def snapshot(self) -> list[dict]: ...
+    def archive(self) -> list[dict]: ...
+    async def restore(self, saved: list[dict], work: WorkState) -> None: ...
+    def begin_close(self) -> None: ...
+    async def close(self, *, persist: bool) -> None: ...
 
 
 class TeamDelivery:
     """One event-loop owner for routing, the Lead timer, and delivery receipts."""
 
-    def __init__(self, path: Path, open_teammate: Callable[[Teammate], Awaitable[MiraSession]]) -> None:
+    def __init__(self, path: Path, transport: TeamTransport) -> None:
         self.path = path
-        self.transport = InProcessAsyncTaskTransport(
-            open_teammate, self.teammate_finished, self.save, lambda: self.emit("roster_changed"),
-        )
-        self.mail = TeamMail(self.transport.registry, self.save, self._receipts_changed)
+        self.transport = transport
+        self.registry = transport.registry
+        self.mail = TeamMail(self.registry, self.save, self._receipts_changed)
         self.work = WorkRegistry(self)
         self._recovery_mail: dict[str, list[InboxEntry]] = {}
         self._missed_input: set[str] = set()
         self.enabled = True
         self.restoring = False
         self.main: MiraSession | None = None
-        self._active: dict[str, SteeringRouter] = {}
+        self._active: dict[str, LocalTurn] = {}
         self._explicit_turns: set[str] = set()
         self._main_timer: asyncio.TimerHandle | None = None
         self._main_job: asyncio.Task | None = None
@@ -80,6 +98,13 @@ class TeamDelivery:
             _restore_team_identities(saved)
         return saved
 
+    @property
+    def accepting(self) -> bool:
+        return self.enabled and self.transport.accepting and not self.restoring
+
+    def recruited_members(self) -> tuple[Teammate, ...]:
+        return self.transport.recruited_members()
+
     def teammate_names(self) -> tuple[str, ...]:
         return (LEAD, *(member.name for member in self.transport.recruited_members()))
 
@@ -96,7 +121,7 @@ class TeamDelivery:
     def recruitment_indices(self) -> dict[str, int]:
         return {
             **{member["id"]: member["recruitment_index"] for member in self._archived_members},
-            **{member.id: member.recruitment_index for member in self.transport.registry.members},
+            **{member.id: member.recruitment_index for member in self.registry.members},
         }
 
     async def restore(self, saved: dict) -> None:
@@ -111,10 +136,8 @@ class TeamDelivery:
         self._main_execution = saved["main_execution"]
         if self._main_execution.get("status") == "running":
             self._main_execution["status"] = "interrupted"
-        await self.transport.restore(saved["members"])
+        await self.transport.restore(saved["members"], self.work.state)
         await check_checkpoint(self.main, LEAD, self.work.state)
-        for member in self.transport.recruited_members():
-            await check_checkpoint(self.transport.session(member), member.id, self.work.state)
         if self.main.recovery is not None and not self.main.recovery["incomplete"]:
             self._main_execution["status"] = "waiting"
         self.restoring = False
@@ -193,8 +216,8 @@ class TeamDelivery:
             return
         key = f"{member.id}:{member.run_id}:{status}"
         if not any(event.get("metadata", {}).get("team_lifecycle") == key for event in self.main.record["events"]):
-            child = self.transport.session(member)
-            recovery = " Open the Inspector to recover." if child is not None and child.recovery else ""
+            pending = self.transport.recovery_status(member)
+            recovery = " Open the Inspector to recover." if pending and pending != "none" else ""
             self.public_notice(member.id, messages[status] + recovery, team_lifecycle=key)
 
     def mode_changed(self, enabled: bool) -> None:
@@ -297,30 +320,22 @@ class TeamDelivery:
             raise
         await session.prompt(body, record_user=False, prepared_messages=list(messages))
 
-    def execution(self, member: Teammate | None, runtime: Runtime | ToolRuntime) -> MiraSession | None:
-        """Accept only the root graph of the recipient's current session turn."""
-        if member and self.transport.registry.by_id(member.id) is not member:
+    def execution(self, member: Teammate | None, runtime: Runtime | ToolRuntime) -> str | None:
+        """Return the verified turn ID only for a trusted local root invocation."""
+        if self._closed or not self.enabled or (member and self.registry.by_id(member.id) is not member):
             return None
-        session = self.transport.session(member) if member else self.main
-        key = member.id if member else LEAD
-        info = runtime.execution_info
-        router = getattr(runtime.context, "steering", None)
-        if (self.enabled and not self._closed and session is not None and session._team_member is member
-                and session.runtime_state == "running" and info is not None
-                and info.thread_id == session.id and "|" not in info.checkpoint_ns
-                and router is not None and router is session._steering.router and router is self._active.get(key)):
-            return session
-        return None
+        turn = self._active.get(member.id if member else LEAD)
+        return turn.id if turn and turn.matches(self, member, runtime) else None
 
-    def steering_ready(self, session: MiraSession, router: SteeringRouter) -> None:
+    def steering_ready(self, session: MiraSession, turn: LocalTurn) -> None:
         if self._closed:
-            router.suppressed_team_inputs = self.mail.suppressed_inputs
+            turn.router.suppressed_inputs = self.mail.suppressed_inputs
             return
         if session is self.main and (session.mode.get("planning") or session.mode.get("goal_staging")):
             self._active.pop(LEAD, None)
             return
-        key = session._team_member.id if session._team_member else LEAD
-        self._active[key] = router
+        key = session._team.member.id if session._team.member else LEAD
+        self._active[key] = turn
         if session.recovery and (pending := self.mail.pending(key)):
             self._recovery_mail[key] = pending
         self.mail.bind_invocation(key, session.mode["turn_id"])
@@ -333,7 +348,7 @@ class TeamDelivery:
     def turn_started(self, session: MiraSession, *, automatic: bool) -> None:
         if self._closed:
             return
-        key = session._team_member.id if session._team_member else LEAD
+        key = session._team.member.id if session._team.member else LEAD
         explicit = not automatic and not (session.mode.get("planning") or session.mode.get("goal_staging"))
         if explicit:
             self._armed = True
@@ -343,7 +358,7 @@ class TeamDelivery:
             self.save()
             if explicit:
                 self._main_stopped = False
-                for member in self.transport.registry.members:
+                for member in self.registry.members:
                     self._dispatch(member.id, explicit=True)
 
     def main_stopping(self) -> None:
@@ -359,7 +374,7 @@ class TeamDelivery:
         self.save()
 
     def turn_finished(self, session: MiraSession, final_text: str | None, error, *, automatic: bool) -> None:
-        key = session._team_member.id if session._team_member else LEAD
+        key = session._team.member.id if session._team.member else LEAD
         self._explicit_turns.discard(key)
         self._recovery_mail.pop(key, None)
         self._missed_input.discard(key)
@@ -444,7 +459,7 @@ class TeamDelivery:
         state = self.main.runtime_state if self.main is not None else "ready"
         roster = []
         members = [(LEAD, LEAD, "idle" if state == "ready" else state)]
-        members.extend((member.id, member.name, member.status) for member in self.transport.registry.members)
+        members.extend((member.id, member.name, member.status) for member in self.registry.members)
         for key, name, status in members:
             unread = self.mail.unread_count(key)
             roster.append(f"{name} ({status}{f', {unread} unread' if unread else ''})")
@@ -453,24 +468,24 @@ class TeamDelivery:
     def _dispatch(self, key: str, *, explicit: bool = False) -> None:
         if self._closed or not self._armed:
             return
-        router = self._active.get(key)
-        inbox = router.inbox() if router is not None else None
+        # An active local turn offers its steering inbox until it settles.
+        # Other recipients are admitted by their transport.
+        turn = self._active.get(key)
+        inbox = turn.inbox() if turn else None
         batch = self.mail.pending(key) if (explicit or key in self._explicit_turns) else self.mail.automatic_batch(key)
-        member = self.transport.registry.by_id(key) if key != LEAD else None
+        member = self.registry.by_id(key) if key != LEAD else None
         if member is not None and member.status == "waiting":
             # Keep directed mail queued until the native interaction resumes.
             if explicit and inbox is not None and inbox.active:
                 self._explicit_turns.add(key)
             return
         if inbox is not None and inbox.active:
-            session = self.main if key == LEAD else self.transport.session(member)
-            if session is not None and session.runtime_state == "running":
-                for mail in batch:
-                    receipt = inbox.enqueue(mail.input())
-                    if receipt is None:
-                        break
-                    self.mail.accept(mail, receipt, invocation=session.mode["turn_id"])
-                return
+            for mail in batch:
+                receipt = inbox.enqueue(mail.input())
+                if receipt is None:
+                    break
+                self.mail.accept(mail, receipt, invocation=turn.id)
+            return
         if key == LEAD:
             self.main_available()
         elif member is not None and batch:
@@ -503,7 +518,7 @@ class TeamDelivery:
         return any(notice["status"] != "idle" for notice in peer_events) or (
             self._waiting and bool(peer_events)
             and all(member.status not in ACTIVE and not self.transport.stoppable(member)
-                    for member in self.transport.registry.members)
+                    for member in self.registry.members)
         )
 
     def _launch_main(self, coalesced: bool) -> None:
@@ -579,14 +594,10 @@ class TeamDelivery:
             await asyncio.gather(main_job, return_exceptions=True)
         await self.transport.close(persist=persist)
         if not self.enabled:
-            self.transport.registry.restore([])
+            self.registry.restore([])
 
     def disband(self) -> None:
-        archive = self._archived_members + [thread["member"] for thread in self.transport.snapshot()]
-        for member in archive[len(self._archived_members):]:
-            live = self.transport.registry.by_id(member["id"])
-            if member["status"] in ACTIVE or self.transport.stoppable(live):
-                member["status"] = "interrupted"
+        archive = self._archived_members + self.transport.archive()
         write_json_atomically(self.path, {
             **self._snapshot(disband=True), "enabled": False, "waiting": False, "notices": [], "members": [],
             "archived_members": archive, "mail": self.mail.snapshot(disband=True),
@@ -596,8 +607,8 @@ class TeamDelivery:
         self._waiting = False
         self._notices.clear()
         self.mail.disband()
-        for router in self._active.values():
-            router.suppressed_team_inputs = self.mail.suppressed_inputs
+        for turn in self._active.values():
+            turn.router.suppressed_inputs = self.mail.suppressed_inputs
         self.begin_close()
 
 

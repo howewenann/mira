@@ -13,7 +13,7 @@ from agent.teams.work import Mutation, Notice, Shutdown, WorkState, resolve, tex
 from agent.teams.work_tools import READ, validate
 
 if TYPE_CHECKING:
-    from core.application.team_delivery import TeamDelivery
+    from agent.teams.delivery import TeamDelivery
 
 
 class WorkRegistry:
@@ -22,7 +22,7 @@ class WorkRegistry:
         self.state = WorkState()
 
     def names(self) -> dict[str, str]:
-        return {LEAD: LEAD, **{m.id: m.name for m in self.delivery.transport.recruited_members()}}
+        return {LEAD: LEAD, **{m.id: m.name for m in self.delivery.recruited_members()}}
 
     def summary(self) -> str:
         names = self.names()
@@ -48,12 +48,12 @@ class WorkRegistry:
             self.delivery.deliver(mail)
 
     def call(self, member: Teammate | None, origin: str, call: dict, *, checkpoint_id: str) -> str:
-        if not self.delivery.enabled or not self.delivery.transport.accepting or self.delivery.restoring:
+        if not self.delivery.accepting:
             raise ValueError("Team is unavailable.")
         actor = member.id if member else LEAD
         name, args, call_id = call["name"], call["args"], call["id"]
         names = self.names()
-        if member and not any(member is m for m in self.delivery.transport.recruited_members()):
+        if member and not any(member is m for m in self.delivery.recruited_members()):
             raise ValueError("Only a current teammate can access shared work.")
         validate(actor, name, args)
         text(call_id)

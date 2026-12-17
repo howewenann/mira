@@ -16,8 +16,8 @@ from textual.events import Key, MouseDown, MouseMove, MouseUp, Resize
 from textual.widgets import OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
-from agent.middleware.file_references import file_reference_token
-from agent.teams.mail import ADDRESS, addressed_prompt
+from mira.prompts import file_reference_token
+from mira.teams import ADDRESS, addressed_prompt
 from ui.textual.commands.help import command_help_entries, command_insertion
 from ui.textual.widgets.prompt_box import PromptBox
 from ui.textual.widgets.workspace_surfaces import ComposerActions

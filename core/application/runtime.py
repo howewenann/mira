@@ -40,8 +40,7 @@ async def reconstruct(application: Any, config: dict[str, Any], *, inspect_model
         action_resources = configure_subagents(resources, config)
     pairs = []
     owners = [session for session in application._sessions.values() if session.runtime_state != "closed"]
-    ordinary_owners = {session for session in owners if session._team is None and session._teammate_store is None
-                       and not session._retired_team_threads}
+    ordinary_owners = {session for session in owners if session._team.ordinary}
     if not ordinary_owners and (owners or not policy_only):
         owners.append(None)
     for session in owners:
@@ -49,9 +48,7 @@ async def reconstruct(application: Any, config: dict[str, Any], *, inspect_model
             config=config, workspace=application.workspace,
             checkpointer=session.checkpointer if session is not None else application.checkpointer,
             metadata=metadata, mcp_manager=application.mcp_manager, action_resources=action_resources,
-            team_delivery=session._team_delivery if session is not None else None,
-            team_member=session._team_member if session is not None else None,
-            retired_team_threads=session._retired_team_threads if session is not None else frozenset(),
+            team=session._team if session is not None else None,
         )
         pairs.append((session, pair))
     manager = application.mcp_manager

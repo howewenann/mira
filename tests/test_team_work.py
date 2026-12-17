@@ -11,15 +11,19 @@ from unittest.mock import AsyncMock, Mock, patch
 from langchain_core.messages import ToolMessage
 
 from agent.execution import executable_tool_registry
+from agent.teams import views
+from agent.teams.construction import TeamConstruction
+from agent.teams.delivery import TeamDelivery
+from agent.teams.lifecycle import TeamBinding
 from agent.teams.middleware import TeamCommunicationMiddleware
+from agent.teams.registry import TeamRegistry
 from agent.teams.work_store import check_checkpoint, read_work
 from agent.teams.work_tools import LEAD_TOOLS, MEMBER_TOOLS, TOOLS
-from core.application.team_delivery import TeamDelivery
 from core.execution.recovery import RecoveryError
 from mira import MiraApplication
-from tests import test_agent_teams as teams
-from tests.test_agent_teams import answer, recruit, state
-from tests.test_team_communication import ManualTimer, bounded, inputs, results, send
+from tests.support.scripted import Frontend, answer, inputs, results, start_scripted, state
+from tests.test_agent_teams import recruit
+from tests.test_team_communication import ManualTimer, bounded, send
 
 
 def tool(name, cid, **args):
@@ -30,20 +34,61 @@ def create(subject, *deps):
     return tool("TaskCreate", "create-" + subject, subject=subject, description=subject, blocked_by=list(deps))
 
 
+class RecordingTransport:
+    """Accept batches without an SDK, a session, a checkpointer or native middleware."""
+
+    def __init__(self):
+        self.registry = TeamRegistry()
+        self.accepting = True
+        self.batches = []
+        self.available = True
+
+    def recruited_members(self):
+        return self.registry.members
+
+    def snapshot(self):
+        # Opaque identifiers satisfy the existing on-disk association format.
+        return [{"member": {"id": m.id, "thread_id": m.id, "session_id": m.id}, "task": {"task_id": m.id}}
+                for m in self.recruited_members()]
+
+    def wake(self, member, messages):
+        if not self.available:
+            return False
+        self.batches.append((member.id, messages))
+        return True
+
+    def recovery_status(self, member):
+        return None
+
+    def recovery_ready(self, member):
+        return False
+
+    def stoppable(self, member):
+        return False
+
+    def archive(self):
+        return [record["member"] for record in self.snapshot()]
+
+    async def restore(self, saved, work):
+        raise RecoveryError("This transport has no recovery support.")
+
+    def begin_close(self):
+        self.accepting = False
+
+    async def close(self, *, persist):
+        self.begin_close()
+
+
 class RegistryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.delivery = TeamDelivery(root / "team.json", AsyncMock())
+        self.transport = RecordingTransport()
+        self.delivery = TeamDelivery(root / "team.json", self.transport)
         self.addAsyncCleanup(self.delivery.close, persist=False)
-        transport = self.delivery.transport
-        self.a = transport.registry.reserve("Ada", "Work")
-        self.b = transport.registry.reserve("Bo", "Work")
-        transport.recruited_members = Mock(return_value=(self.a, self.b))
-        transport.snapshot = Mock(return_value=[
-            {"member": {"id": m.id, "thread_id": m.id, "session_id": m.id}, "task": {"task_id": m.id}}
-            for m in (self.a, self.b)
-        ])
-        self.delivery.deliver = Mock()
+        self.a = self.transport.registry.reserve("Ada", "Work")
+        self.b = self.transport.registry.reserve("Bo", "Work")
+        self.delivery.main = SimpleNamespace(id="Lead", record={}, store=Mock(), frontend=Mock(), runtime_state="running")
+        self.transport.available = False
         self.work = self.delivery.work
         self.mail = self.delivery.mail
 
@@ -62,6 +107,60 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
             messages.append(mail.input())
             self.mail.accept(mail, messages[-1].id)
         self.mail.model_input(key, messages)
+
+    async def test_transport_without_local_sessions_delivers_and_retries_notices(self):
+        self.transport.available = True
+        self.mail.commit(self.a, "report", "Lead", "Read first")
+        result = self.call(None, create("one"))
+        deferred, published = result["notifications"]
+        self.assertEqual([deferred["status"], published["status"]], ["deferred", "published"])
+        recipient, batch = self.transport.batches[0]
+        self.assertEqual(recipient, self.b.id)
+        self.assertIn(published["notice_id"], batch[0].content)
+        self.assertEqual(self.call(None, create("one")), result)
+        self.assertEqual(len(self.transport.batches), 1)
+        self.assertEqual(self.mail.unread_count(recipient), 1)
+        self.delivery.model_input(self.b, batch)
+        self.assertEqual(self.mail.unread_count(recipient), 0)
+
+        self.transport.available = False
+        self.present("Lead")
+        self.delivery.model_input(None, [])
+        notice = self.mail.board[-1]
+        self.assertIn(deferred["notice_id"], notice.content)
+        self.assertEqual(notice.state, "pending")
+        self.assertEqual(len(self.transport.batches), 1)
+        self.transport.available = True
+        self.delivery._dispatch(self.a.id, explicit=True)
+        self.delivery.model_input(None, [])
+        self.assertEqual(len(self.transport.batches), 2)
+        self.assertEqual(self.transport.batches[-1][0], self.a.id)
+        self.assertEqual(notice.state, "accepted")
+        self.assertEqual(len(self.mail.board), 3)
+
+    async def test_unsupported_local_controls_fail_closed(self):
+        binding = TeamBinding(self.delivery)
+        owner = SimpleNamespace(_team=binding, team_enabled=True)
+        self.assertIsNone(views.teammate_inspection(owner, self.a.id))
+        self.assertFalse(await views.recover_teammate(owner, self.a.id))
+        self.assertFalse(await views.abandon_teammate(owner, self.a.id))
+        self.assertFalse(await views.stop_teammate(owner, self.a.id))
+        with self.assertRaisesRegex(ValueError, "local task transport"):
+            TeamConstruction(binding, planning=False)
+        self.assertFalse(self.transport.batches)
+
+    async def test_unsupported_restore_keeps_durable_work_intact(self):
+        self.call(None, create("one"))
+        path = self.delivery.path
+        before = path.read_bytes()
+        restored = TeamDelivery(path, RecordingTransport())
+        self.addAsyncCleanup(restored.close, persist=False)
+        restored.main = SimpleNamespace(id=path.parent.name)
+        restored.restoring = True
+        with self.assertRaisesRegex(RecoveryError, "no recovery support"):
+            await restored.restore(TeamDelivery.read(path))
+        self.assertFalse(restored.accepting)
+        self.assertEqual(path.read_bytes(), before)
 
     async def test_transitions_roles_replay_and_cycles(self):
         a, b = self.a, self.b
@@ -179,7 +278,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         middleware = TeamCommunicationMiddleware(self.delivery, self.a)
         runtime = SimpleNamespace(state={"messages": []}, execution_info=SimpleNamespace(checkpoint_id="test"))
         handler = AsyncMock()
-        with patch.object(self.delivery, "execution", return_value=SimpleNamespace(mode={"turn_id": "turn"})):
+        with patch.object(self.delivery, "execution", return_value="turn"):
             read = SimpleNamespace(tool_call=tool("TaskGet", "read", task_id="2"), runtime=runtime,
                                    tool=TOOLS["TaskGet"])
             result = await middleware.awrap_tool_call(read, handler)
@@ -221,7 +320,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
-    start = teams.TeamTests.start
+    start = start_scripted
 
     async def test_deferred_publish_failure_restarts_with_original_notice(self):
         deciding, reported = asyncio.Event(), asyncio.Event()
@@ -244,7 +343,7 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
 
         app = await self.start(script)
         main = await app._open_team_session()
-        delivery = main._team_delivery
+        delivery = main._team.delivery
         from session.store import write_json_atomically
 
         def fail_notice_save(path, data):
@@ -252,7 +351,7 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
                 raise PermissionError("sharing violation")
             write_json_atomically(path, data)
 
-        with patch("core.application.team_delivery.write_json_atomically", side_effect=fail_notice_save):
+        with patch("agent.teams.delivery.write_json_atomically", side_effect=fail_notice_save):
             with self.assertRaisesRegex(PermissionError, "sharing violation"):
                 await bounded(main.prompt("Setup"))
         pending, = delivery.work.state.pending
@@ -260,15 +359,15 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(delivery.mail.board[0].state, "presented")
         self.assertEqual(pending.origin, main.mode["turn_id"])
         await app.shutdown()
-        fresh = await MiraApplication.start(workspace=app.workspace, config=app.config, frontend=teams.Frontend())
+        fresh = await MiraApplication.start(workspace=app.workspace, config=app.config, frontend=Frontend())
         self.addAsyncCleanup(fresh.shutdown)
         lead = await fresh.open_session(main.id)
-        delivery = lead._team_delivery
+        delivery = lead._team.delivery
         self.assertEqual(delivery.work.state.pending, [pending])
         self.assertEqual(len(delivery.mail.board), 1)
         await bounded(lead.continue_incomplete())
-        ada, = lead._team.recruited_members()
-        await bounded(lead._team._threads[ada.thread_id].job)
+        ada, = lead._team.local.recruited_members()
+        await bounded(lead._team.local._threads[ada.thread_id].job)
         self.assertEqual(len(delivery.mail.board), 2)
         notice = delivery.mail.board[-1]
         self.assertEqual((notice.sender, notice.recipient, notice.origin, notice.state),
@@ -324,7 +423,7 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
         other = await app._open_team_session()
         self.assertFalse(set(TOOLS) & executable_tool_registry(main.plan_agent).keys())
         await bounded(main.prompt("Recruit"))
-        transport, delivery = main._team, main._team_delivery
+        transport, delivery = main._team.local, main._team.delivery
         a, b = (transport.registry.resolve(name) for name in ("Ada", "Bo"))
         ta, tb = (transport._threads[m.thread_id] for m in (a, b))
         await bounded(tb.job)
@@ -348,8 +447,8 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("self_known", results((await state(ta.session))["messages"])["finish"].content)
         self.assertEqual(self.model.tool_names[main.id] & TOOLS.keys(), {t.name for t in LEAD_TOOLS})
         self.assertEqual(self.model.tool_names[a.session_id] & TOOLS.keys(), {t.name for t in MEMBER_TOOLS})
-        self.assertFalse(other._team_delivery.work.state.items)
-        self.assertFalse(other._team_delivery.mail.board)
+        self.assertFalse(other._team.delivery.work.state.items)
+        self.assertFalse(other._team.delivery.mail.board)
 
     async def test_checkpoint_recovery_blocks_action_until_instructions_and_shutdown(self):
         paused = asyncio.Event()
@@ -396,23 +495,23 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
         main = await app._open_team_session()
         await bounded(main.prompt("Setup"))
         await bounded(paused.wait())
-        a, = main._team.recruited_members()
+        a, = main._team.local.recruited_members()
         identity = a.id, a.thread_id, a.session_id
         old_run = a.run_id
         self.assertTrue(await main.stop_teammate(a.id, run_id=old_run))
-        self.assertEqual(main._team.session(a).pending_recovery, "incomplete")
+        self.assertEqual(main._team.local.session(a).pending_recovery, "incomplete")
         main.route_team_prompt("@Ada REVIEW NOW")
-        saved = main._team_delivery.work.state
+        saved = main._team.delivery.work.state
         self.assertEqual(saved.items["1"].owner, a.id)
         self.assertEqual(saved.items["1"].status, "in_progress")
         await app.shutdown()
-        fresh = await MiraApplication.start(workspace=app.workspace, config=app.config, frontend=teams.Frontend())
+        fresh = await MiraApplication.start(workspace=app.workspace, config=app.config, frontend=Frontend())
         self.addAsyncCleanup(fresh.shutdown)
         reopened = await fresh.open_session(main.id)
-        delivery = reopened._team_delivery
+        delivery = reopened._team.delivery
         delivery._call_later = ManualTimer().call_later
         self.assertEqual(saved, delivery.work.state)
-        ada, = reopened._team.recruited_members()
+        ada, = reopened._team.local.recruited_members()
         self.assertEqual((ada.id, ada.thread_id, ada.session_id), identity)
         self.assertEqual(ada.run_id, old_run)
         self.assertEqual(delivery.mail.unread_count(ada.id), 1)
@@ -425,7 +524,7 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
         recovering = True
         self.assertTrue(await bounded(reopened.recover_teammate(ada.id, run_id=old_run)))
         self.assertNotEqual(ada.run_id, old_run)
-        child = reopened._team.session(ada)
+        child = reopened._team.local.session(ada)
         done = results((await state(child))["messages"])
         self.assertNotIn("REVIEW NOW", repr(recovered_inputs[0]))
         self.assertIn("REVIEW NOW", repr(recovered_inputs[1]))
@@ -443,7 +542,7 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
         await bounded(reopened.prompt("Shutdown"))
         request_id = delivery.work.state.shutdown[ada.id].request_id
         respond.set()
-        await bounded(reopened._team._threads[ada.thread_id].job)
+        await bounded(reopened._team.local._threads[ada.thread_id].job)
         self.assertTrue(reopened.team_disband_needs_confirmation())
         await bounded(reopened.prompt("Check reports"))
         self.assertTrue(delivery.work.acknowledged(ada.id))
@@ -451,4 +550,4 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
         await reopened.disband_team(confirmed=False)
         self.assertFalse(reopened.team_enabled)
         await reopened.enable_team()
-        self.assertFalse(reopened._team_delivery.work.state.items)
+        self.assertFalse(reopened._team.delivery.work.state.items)

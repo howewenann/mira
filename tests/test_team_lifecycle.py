@@ -17,17 +17,17 @@ from agent.factory import create_deep_agent
 from agent.teams.middleware import TeamMiddleware
 from agent.teams.registry import TEAM_MEMBER
 from agent.teams.work_tools import TOOLS as WORK_TOOLS
-from core.application.teams import _TeammateFrontend
+from agent.teams.sessions import _TeammateFrontend
 from core.interface.events import RuntimeEvent
 from core.interface.requests import AskUserRequest
 from mira import MiraApplication
-from tests import test_agent_teams as teams
-from tests.test_agent_teams import answer, recruit, state
-from tests.test_team_communication import ManualTimer, bounded, inputs, results, send
+from tests.support.scripted import Frontend, ScriptedModel, answer, inputs, results, start_scripted, state
+from tests.test_agent_teams import NATIVE_TOOLS, recruit
+from tests.test_team_communication import ManualTimer, bounded, send
 
 
 class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
-    start = teams.TeamTests.start
+    start = start_scripted
 
     async def test_legacy_owner_and_teammate_named_lead_restore_as_distinct_identities(self):
         async def script(messages):
@@ -37,7 +37,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         app = await self.start(script)
         owner = await app._open_team_session()
-        delivery = owner._team_delivery
+        delivery = owner._team.delivery
         delivery._call_later = ManualTimer().call_later
         await bounded(owner.prompt("Hire"))
         member, = delivery.transport.recruited_members()
@@ -71,22 +71,22 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
                          (member.id, "Lead-1", member.session_id, 0))
         self.assertEqual(reopened.route_team_prompt("@Main Follow up"), (False, None))
         self.assertEqual(reopened.team_recipient_names(), ("Lead", "Lead-1"))
-        actual_report, actual_human = reopened._team_delivery.mail.board
+        actual_report, actual_human = reopened._team.delivery.mail.board
         self.assertEqual((actual_report.id, actual_report.sender, actual_report.recipient_key, actual_report.receipt),
                          (report.id, "Lead-1", "Lead", receipt))
         self.assertEqual({key: value.recipient for key, value in actual_human.deliveries.items()},
                          {"Lead": "Lead", member.id: "Lead-1"})
-        self.assertEqual([entry.id for entry in reopened._team_delivery.mail.pending("Lead")],
+        self.assertEqual([entry.id for entry in reopened._team.delivery.mail.pending("Lead")],
                          [report.id, actual_human.id])
-        self.assertEqual(reopened._team_delivery.mail.pending("Main"), [])
-        self.assertIn("Done", repr(await state(reopened._team.session(reopened._team.registry.resolve("Lead-1")))))
+        self.assertEqual(reopened._team.delivery.mail.pending("Main"), [])
+        self.assertIn("Done", repr(await state(reopened._team.local.session(reopened._team.local.registry.resolve("Lead-1")))))
         canonical = json.loads(delivery.path.read_text(encoding="utf-8"))
         self.assertEqual(canonical["members"][0]["member"]["name"], "Lead-1")
         self.assertEqual(set(canonical["mail"]["board"][1]["deliveries"]), {"Lead", member.id})
 
     async def restart(self, app):
         await app.shutdown()
-        fresh = await MiraApplication.start(workspace=app.workspace, config=app.config, frontend=teams.Frontend())
+        fresh = await MiraApplication.start(workspace=app.workspace, config=app.config, frontend=Frontend())
         self.addAsyncCleanup(fresh.shutdown)
         return fresh
 
@@ -107,7 +107,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         app = await self.start(script)
         project = {"name": "project-worker", "description": "Project worker", "graph_id": "project-graph"}
-        fork = teams.ScriptedModel(responses=[], script=fork_script)
+        fork = ScriptedModel(responses=[], script=fork_script)
         app.action_resources = replace(app.action_resources, subagents=[project, {
             "name": "fork", "description": "Synchronous fork", "mode": "fork", "model": fork,
         }])
@@ -125,7 +125,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 elif phase == "disbanded":
                     await bounded(main.prompt("Recruit"))
                     await main.disband_team()
-                self.assertTrue(teams.NATIVE_TOOLS <= set(executable_tool_registry(main.agent)))
+                self.assertTrue(NATIVE_TOOLS <= set(executable_tool_registry(main.agent)))
                 self.assertEqual("recruit_teammate" in executable_tool_registry(main.agent), phase == "enabled")
                 self.assertEqual("TaskCreate" in executable_tool_registry(main.agent), phase == "enabled")
                 self.assertFalse(WORK_TOOLS.keys() & executable_tool_registry(main.plan_agent).keys())
@@ -135,7 +135,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Fork completed", results((await state(main))["messages"])[label].content)
                 tools, = fork.tool_names.values()
                 self.assertTrue({"task", "read_file"} <= tools)
-                self.assertFalse((teams.NATIVE_TOOLS | {"recruit_teammate", "send_message"}) & tools)
+                self.assertFalse((NATIVE_TOOLS | {"recruit_teammate", "send_message"}) & tools)
                 self.assertFalse(WORK_TOOLS.keys() & tools)
 
     async def test_project_async_tasks_survive_disband_and_reenable(self):
@@ -178,7 +178,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
             await main.enable_team()
             self.assertEqual((await state(main))["async_tasks"]["project-thread"], project_task)
             await bounded(main.prompt("Recruit local"))
-            local, = main._team.registry.members
+            local, = main._team.local.registry.members
             await assert_project_list(main, "list-enabled")
             project_task = (await state(main))["async_tasks"]["project-thread"]
             await main.disband_team()
@@ -216,7 +216,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         app = await self.start(script)
         main = await app._open_team_session()
-        transport, delivery = main._team, main._team_delivery
+        transport, delivery = main._team.local, main._team.delivery
         graph = main.agent
         open_member = transport._open_teammate
 
@@ -230,7 +230,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(RuntimeError, "Lead must be idle"):
                 await main.disband_team()
             self.assertIs(main.agent, graph)
-            self.assertIs(main._team, transport)
+            self.assertIs(main._team.local, transport)
             self.assertEqual(delivery.path.read_bytes(), saved)
 
         with patch.object(transport, "_open_teammate", pause_provisioning):
@@ -280,7 +280,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         app = await self.start(script)
         main = await app._open_team_session()
         graph = main.agent
-        with self.assertRaisesRegex(AssertionError, "Unexpected Lead frontend request"):
+        with self.assertRaisesRegex(AssertionError, "Unexpected frontend request"):
             await bounded(main.prompt("Ask"))
         with self.assertRaisesRegex(RuntimeError, "pending checkpoint"):
             await main.disband_team()
@@ -319,7 +319,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         app = await self.start(script)
         main = await app._open_team_session()
         await bounded(main.prompt("Hire"))
-        transport, delivery = main._team, main._team_delivery
+        transport, delivery = main._team.local, main._team.delivery
         ada, = transport.registry.members
         await bounded(transport._threads[ada.thread_id].job)
         await bounded(main.prompt("Deliver"))
@@ -348,7 +348,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await app.delete_session(ada.session_id))
 
         reopened = await app.open_session(main.id)
-        transport, delivery = reopened._team, reopened._team_delivery
+        transport, delivery = reopened._team.local, reopened._team.delivery
         restored, = transport.registry.members
         self.assertEqual((restored.id, restored.session_id, restored.thread_id, restored.run_id),
                          (ada.id, ada.session_id, ada.thread_id, ada.run_id))
@@ -412,11 +412,11 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         main = await app._open_team_session()
         await bounded(main.prompt("Start"))
         await bounded(checkpointed.wait())
-        ada, = main._team.registry.members
+        ada, = main._team.local.registry.members
         effect = app.workspace / "effect.txt"
         self.assertEqual(effect.read_text(), "written once")
-        main._team_delivery.send(None, "main-turn", "Ada", "Read after recovery")
-        durable_path = main._team_delivery.path
+        main._team.delivery.send(None, "main-turn", "Ada", "Read after recovery")
+        durable_path = main._team.delivery.path
         running_snapshot = durable_path.read_bytes()
         app = await self.restart(app)
         # Restore the last committed running-team image, as after a crash.
@@ -425,12 +425,12 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         block = False
         effect.write_text("edited after interruption")
         reopened = await app.open_session(main.id)
-        restored, = reopened._team.registry.members
+        restored, = reopened._team.local.registry.members
         projection, = reopened.team_snapshot()["members"]
         self.assertEqual((projection["status"], projection["pending"], projection["unread"]),
                          ("interrupted", "incomplete", 1))
-        self.assertEqual((await reopened._team.client.runs.get(ada.thread_id, ada.run_id))["status"], "interrupted")
-        peer = reopened._team.session(restored)
+        self.assertEqual((await reopened._team.local.client.runs.get(ada.thread_id, ada.run_id))["status"], "interrupted")
+        peer = reopened._team.local.session(restored)
         with self.assertRaisesRegex(RuntimeError, "Interrupted tool execution"):
             await peer.prompt("Do not bypass the checkpoint")
         self.assertEqual(executions, ["write requested"])
@@ -457,10 +457,10 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         app = await self.start(script)
         main = await app._open_team_session()
-        main._team_delivery._call_later = ManualTimer().call_later
+        main._team.delivery._call_later = ManualTimer().call_later
         await bounded(main.prompt("Start"))
-        ada, = main._team.registry.members
-        await bounded(main._team._threads[ada.thread_id].job)
+        ada, = main._team.local.registry.members
+        await bounded(main._team.local._threads[ada.thread_id].job)
         self.assertEqual(main.team_snapshot()["members"][0]["status"], "waiting")
         app = await self.restart(app)
         reopened = await app.open_session(main.id)
@@ -479,7 +479,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_request_settlement_is_durable_and_isolated(self):
         notices = asyncio.Queue()
 
-        class InteractionFrontend(teams.Frontend):
+        class InteractionFrontend(Frontend):
             teammate_interactions = True
 
             def emit(self, event):
@@ -502,12 +502,12 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         app = await self.start(script)
         app.frontend = InteractionFrontend()
         main = await app._open_team_session()
-        main._team_delivery._call_later = ManualTimer().call_later
+        main._team.delivery._call_later = ManualTimer().call_later
         await bounded(main.prompt("Recruit"))
         for _ in range(2):
             await bounded(notices.get())
-        ada, lin = (main._team.registry.resolve(name) for name in ("Ada", "Lin"))
-        ada_request, lin_request = (main._team.session(member).frontend.pending for member in (ada, lin))
+        ada, lin = (main._team.local.registry.resolve(name) for name in ("Ada", "Lin"))
+        ada_request, lin_request = (main._team.local.session(member).frontend.pending for member in (ada, lin))
         path = main.store.path(main.id)
 
         def persisted_notices():
@@ -516,14 +516,14 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         original = persisted_notices()
         self.assertTrue(main.respond_to_teammate(ada_request, "Two"))
-        await bounded(main._team._threads[ada.thread_id].job)
+        await bounded(main._team.local._threads[ada.thread_id].job)
         answered = await bounded(notices.get())
         self.assertEqual(answered["text"], "Ada's request was answered.")
         self.assertEqual(persisted_notices()[ada_request.id]["text"], answered["text"])
         self.assertEqual(persisted_notices()[lin_request.id], original[lin_request.id])
         self.assertFalse(main.respond_to_teammate(ada_request, "One"))
-        main._team_delivery.settle_request(answered["id"], ada_request.id, ada, False)
-        main._team_delivery.settle_request(original[lin_request.id]["id"], ada_request.id, ada, False)
+        main._team.delivery.settle_request(answered["id"], ada_request.id, ada, False)
+        main._team.delivery.settle_request(original[lin_request.id]["id"], ada_request.id, ada, False)
         self.assertTrue(notices.empty())
         self.assertEqual(persisted_notices()[ada_request.id]["text"], answered["text"])
         self.assertEqual(persisted_notices()[lin_request.id], original[lin_request.id])
@@ -564,13 +564,13 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         app = await self.start(script)
         main = await app._open_team_session()
-        delivery = main._team_delivery
+        delivery = main._team.delivery
         clock = ManualTimer()
         delivery._call_later = clock.call_later
         await bounded(main.prompt("Recruit"))
         await bounded(asyncio.gather(*(event.wait() for event in started.values())))
-        ada, lin = (main._team.registry.resolve(name) for name in ("Ada", "Lin"))
-        jobs = [main._team._threads[member.thread_id].job for member in (ada, lin)]
+        ada, lin = (main._team.local.registry.resolve(name) for name in ("Ada", "Lin"))
+        jobs = [main._team.local._threads[member.thread_id].job for member in (ada, lin)]
         refresh_model = app._refresh_model
 
         async def pause_before_main_graph(session):
@@ -638,7 +638,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Original conversation", inputs((await state(main))["messages"]))
         await bounded(main.prompt("Recruit old"))
         await bounded(working.wait())
-        transport, delivery = main._team, main._team_delivery
+        transport, delivery = main._team.local, main._team.delivery
         old, = transport.registry.members
         child = transport.session(old)
         job = transport._threads[old.thread_id].job
@@ -658,7 +658,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
             await finish_close.wait()
             await close_worker(**kwargs)
 
-        with patch("core.application.team_delivery.write_json_atomically", side_effect=OSError("write failed")):
+        with patch("agent.teams.delivery.write_json_atomically", side_effect=OSError("write failed")):
             with self.assertRaisesRegex(OSError, "write failed"):
                 await main.disband_team()
         self.assertTrue(main.team_snapshot()["enabled"])
@@ -692,16 +692,16 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(main.team_snapshot()["members"], ())
         self.assertEqual(len(calls), call_count)
         await bounded(main.prompt("Recruit new"))
-        current, = main._team.registry.members
-        await bounded(main._team._threads[current.thread_id].job)
+        current, = main._team.local.registry.members
+        await bounded(main._team.local._threads[current.thread_id].job)
         self.assertNotEqual(old.id, current.id)
         self.assertNotEqual(old.session_id, current.session_id)
         self.assertEqual((await state(main))["async_tasks"][old.thread_id]["status"], "cancelled")
         self.assertTrue(all(entry["historical"] for entry in main.team_snapshot()["board"]))
-        main._team_delivery.send(None, "new-team-turn", "everyone", "New team's public entry")
+        main._team.delivery.send(None, "new-team-turn", "everyone", "New team's public entry")
         newest = main.team_snapshot()["board"][-1]
         self.assertEqual((newest["historical"], newest["sequence"]), (False, 3))
-        current_transport = main._team
+        current_transport = main._team.local
         self.assertEqual(await app.clear_sessions(), 1)
         self.assertTrue(current_transport._http.is_closed)
         self.assertEqual(app.list_sessions(), [])
@@ -722,13 +722,13 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         app = await self.start(script)
         main = await app._open_team_session()
-        delivery = main._team_delivery
+        delivery = main._team.delivery
         clock = ManualTimer()
         delivery._call_later = clock.call_later
         await bounded(main.prompt("Wait for Ada"))
-        ada, = main._team.registry.members
+        ada, = main._team.local.registry.members
         fail_ada.set()
-        await bounded(main._team._threads[ada.thread_id].job)
+        await bounded(main._team.local._threads[ada.thread_id].job)
         self.assertEqual(ada.status, "error")
         clock.fire(0)
         await bounded(delivery._main_job)
@@ -777,7 +777,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         app = await self.start(script)
         main = await app._open_team_session()
-        transport, delivery = main._team, main._team_delivery
+        transport, delivery = main._team.local, main._team.delivery
         delivery._call_later = ManualTimer().call_later
         await bounded(main.prompt("Set up"))
         ada, = transport.registry.members

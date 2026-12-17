@@ -21,6 +21,8 @@ from agent.planning.policy import (
     SHOW_GOAL_TOOL,
     SHOW_PLAN_TOOL,
 )
+from agent.teams import lifecycle
+from agent.teams.lifecycle import TeamBinding
 from agent.tools.specs import mira_environment_label
 from config.settings import MAIN_MODEL, model_assignment, rubric_enabled, rubric_max_iterations
 from core.interface import Frontend, FrontendEmitter, MCPApprovalRequest, NullFrontend
@@ -30,9 +32,7 @@ from session.goals import current_goal
 from session.plans import current_plan
 
 if TYPE_CHECKING:
-    from agent.teams.registry import Teammate
     from core.application.session import MiraSession
-    from core.application.team_delivery import TeamDelivery
     from session.store import SessionStore
 
 
@@ -202,33 +202,15 @@ class MiraApplication:
             await session.enable_team()
             return session
 
-    def _is_private_teammate(self, session_id: str | None) -> bool:
-        """Recognize teammate IDs even after their Lead session is replaced."""
-        if not isinstance(session_id, str) or not session_id:
-            return False
-        session = self._sessions.get(session_id)
-        if session is not None and session._teammate_store is not None:
-            return True
-        if any(
-            member.session_id is not None and member.session_id.casefold() == session_id.casefold()
-            for owner in self._sessions.values() if owner._team is not None
-            for member in owner._team.registry.members
-        ):
-            return True
-        return hasattr(self.store, "private_teammate_ids") and session_id.casefold() in self.store.private_teammate_ids()
-
     async def _open_session(
         self, session_id: str | None = None, resume: bool = False, *,
-        teammate_store: SessionStore | None = None,
-        team_delivery: TeamDelivery | None = None,
-        team_member: Teammate | None = None,
+        private_store: SessionStore | None = None,
+        team: TeamBinding | None = None,
         frontend: Frontend | None = None,
     ) -> MiraSession:
         import aiosqlite
 
         from core.application.session import MiraSession
-        from core.application.team_delivery import TeamDelivery
-        from core.application.teams import make_team
         from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
         from session.graph_state import make_session_graph
 
@@ -236,13 +218,13 @@ class MiraApplication:
             raise RuntimeError("MIRA application is shut down")
         if self._runtime_transition:
             raise RuntimeError("MIRA runtime configuration is changing")
-        store = self.store if teammate_store is None else teammate_store
-        if teammate_store is None:
+        store = self.store if private_store is None else private_store
+        if private_store is None:
             candidate_id = session_id
             if not candidate_id and resume and hasattr(store, "database_path"):
                 latest = store.latest()
                 candidate_id = latest.parent.name if latest is not None else None
-            if self._is_private_teammate(candidate_id):
+            if lifecycle.is_private(self, candidate_id):
                 raise FileNotFoundError("Session is unavailable.")
             if previous := self._sessions.get(candidate_id):
                 await previous.close()
@@ -264,19 +246,12 @@ class MiraApplication:
             )
             return session
         saved_team = {}
-        if teammate_store is None:
-            saved_team = TeamDelivery.read(store.session_directory(str(record["id"])) / "team.json")
-            if not saved_team and any("team_mode" in event.get("metadata", {}) for event in record["events"]):
-                from core.execution.recovery import RecoveryError
-
-                raise RecoveryError("Missing team.json. Restore the team file with its matching session checkpoints.")
-        retired_team_threads = frozenset(member["thread_id"] for member in saved_team.get("archived_members", ()))
+        if team is None:
+            team, saved_team = lifecycle.prepare_open(self, record)
         connection = await aiosqlite.connect(str(store.database_path(str(record["id"]))))
         checkpointer = AsyncSqliteSaver(connection)
         try:
-            if saved_team.get("enabled"):
-                team_delivery = make_team(self, str(record["id"]))
-                team_delivery.restoring = True
+            lifecycle.prepare_graphs(self, str(record["id"]), team, saved_team)
             if self.agent is not None and getattr(self, "action_resources", None) is not None:
                 agent, plan_agent = build_agent_pair(
                     config=self.config,
@@ -285,40 +260,34 @@ class MiraApplication:
                     metadata=self.agent_metadata,
                     mcp_manager=self.mcp_manager,
                     action_resources=self.action_resources,
-                    team_delivery=team_delivery,
-                    team_member=team_member,
-                    retired_team_threads=retired_team_threads,
+                    team=team,
                 )
             else:
                 agent, plan_agent = self.agent, self.plan_agent
         except BaseException:
             await connection.close()
-            if saved_team.get("enabled") and team_delivery is not None:
-                await team_delivery.close(persist=False)
+            if team.lead:
+                await team.lead.close(persist=False)
             raise
         session = MiraSession(
             self, record, agent=agent, plan_agent=plan_agent,
             checkpointer=checkpointer, semantic_graph=make_session_graph(checkpointer),
-            teammate_store=teammate_store, frontend=frontend,
-            team_delivery=team_delivery, team_member=team_member,
-            retired_team_threads=retired_team_threads,
+            private_store=private_store, frontend=frontend,
+            team=team,
         )
         try:
             await session.restore_graph_state()
-            if saved_team.get("enabled"):
-                team_delivery.main = session
+            if team.lead:
                 session._transitioning = True
                 try:
-                    await team_delivery.restore(saved_team)
+                    await lifecycle.restore(session, saved_team)
                 finally:
                     session._transitioning = False
-            elif saved_team:
-                session._suppressed_team_inputs = frozenset(saved_team["mail"]["superseded_inputs"])
         except BaseException:
             await session.close(persist=False)
             self._sessions.pop(session.id, None)
             raise
-        if team_delivery is None and teammate_store is None and not retired_team_threads:
+        if team.ordinary:
             self.agent, self.plan_agent, self.checkpointer = agent, plan_agent, checkpointer
         if (record.get("current_plan"), record.get("current_goal")) != original_artifacts:
             store.save_metadata(record)
@@ -330,7 +299,7 @@ class MiraApplication:
 
     def session_exists(self, session_id: str) -> bool:
         """Return whether an explicit durable session already exists."""
-        if not session_id or self._is_private_teammate(session_id):
+        if not session_id or lifecycle.is_private(self, session_id):
             return False
         try:
             return self.store.path(session_id).is_file()
@@ -340,7 +309,7 @@ class MiraApplication:
     def list_sessions(self) -> list[dict[str, Any]]:
         """List detached history summaries without transcript or checkpoint contents."""
         summaries = []
-        private_ids = self.store.private_teammate_ids() if hasattr(self.store, "private_teammate_ids") else set()
+        private_ids = lifecycle.private_ids(self)
         for path in self.store.session_paths():
             try:
                 record = self.store.read(path)
@@ -358,7 +327,7 @@ class MiraApplication:
 
     def update_session(self, session_id: str, *, title: str | None = None, pinned: bool | None = None) -> None:
         """Rename or pin a saved conversation without changing its recency."""
-        if self._is_private_teammate(session_id):
+        if lifecycle.is_private(self, session_id):
             raise FileNotFoundError("Session is unavailable.")
         session = self._sessions.get(session_id)
         record = session.record if session is not None and session.runtime_state != "closed" else self.store.read(self.store.path(session_id))
@@ -371,12 +340,12 @@ class MiraApplication:
     async def delete_session(self, session_id: str) -> bool:
         """Close a live checkpoint connection before deleting its files."""
         async with self._session_lifecycle_lock:
-            if self._is_private_teammate(session_id):
+            if lifecycle.is_private(self, session_id):
                 return False
             session = self._sessions.get(session_id)
             if session is None and hasattr(self.store, "session_directory"):
                 directory = self.store.session_directory(session_id)
-                session = next((owner for owner in self._sessions.values() if owner._teammate_store is None
+                session = next((owner for owner in self._sessions.values() if owner._private_store is None
                                 and self.store.root / owner.id == directory), None)
             if session is not None:
                 await session.close()
@@ -386,7 +355,7 @@ class MiraApplication:
         """Close public sessions and their teams before deleting saved history."""
         async with self._session_lifecycle_lock:
             for session in tuple(self._sessions.values()):
-                if session._teammate_store is None:
+                if session._private_store is None:
                     await session.close()
             return self.store.clear_all()
 
@@ -595,20 +564,16 @@ class MiraApplication:
         finally:
             self._runtime_transition = False
             for session in self._sessions.values():
-                if session._team is not None:
-                    session._team_delivery.main_available()
+                session._team.available()
 
     def _require_idle(self) -> None:
-        from agent.teams.registry import ACTIVE
-
         if self._closed:
             raise RuntimeError("MIRA application is shut down")
         if self._runtime_transition:
             raise RuntimeError("MIRA runtime configuration is already changing")
         if any(session.runtime_state in {"running", "cancelling"} or session._transitioning for session in self._sessions.values()):
             raise RuntimeError("Finish the active operation before changing runtime configuration")
-        if any(member.status in ACTIVE for session in self._sessions.values() if session._team is not None
-               for member in session._team.registry.members):
+        if any(session._team.busy for session in self._sessions.values()):
             raise RuntimeError("Finish the active team operation before changing runtime configuration")
 
     async def apply_settings(self, settings: dict[str, Any], *, reset_mcp: bool = False) -> tuple[bool, str]:
@@ -745,19 +710,15 @@ def build_agent_pair(
     metadata: Any,
     mcp_manager: Any,
     action_resources: Any,
-    team_delivery: TeamDelivery | None = None,
-    team_member: Teammate | None = None,
-    retired_team_threads: frozenset[str] = frozenset(),
+    team: TeamBinding | None = None,
 ) -> tuple[Any, Any]:
     """Build the shared Act/Plan pair without touching live MCP connections."""
     from agent.factory import build_agent, build_plan_agent
     from agent.resources import build_resources
+    from agent.teams.construction import team_config
 
-    if team_member is not None:
-        from config.settings import set_tool_enabled
-
-        settings = set_tool_enabled(config.get("settings") or {}, "task", False)
-        config = {**config, "settings": set_tool_enabled(settings, "eval", False)}
+    team = team or TeamBinding()
+    config = team_config(team, config)
     plan_resources = build_resources(
         workspace,
         create_examples=False,
@@ -775,9 +736,8 @@ def build_agent_pair(
         "mcp_manager": mcp_manager,
     }
     return (
-        build_agent(resources=action_resources, team_delivery=team_delivery, team_member=team_member,
-                    retired_team_threads=retired_team_threads, **common),
-        build_plan_agent(resources=plan_resources, teammate=team_member is not None, **common),
+        build_agent(resources=action_resources, team=team, **common),
+        build_plan_agent(resources=plan_resources, team=team, **common),
     )
 
 

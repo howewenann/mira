@@ -5,26 +5,18 @@ import unittest
 from unittest.mock import patch
 
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
-from langchain_core.messages import HumanMessage, RemoveMessage, ToolMessage
+from langchain_core.messages import HumanMessage, RemoveMessage
 from langgraph.config import get_config
 
 from agent.teams.mail import READ_BEFORE_REPLY
 from agent.teams.registry import TEAM_MEMBER
 from core.execution.steering import SteeringTurn
-from tests import test_agent_teams as teams
-from tests.test_agent_teams import answer, recruit, state
+from tests.support.scripted import answer, inputs, results, start_scripted, state
+from tests.test_agent_teams import recruit
 
 
 def send(recipient, message, call_id):
     return {"name": "send_message", "id": call_id, "args": {"recipient": recipient, "message": message}}
-
-
-def inputs(messages):
-    return [message.text for message in messages if isinstance(message, HumanMessage)]
-
-
-def results(messages):
-    return {message.tool_call_id: message for message in messages if isinstance(message, ToolMessage)}
 
 
 async def bounded(awaitable):
@@ -48,7 +40,7 @@ class ManualTimer:
 
 
 class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
-    start = teams.TeamTests.start
+    start = start_scripted
 
     async def test_complete_scripted_collaboration(self):
         reviewer_started = asyncio.Event()
@@ -144,11 +136,11 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
         release_main = asyncio.Event()
         app = await self.start(script)
         main = await app._open_team_session()
-        delivery = main._team_delivery
+        delivery = main._team.delivery
         clock = ManualTimer()
         delivery._call_later = clock.call_later
         await bounded(main.prompt("Develop and review an implementation"))
-        transport = main._team
+        transport = main._team.local
         developer = transport.registry.resolve("developer")
         reviewer = transport.registry.resolve("reviewer")
         dev_thread, review_thread = (transport._threads[member.thread_id] for member in (developer, reviewer))
@@ -258,7 +250,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
 
         app = await self.start(script)
         main = await app._open_team_session()
-        delivery = main._team_delivery
+        delivery = main._team.delivery
         clock = ManualTimer()
         delivery._call_later = clock.call_later
         real_filter = UnsupportedContentMiddleware._filter_request
@@ -317,8 +309,8 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mail.state, "presented")
         self.assertEqual(delivery.mail.pending("Lead"), [])
         self.assertEqual((await bounded(main.prompt("Reply after compaction"))).final_text, "Reply sent")
-        reporter, = main._team.registry.members
-        await bounded(main._team._threads[reporter.thread_id].job)
+        reporter, = main._team.local.registry.members
+        await bounded(main._team.local._threads[reporter.thread_id].job)
         self.assertEqual([mail.content for mail in delivery.mail.board],
                          [main_input, later_input, "Fresh response after compaction"])
 
@@ -356,7 +348,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
 
         app = await self.start(script)
         main = await app._open_team_session()
-        transport, delivery = main._team, main._team_delivery
+        transport, delivery = main._team.local, main._team.delivery
         real_refresh = app._refresh_model
 
         async def pause_initial_start(session):
@@ -457,7 +449,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
 
         app = await self.start(script)
         main = await app._open_team_session()
-        delivery = main._team_delivery
+        delivery = main._team.delivery
         clock = ManualTimer()
         delivery._call_later = clock.call_later
         finish = SteeringTurn.finish
@@ -503,14 +495,14 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
 
         app = await self.start(script)
         main = await app._open_team_session()
-        delivery = main._team_delivery
+        delivery = main._team.delivery
         clock = ManualTimer()
         delivery._call_later = clock.call_later
         await bounded(main.prompt("Recruit and await results"))
         for name in ("Ada", "Lin"):
-            member = main._team.registry.resolve(name)
+            member = main._team.local.registry.resolve(name)
             release[name].set()
-            await bounded(main._team._threads[member.thread_id].job)
+            await bounded(main._team.local._threads[member.thread_id].job)
             self.assertEqual(len(clock.calls), int(name == "Lin"))
         clock.fire(0)
         await bounded(delivery._main_job)

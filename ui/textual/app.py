@@ -21,8 +21,7 @@ from textual.events import Key
 from textual.reactive import reactive
 from textual.widgets import Button, ContentSwitcher, DirectoryTree, ListView, Static
 
-from agent.teams.registry import LEAD
-from core.execution.recovery import interrupted_tool_warning
+from mira.prompts import interrupted_tool_warning
 from mira.api import LaunchOptions, RuntimeSnapshot, SessionSnapshot
 from mira.settings import (
     EXECUTE_TOOL,
@@ -39,6 +38,7 @@ from ui.shared.trace import TraceStream
 from ui.textual.prompt_interactions import PromptInteractions
 from ui.textual.artifact_review import PendingArtifactReview
 from ui.textual.adapter import TextualFrontend
+from ui.textual.teams import TeamUI
 from ui.textual.commands.dispatcher import handle_command
 from ui.textual.runtime_report import prompts_table, runtime_report, workflows_table
 from ui.textual.widgets import (
@@ -58,7 +58,7 @@ from ui.textual.widgets import (
     MCPPanelScreen,
 )
 from ui.textual.widgets.subagent_panel import SubagentSelected
-from ui.textual.widgets.team import TeamActivity, TeamRoster, TeamRosterItem, TeammateSelected
+from ui.textual.widgets.team import TeamActivity, TeamRoster, TeammateSelected
 from ui.textual.widgets.rubric_bubble import RubricInspectionSelected
 from ui.textual.widgets.tool_bubble import SubagentHistoryAnchor
 from ui.textual.widgets.workflow_bubble import (
@@ -165,7 +165,7 @@ class MiraApp(PromptInteractions, App[None]):
         self.status_state = "starting"
         self.turn_worker: Any | None = None
         self.confirming_interrupt = False
-        self._team_toggle_active = False
+        self.team_ui = TeamUI(self)
         self._team_background_turn = ""
         self._recovery_warning: tuple[str, str] | None = None
         self._loading_session = False
@@ -330,7 +330,7 @@ class MiraApp(PromptInteractions, App[None]):
         self.query_one(SubagentsPanel).reset()
         chat.clear_log(preserve_startup_activity=True)
         chat.startup(model_name=self.model_name, session_id=self.session["id"], workspace=self.session["workspace"])
-        self._restore_team_transcript(chat, snapshot.team)
+        self.team_ui.restore_transcript(chat, snapshot.team)
         self._refresh_sessions()
         self._set_status(state="ready")
         self._sync_issues()
@@ -373,27 +373,10 @@ class MiraApp(PromptInteractions, App[None]):
         if text == "/team" and self.ready and self.core_session is not None:
             prompt.value = ""
             self._record_prompt_history(text)
-            self.run_worker(self._toggle_team, name="team-toggle")
+            self.run_worker(self.team_ui.toggle, name="team-toggle")
             return
-        if text.startswith("@") and self.core_session is not None:
-            try:
-                addressed, operation = self.core_session.route_team_prompt(event.value)
-            except (ValueError, RuntimeError, OSError) as error:
-                self.notify(str(error), title="Team message", severity="warning")
-                return
-            if addressed:
-                prompt.value = ""
-                self._record_prompt_history(text)
-                if operation is not None:
-                    self.query_one(SubagentsPanel).prepare_turn()
-                    self.busy = True
-                    self._main_stream_active = False
-                    self._set_status(state="running")
-                    prompt.disabled = True
-                    self.turn_worker = self.run_worker(self._run_operation(operation), name="turn", exclusive=True)
-                else:
-                    self.action_focus_prompt()
-                return
+        if text.startswith("@") and self.core_session is not None and self.team_ui.address(event):
+            return
         if self.busy or event.running:
             if text.startswith("/"):
                 self._notify_busy_action("using that command")
@@ -830,44 +813,6 @@ class MiraApp(PromptInteractions, App[None]):
         self.sidebar_kind = kind
         self._sync_sidebar_visibility()
         self.call_after_refresh(self._restore_focus_after_history_toggle, previous_focus)
-
-    async def _toggle_team(self) -> None:
-        if self._team_toggle_active:
-            return
-        session = self.core_session
-        self._team_toggle_active = True
-        try:
-            if not session.team_enabled:
-                if self.busy:
-                    raise RuntimeError("Only an idle Lead session can enable a team.")
-                await session.enable_team()
-                if session is self.core_session:
-                    self.sidebar_kind = "team"
-                    self.history_collapsed = False
-                    self._sync_sidebar_visibility()
-            else:
-                confirm = session.team_disband_needs_confirmation()
-                if self.busy:
-                    raise RuntimeError("Lead must be idle before disbanding the team.")
-                if confirm:
-                    answer = await self.foreground_interrupt(lambda: self._prompt_choice(
-                        "Force disband team?",
-                        "Work, delivery or shutdown acknowledgements are unsettled. Forcing disband stops teammates "
-                        "and discards shared tasks and undelivered messages. Public history is retained.",
-                        [("d", "Force disband (d)"), ("c", "Cancel (c)")],
-                    ))
-                    if answer != "d" or session is not self.core_session:
-                        return
-                await session.disband_team(confirmed=confirm)
-        except (RuntimeError, OSError, ValueError) as error:
-            self.notify(str(error), title="Team mode", severity="warning")
-        finally:
-            self._team_toggle_active = False
-            if session is self.core_session and not self.busy:
-                with suppress(NoMatches):
-                    self._refresh_session_view()
-                    self._set_ready_unless_error()
-                    self.action_focus_prompt()
 
     @on(Button.Pressed, "#rail-settings")
     def press_workspace_settings(self, event: Button.Pressed) -> None:
@@ -2171,87 +2116,16 @@ class MiraApp(PromptInteractions, App[None]):
             session_id=self.session["id"],
             workspace=str(self.session["workspace"]),
         )
-        self._restore_team_transcript(chat, team)
+        self.team_ui.restore_transcript(chat, team)
         self._refresh_sessions()
-
-    def _restore_team_transcript(self, chat: ChatLog, team: Mapping[str, Any]) -> None:
-        self._refresh_team_widgets(team)
-        pending = frozenset(team.get("pending_requests", ()))
-        chat.restore_session(self.session, team_board=team.get("board", ()), pending_requests=pending)
-
-    def _refresh_team_widgets(self, team: Mapping[str, Any] | None = None) -> None:
-        if team is None:
-            team = self.core_session.team_snapshot(include_board=False)
-        enabled = bool(team.get("enabled"))
-        members = (*team["members"], *team.get("recruiting", ())) if enabled else ()
-        chat = self.query_one(ChatLog)
-        roster = ()
-        if enabled:
-            lead = team["lead"]
-            if lead["status"] == "running" and chat.activity_is_waiting:
-                lead = {**lead, "status": "waiting"}
-            roster = (lead, *members)
-        self.query_one(TeamRoster).reconcile(roster, owner_id=self.core_session.id if self.core_session else "")
-        if self.sidebar_kind == "team":
-            self._sync_sidebar_heading()
-        self.query_one(TeamActivity).reconcile(members)
-        chat.team_enabled = enabled
-        recipients = self.core_session.team_recipient_names() if enabled else ()
-        self.query_one(AutocompleteInput).set_team_members(recipients)
-
-    def team_changed(self, event: RuntimeEvent) -> None:
-        if self.core_session is None or event.session_id != self.core_session.id:
-            return
-        chat = self.query_one(ChatLog)
-        if event.state == "published":
-            entry = self.core_session.team_public_message(event.detail["sequence"])
-            if entry is not None and entry["id"] == event.detail["message_id"]:
-                chat.team_message(entry)
-            return
-        if event.state == "notice":
-            metadata = event.detail["metadata"]
-            pending = metadata.get("request_id") in self.core_session.team_pending_requests()
-            chat.team_notice(event.detail, self.core_session.id, waiting=pending)
-            self._refresh_team_widgets()
-            self.query_one(Inspector).refresh_teammate()
-            return
-        self._refresh_team_widgets()
-        self.query_one(Inspector).refresh_teammate()
-        if event.state == "changed":
-            for sequence in event.detail["receipts"]:
-                if entry := self.core_session.team_public_message(sequence):
-                    chat.update_team_delivery(entry)
-        if event.state in {"enabled", "disbanded"}:
-            chat.system_message(event.detail["text"], kind="info", created_at=event.detail["created_at"])
-        if event.state == "disbanded":
-            for entry in self.core_session.team_snapshot()["board"]:
-                chat.update_team_delivery(entry)
-            if self.sidebar_kind == "team":
-                self.history_collapsed = True
-                self._sync_sidebar_visibility()
 
     @on(ListView.Selected, "#team-panel")
     def select_teammate(self, event: ListView.Selected) -> None:
-        if isinstance(event.item, TeamRosterItem):
-            event.stop()
-            if event.item.member_id == LEAD:
-                if self.core_session is not None and self.core_session.id == event.item.owner_id:
-                    self.query_one(Workspace).activate("chat")
-            else:
-                self.open_teammate_inspector(TeammateSelected(event.item.owner_id, event.item.member_id))
+        self.team_ui.select_teammate(event)
 
     @on(TeammateSelected)
     def open_teammate_inspector(self, event: TeammateSelected) -> None:
-        event.stop()
-        session = self.core_session
-        if session is not None and session.id == event.owner_id:
-            inspector = self.query_one(Inspector)
-            if inspector.open_teammate(session, event.member_id):
-                self._show_inspector(inspector)
-
-    def teammate_event(self, owner_id: str, member_id: str, event) -> None:
-        if self.core_session is not None and self.core_session.id == owner_id:
-            self.query_one(Inspector).teammate_event(owner_id, member_id, event)
+        self.team_ui.open_teammate_inspector(event)
 
     def reasoning_delta(self, delta: str, *, created_at: str = "") -> None:
         """Render streamed reasoning text."""

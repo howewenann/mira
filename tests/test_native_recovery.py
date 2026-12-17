@@ -14,9 +14,7 @@ from config.settings import set_tool_always_allow
 from core.execution.recovery import ABANDONED_RESULT
 from mira import MiraApplication
 from session.plans import plan_artifact, replace_current_plan
-from tests import test_agent_teams as teams
-from tests.test_agent_teams import answer
-from tests.test_team_communication import inputs, results
+from tests.support.scripted import Frontend, answer, inputs, results, start_scripted
 
 
 async def bounded(operation):
@@ -32,11 +30,11 @@ def checkpoint_id(snapshot):
 
 
 class NativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
-    start = teams.TeamTests.start
+    start = start_scripted
 
     async def restart(self, app):
         await app.shutdown()
-        fresh = await MiraApplication.start(workspace=app.workspace, config=app.config, frontend=teams.Frontend())
+        fresh = await MiraApplication.start(workspace=app.workspace, config=app.config, frontend=Frontend())
         self.addAsyncCleanup(fresh.shutdown)
         return fresh
 
@@ -105,7 +103,7 @@ class NativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(RuntimeError, "/continue"):
                 await session.prompt("New task")
         elif scenario == "hitl":
-            with self.assertRaisesRegex(AssertionError, "Unexpected Lead frontend request"):
+            with self.assertRaisesRegex(AssertionError, "Unexpected frontend request"):
                 await bounded(session.prompt("Interrupt me"))
             self.assertEqual(session.pending_recovery, "interaction")
         else:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -12,23 +11,13 @@ from uuid import uuid4
 
 from langchain_core.messages import BaseMessage, HumanMessage
 
-from agent.execution.steering import STEERING_NAMESPACE, TEAM_MAIL_ID_PREFIX
+from agent.execution.steering import STEERING_NAMESPACE
+from agent.teams.messages import TEAM_MAIL_ID_PREFIX
 from agent.teams.registry import LEAD, Teammate, TeamRegistry
 
 EVERYONE = "everyone"
 HUMAN = "You"
 READ_BEFORE_REPLY = "Message not sent: new incoming mail from this recipient is pending."
-ADDRESS = re.compile(r"@([A-Za-z][A-Za-z0-9_-]*)(?=\s|$)")
-
-
-def addressed_prompt(text: str) -> tuple[list[str], str]:
-    """Read whitespace-delimited addresses at the start of a prompt."""
-    body = text.lstrip()
-    names = []
-    while match := ADDRESS.match(body):
-        names.append(match[1].casefold())
-        body = body[match.end():].lstrip()
-    return names, body
 
 
 @dataclass(slots=True, kw_only=True)

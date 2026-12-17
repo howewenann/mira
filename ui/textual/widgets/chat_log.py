@@ -23,9 +23,8 @@ from textual.geometry import Region, Size
 from textual.widgets import Button, ContentSwitcher, Input, Markdown, Static, TextArea
 from textual.widget import Widget
 
-from agent.teams.registry import LEAD
+from mira.teams import LEAD, TEAM_COORDINATION_RESPONSES
 from mira.api import rubric_inspection_id
-from session.recorder import TEAM_COORDINATION_RESPONSES
 from ui.shared.rubric import (
     elapsed_ms,
     format_elapsed,
@@ -46,7 +45,7 @@ from ui.textual.widgets.mcp_activity import MCPActivityCell
 from ui.textual.widgets.tool_bubble import ToolBubble, compact_tool_args, tool_lifecycle_status
 from ui.textual.widgets.activity import ActivityDetail, ActivityLabel, ActivityTurn
 from ui.textual.widgets.transcript_preview import TranscriptPreview
-from ui.textual.widgets.team import MENTION, MENTION_COLOR, TeamNotice, identity_color, team_message_text
+from ui.textual.widgets.team import MENTION, MENTION_COLOR, BoardReplay, TeamNotice, identity_color, team_message_text
 from ui.textual.widgets.workflow_bubble import (
     WorkflowAgentView,
     WorkflowTaskView,
@@ -736,15 +735,13 @@ class ChatLog(VerticalScroll):
         retained_goal = session.get("current_goal")
         retained_goal_id = str(retained_goal.get("id") or "") if isinstance(retained_goal, dict) else ""
         events = session.get("events", ())
-        board_by_id = {entry["id"]: entry for entry in team_board}
-        referenced = {event.get("message_id") for event in events if event["type"] == "team_message"}
-        unlinked = deque(entry for entry in team_board if entry["id"] not in referenced)
+        board = BoardReplay(team_board, events)
         notices = {item.get("message_id"): item["text"] for item in events
                    if item["type"] == "steering_notice" and item.get("status") == "incorporated"}
         for event in events:
             created_at = str(event.get("created_at") or "")
-            while unlinked and unlinked[0]["created_at"] <= created_at:
-                self.team_message(unlinked.popleft())
+            for entry in board.through(created_at):
+                self.team_message(entry)
             turn_id = str(event.get("turn_id") or "")
             self._activity_turn = None
             if turn_id:
@@ -752,7 +749,7 @@ class ChatLog(VerticalScroll):
             event_type = event["type"]
             stream_open = stream_event_id and event["id"] == stream_event_id
             if event_type == "team_message":
-                if entry := board_by_id.get(event.get("message_id")):
+                if entry := board.entries.get(event.get("message_id")):
                     self.team_message(entry)
             elif event_type == "user":
                 self.timestamped_user_message(event["text"], planning=event.get("mode") == "planning", created_at=created_at)
@@ -885,7 +882,7 @@ class ChatLog(VerticalScroll):
                 self.system_message(event["text"], kind=kind, created_at=created_at)
                 if self._activity_turn is not None and event_type != "info":
                     self._activity_turn.state = "failed" if event_type == "system_error" else "interrupted"
-        for entry in unlinked:
+        for entry in board.unlinked:
             self.team_message(entry)
         for turn_id, turn in self._turns.items():
             if turn_id != live_turn_id:

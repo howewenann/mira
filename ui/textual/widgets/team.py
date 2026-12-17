@@ -1,6 +1,7 @@
 """Roster and composer activity for the current conversation's team."""
 
 import re
+from collections import deque
 
 from rich.text import Text
 from textual.binding import Binding
@@ -8,7 +9,7 @@ from textual.containers import Horizontal
 from textual.message import Message
 from textual.widgets import ListItem, ListView, Static
 
-from agent.teams.registry import LEAD
+from mira.teams import LEAD
 from ui.shared.terminal.colors import TOOL_COMPLETED_COLOR, TOOL_FAILED_COLOR
 from ui.shared.terminal.spinners import SPINNER_FRAMES
 
@@ -161,3 +162,16 @@ class TeamActivity(Static):
         names = " and ".join(filter(None, (", ".join(self.running[:-1]), self.running[-1])))
         verb = "is" if len(self.running) == 1 else "are"
         self.update(f"{SPINNER_FRAMES[self._frame]} {names} {verb} running...")
+
+
+class BoardReplay:
+    """Prefer durable transcript references. Merge older unlinked entries by time."""
+
+    def __init__(self, board: tuple[dict, ...], events) -> None:
+        self.entries = {entry["id"]: entry for entry in board}
+        referenced = {event.get("message_id") for event in events if event["type"] == "team_message"}
+        self.unlinked = deque(entry for entry in board if entry["id"] not in referenced)
+
+    def through(self, created_at: str):
+        while self.unlinked and self.unlinked[0]["created_at"] <= created_at:
+            yield self.unlinked.popleft()

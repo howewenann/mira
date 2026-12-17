@@ -23,7 +23,7 @@ from agent.tools.specs import tool_name
 
 if TYPE_CHECKING:
     from agent.teams.registry import Teammate
-    from core.application.team_delivery import TeamDelivery
+    from agent.teams.delivery import TeamDelivery
 
 
 LEADER_RULES = (
@@ -74,17 +74,19 @@ class TeamCommunicationMiddleware(UnsupportedContentMiddleware):
         self.member = member
         self.tools = [send_message, *(MEMBER_TOOLS if member else LEAD_TOOLS)]
 
-    def blocks_recovery_call(self, request) -> bool:
-        """Also guard a native tools node resumed before the first model call."""
+    def recovery_error(self, request) -> ToolMessage | None:
+        """Guard a native tools node resumed before the first model call."""
         if not self.delivery.awaiting_recovery_mail(self.member):
-            return False
+            return None
         call = request.tool_call
         name = call["name"]
-        if name not in TOOLS or request.tool is not TOOLS[name]:
-            return True
-        actor = self.member.id if self.member else LEAD
-        committed = self.delivery.work.state.calls.get(actor, {})
-        return name not in READ and call["id"] not in committed
+        if name in TOOLS and request.tool is TOOLS[name]:
+            actor = self.member.id if self.member else LEAD
+            committed = self.delivery.work.state.calls.get(actor, {})
+            if name in READ or call["id"] in committed:
+                return None
+        return ToolMessage("Not executed. Read queued recovery instructions first.",
+                           name=name, tool_call_id=call["id"], status="error")
 
     async def awrap_model_call(self, request, handler):
         request = self._filter_request(request)
@@ -116,8 +118,8 @@ class TeamCommunicationMiddleware(UnsupportedContentMiddleware):
             return await handler(request)
         metadata = {}
         try:
-            session = self.delivery.execution(self.member, request.runtime)
-            if session is None or request.tool is not TOOLS.get(name, send_message):
+            turn_id = self.delivery.execution(self.member, request.runtime)
+            if turn_id is None or request.tool is not TOOLS.get(name, send_message):
                 raise ValueError("Team communication requires an active team invocation.")
             args = call["args"]
             if not isinstance(args, dict):
@@ -125,12 +127,12 @@ class TeamCommunicationMiddleware(UnsupportedContentMiddleware):
             if name == send_message.name:
                 if args.keys() != {"recipient", "message"}:
                     raise ValueError("Supply a recipient and message.")
-                content = self.delivery.send(self.member, session.mode["turn_id"], args["recipient"], args["message"])
+                content = self.delivery.send(self.member, turn_id, args["recipient"], args["message"])
             else:
                 work = self.delivery.work
                 if name == "TaskClaim" and self.member:
                     self._require_inspection(request)
-                content = work.call(self.member, session.mode["turn_id"], call,
+                content = work.call(self.member, turn_id, call,
                                     checkpoint_id=request.runtime.execution_info.checkpoint_id)
                 if name in READ:
                     result = json.loads(content)["result"]

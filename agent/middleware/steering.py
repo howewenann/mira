@@ -32,19 +32,19 @@ class SteeringMiddleware(AgentMiddleware[SteeringState, Any, Any]):
         return self.before_agent(state, runtime)
 
     @staticmethod
-    def _without_disbanded_mail(request):
+    def _without_suppressed_inputs(request):
         router = getattr(request.runtime.context, "steering", None)
-        if router is not None and router.suppressed_team_inputs:
+        if router is not None and router.suppressed_inputs:
             return request.override(messages=[
-                message for message in request.messages if message.id not in router.suppressed_team_inputs
+                message for message in request.messages if message.id not in router.suppressed_inputs
             ])
         return request
 
     def wrap_model_call(self, request, handler):
-        return handler(self._without_disbanded_mail(request))
+        return handler(self._without_suppressed_inputs(request))
 
     async def awrap_model_call(self, request, handler):
-        return await handler(self._without_disbanded_mail(request))
+        return await handler(self._without_suppressed_inputs(request))
 
     def before_model(self, state: SteeringState, runtime: Runtime) -> dict[str, Any] | None:
         inbox = self._inbox(runtime)

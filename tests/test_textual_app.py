@@ -698,11 +698,11 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(app, "_prompt_choice", new=AsyncMock(return_value="c")) as choice,
                 patch.object(session, "disband_team", new=AsyncMock()) as disband,
             ):
-                await app._toggle_team()
+                await app.team_ui.toggle()
                 self.assertIn("shutdown acknowledgements", choice.call_args.args[1])
                 disband.assert_not_awaited()
                 choice.return_value = "d"
-                await app._toggle_team()
+                await app.team_ui.toggle()
                 disband.assert_awaited_once_with(confirmed=True)
 
     async def test_team_rail_and_roster_keep_fixed_geometry_and_stable_identity_colors(self) -> None:
@@ -787,8 +787,8 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             await wait_until(lambda: roster.scroll_y > 0)
 
     async def test_roster_selection_preserves_focus_feedback_and_returns_lead_to_chat(self) -> None:
-        from agent.teams.registry import LEAD
-        from core.application.teams import TeammateInspection
+        from mira.teams import LEAD
+        from mira.teams import TeammateInspection
         from ui.textual.widgets.inspector import Inspector
         from ui.textual.widgets.team import TeamRoster
 
