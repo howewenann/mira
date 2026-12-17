@@ -786,7 +786,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(roster.highlighted_child, roster._rows[members[-1].id])
             await wait_until(lambda: roster.scroll_y > 0)
 
-    async def test_roster_selection_preserves_focus_feedback_and_returns_lead_to_chat(self) -> None:
+    async def test_roster_selection_preserves_focus_feedback_and_opens_lead_inspector(self) -> None:
         from mira.teams import LEAD
         from mira.teams import TeammateInspection
         from ui.textual.widgets.inspector import Inspector
@@ -832,22 +832,25 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
 
             with patch.object(session, "teammate_inspection", side_effect=open_advocate) as inspect:
                 await pilot.click(advocate.label)
-                await wait_until(lambda: workspace.active["main"] == "inspector")
-                private_log = inspector.query_one(ChatLog)
-                private_log.system_message("Retained private transcript")
-                await pilot.pause()
-                private_children = tuple(private_log.children)
+                await wait_until(lambda: workspace.active["main"] == "inspector" and inspector.focus_target.has_focus)
                 inspector_view = workspace.views["inspector"]
                 await pilot.click(lead.label)
-                self.assertEqual(workspace.active["main"], "chat")
+                await wait_until(lambda: inspector.team_view.lead and inspector.focus_target.has_focus)
+                self.assertEqual(workspace.active["main"], "inspector")
+                self.assertIs(inspector.transcript, app.team_ui.lead.transcript)
+                self.assertIsNone(inspector.teammate)
+                inspector.transcript.system_message("Retained private transcript")
+                await pilot.pause()
+                private_children = tuple(inspector.transcript.children)
+                roster.focus()
                 await pilot.press("down", "enter")
-                await wait_until(lambda: workspace.active["main"] == "inspector")
+                await wait_until(lambda: inspector.teammate is not None and inspector.focus_target.has_focus)
                 self.assertIs(workspace.views["inspector"], inspector_view)
-                self.assertEqual(tuple(private_log.children), private_children)
                 roster.focus()
                 await pilot.press("up", "enter")
-                self.assertEqual(workspace.active["main"], "chat")
-                inspect.assert_called_once_with("advocate")
+                await wait_until(lambda: inspector.team_view.lead)
+                self.assertEqual(tuple(inspector.transcript.children), private_children)
+                self.assertEqual(inspect.call_count, 2)
 
     async def test_team_ux_keeps_only_the_requested_tooltips_on_workspace_controls(self) -> None:
         from ui.textual.widgets.team import TeamNotice

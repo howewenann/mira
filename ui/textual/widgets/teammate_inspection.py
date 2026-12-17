@@ -6,13 +6,13 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from textual.containers import Horizontal
+from textual.containers import Horizontal, Vertical
 from textual.widgets import Static
 from textual.worker import Worker
 
 from mira.prompts import interrupted_tool_warning
 from mira import MiraSession
-from mira.teams import TeammateInspection, TeammateRequest
+from mira.teams import LEAD, TeammateInspection, TeammateRequest
 from ui.textual.widgets.prompt_box import PromptBox
 
 from mira.api import MessageEvent, RuntimeEvent, ToolEvent
@@ -20,10 +20,27 @@ from ui.shared.adapter import RendererAdapter
 from ui.textual.prompt_interactions import PromptInteractions
 from ui.textual.widgets.chat_log import ChatLog
 from ui.textual.widgets.prompt_panel import PromptPanel
+from ui.textual.widgets.subagent_panel import SubagentsPanel
 
 
 if TYPE_CHECKING:
     from ui.textual.widgets.inspector import Inspector
+
+
+class LeadTranscript(Vertical):
+    """Keep the main session's live widgets mounted when Inspector selection changes."""
+
+    def __init__(self, tool_output_chars: int) -> None:
+        self.transcript = ChatLog(tool_output_chars, id="lead-log", classes="inspection-transcript")
+        self.transcript.inspector_sender = LEAD
+        self.subagents = SubagentsPanel(id="subagents-panel")
+        self.panel = PromptPanel(id="lead-prompt", auto_focus=False, classes="teammate-prompt")
+        super().__init__(self.transcript)
+        self.display = False
+
+    def mount_controls(self) -> None:
+        if self.panel.parent is None:
+            self.mount(self.subagents, self.panel)
 
 
 class TeammateTranscript(RendererAdapter):
@@ -129,6 +146,7 @@ class TeammateInspector:
     def __init__(self, inspector: Inspector) -> None:
         self.inspector = inspector
         self.selection: TeammateInspection | None = None
+        self.lead = False
         self._owner: MiraSession | None = None
         self._log: TeammateTranscript | None = None
         self.panel: PromptPanel | None = None
@@ -138,6 +156,10 @@ class TeammateInspector:
         self._recovery_warning = None
 
     def submit(self, event: PromptBox.Submitted) -> None:
+        if self.lead:
+            if self._owner is not None and event.inspection_id == self.inspector.inspection_id:
+                self.inspector.app.team_ui.submit_lead(self._owner, event)
+            return
         view = self.selection
         if view is not None:
             text = event.value.strip()
@@ -153,6 +175,17 @@ class TeammateInspector:
 
     def open(self, owner: MiraSession, member_id: str) -> bool:
         """Seed the private viewport from the ordinary session transcript."""
+        if member_id == LEAD:
+            if self.lead and self._owner is owner:
+                return True
+            self.inspector.stop_inspection()
+            self._owner = owner
+            self.lead = True
+            self.inspector.query_one("#inspector-log").display = False
+            self.inspector.query_one(LeadTranscript).display = True
+            self.inspector._set_title(f"Inspector · teammate · {LEAD}")
+            self.refresh()
+            return True
         if self._owner is owner and self.selection and self.selection.member_id == member_id:
             return True
         view = owner.teammate_inspection(member_id)
@@ -163,7 +196,7 @@ class TeammateInspector:
         self.inspector._set_title(f"Inspector · teammate · {view.name}")
         log = self.inspector.query_one(ChatLog)
         log.clear_log()
-        log.private_teammate = True
+        log.inspector_sender = "assistant"
 
         def cancel(message_id: str):
             return owner.teammate_steering_cancel_action(member_id, message_id)
@@ -187,6 +220,19 @@ class TeammateInspector:
         self._log.emit(event)
 
     def refresh(self) -> None:
+        if self.lead:
+            owner = self._owner
+            member = owner.team_snapshot(include_board=False).get("lead", {})
+            status = member.get("status", "history")
+            if self.inspector.transcript.activity_is_waiting:
+                status = "waiting"
+            self._header(LEAD, status)
+            identity = f"lead:{owner.id}:{self.inspector.app.team_ui.turn_id}"
+            changed = self.inspector.inspection_id != identity
+            self.inspector.inspection_id = identity
+            recovery = member.get("pending", "none") if owner.runtime_state == "ready" else "none"
+            self.inspector._set_prompt(owner.team_enabled and owner.can_steer(), clear=changed, recovery=recovery)
+            return
         view = self.selection
         if view is not None:
             current = self._owner.teammate_inspection(view.member_id, include_transcript=False)
@@ -203,10 +249,7 @@ class TeammateInspector:
             view.steerable, recovery=view.recovery,
             clear=previous is None or (previous.run_id, previous.recovery) != (view.run_id, view.recovery),
         )
-        status = {"waiting": "Waiting for input", "error": "Failed"}.get(view.status, view.status.title())
-        header = self.inspector.query_one("#teammate-inspector-header", Horizontal)
-        header.display = True
-        header.query_one(Static).update(f"{view.name} · {status}")
+        self._header(view.name, view.status)
         if previous is None or (previous.recovery, previous.interrupted_tool) != (view.recovery, view.interrupted_tool):
             self._show_recovery_warning(view)
         pending = view.pending
@@ -224,6 +267,13 @@ class TeammateInspector:
                     }),
                     name="teammate-interaction",
                 )
+
+    def _header(self, name: str, status: str) -> None:
+        label = {"waiting": "Waiting for input", "waiting_for_teammates": "Waiting for teammates",
+                 "error": "Failed"}.get(status, status.title())
+        header = self.inspector.query_one("#teammate-inspector-header", Horizontal)
+        header.display = True
+        header.query_one(Static).update(f"{name} · {label}")
 
     async def _present_request(self, owner, pending: TeammateRequest, panel, artifacts: dict) -> None:
         if panel is not self.panel:
@@ -277,13 +327,17 @@ class TeammateInspector:
 
     def confirm_stop(self) -> None:
         view = self.selection
-        if view is None or not view.stoppable or self._owner is None or self._stop_confirmation is not None:
+        if self._owner is None or self._stop_confirmation is not None:
+            return
+        if not self.lead and (view is None or not view.stoppable):
             return
         panel = PromptPanel(id="teammate-stop-confirmation", classes="teammate-prompt")
         self._stop_confirmation = panel
-        self.inspector.run_worker(self._confirm_stop(self._owner, view, panel), name="confirm-teammate-stop")
+        self.inspector.run_worker(self._confirm_stop(self._owner, view, panel, self.inspector.inspection_id),
+                                  name="confirm-teammate-stop")
 
-    async def _confirm_stop(self, owner: MiraSession, view: TeammateInspection, panel: PromptPanel) -> None:
+    async def _confirm_stop(self, owner: MiraSession, view: TeammateInspection | None, panel: PromptPanel,
+                            identity: str) -> None:
         if panel is not self._stop_confirmation:
             return
         request_panel = self.panel
@@ -295,11 +349,16 @@ class TeammateInspector:
             if panel is not self._stop_confirmation:
                 return
             answer = await panel.choose(
-                "Cancel Turn?", f"{view.name} is still working. Cancel this turn?",
+                "Cancel Turn?", f"{view.name if view else LEAD} is still working. Cancel this turn?",
                 [("y", "Yes (y)"), ("n", "No (n)")],
             )
             current = self.selection
-            if (answer == "y" and self._owner is owner and current is not None and current.stoppable
+            if (answer != "y" or self._owner is not owner or panel is not self._stop_confirmation
+                    or self.inspector.inspection_id != identity):
+                return
+            if self.lead and owner is self.inspector.app.core_session and owner.runtime_state == "running":
+                self.inspector.app._cancel_turn()
+            elif (view is not None and current is not None and current.stoppable
                     and (current.member_id, current.run_id) == (view.member_id, view.run_id)):
                 panel.display = False
                 await self._run_action(owner, view, "stop")
@@ -340,7 +399,11 @@ class TeammateInspector:
             self.worker = None
 
     def detach(self) -> None:
-        if self.selection is None:
+        if self.lead:
+            self.lead = False
+            self.inspector.query_one(LeadTranscript).display = False
+            self.inspector.query_one("#inspector-log").display = True
+        elif self.selection is None:
             return
         self._detach_prompt()
         if self._stop_confirmation is not None:
@@ -351,5 +414,5 @@ class TeammateInspector:
         self._recovery_command = None
         self._recovery_warning = None
         self.inspector.query_one("#teammate-inspector-header").display = False
-        self.inspector.query_one(ChatLog).private_teammate = False
+        self.inspector.query_one("#inspector-log", ChatLog).inspector_sender = ""
         self.selection = self._owner = self._log = None

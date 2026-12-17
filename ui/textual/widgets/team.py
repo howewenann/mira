@@ -164,6 +164,23 @@ class TeamActivity(Static):
         self.update(f"{SPINNER_FRAMES[self._frame]} {names} {verb} running...")
 
 
+def split_team_history(events):
+    """Keep ordinary turns in Chat across any number of enable/disband cycles."""
+    public, private = [], []
+    team_turns = {event["turn_id"] for event in events if event.get("team_coordination") and event.get("turn_id")}
+    enabled = False
+    for event in events:
+        metadata = event.get("metadata", {})
+        if "team_mode" in metadata:
+            enabled = metadata["team_mode"]
+        elif event["type"] not in {"user", "team_message"} and not metadata.get("team_member_id"):
+            if enabled or event.get("turn_id") in team_turns or event.get("team_coordination"):
+                private.append(event)
+                continue
+        public.append(event)
+    return public, private
+
+
 class BoardReplay:
     """Prefer durable transcript references. Merge older unlinked entries by time."""
 

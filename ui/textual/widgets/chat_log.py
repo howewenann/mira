@@ -90,7 +90,7 @@ class ChatLog(VerticalScroll):
         self.team_enabled = False
         self._team_bubbles: dict[str, Widget] = {}
         self._team_notices: dict[int, TeamNotice] = {}
-        self.private_teammate = False
+        self.inspector_sender = ""
         self._programmatic_tail_scroll = False
         self._artifact_tail_anchor: tuple[str, str] | None = None
         self._last_region_size: Size | None = None
@@ -415,7 +415,7 @@ class ChatLog(VerticalScroll):
         """Append a persisted user message with its session timestamp."""
         self._reset_delegation_group()
         title = "you (plan)" if planning else "you"
-        body = team_message_text(text) if self.team_enabled or self.private_teammate else Text(text)
+        body = team_message_text(text) if self.team_enabled or self.inspector_sender else Text(text)
         block = self._add_block(title, body, "message user", created_at=created_at)
         if frontend_event is not None:
             block.frontend_event = frontend_event
@@ -462,6 +462,13 @@ class ChatLog(VerticalScroll):
             self._scroll_to_end()
         block.update(metadata["waiting"] if waiting else event["text"])
 
+    def team_mode_notice(self, event: dict, owner_id: str) -> None:
+        if event["metadata"]["team_mode"]:
+            self.system_message(event["text"], kind="info", created_at=event["created_at"])
+        else:
+            self.team_notice({**event, "metadata": {"team_member_id": LEAD},
+                              "text": event["text"] + " Open Lead history."}, owner_id)
+
     def steering_message(
         self, message_id: str, text: str, status: str, *, created_at: str = "",
         cancel: Callable[[], bool] | None = None,
@@ -477,7 +484,7 @@ class ChatLog(VerticalScroll):
             # Keep any response already in progress inside the preceding Activity.
             if self._activity_turn is not None and not self._activity_turn.is_attached:
                 self.mount(self._activity_turn)
-            body = team_message_text(text) if self.team_enabled or self.private_teammate else Text(text)
+            body = team_message_text(text) if self.team_enabled or self.inspector_sender else Text(text)
             block = SteeringBubble(body, cancel)
             block.border_title = title
             if timestamp := timestamp_text(created_at):
@@ -744,9 +751,11 @@ class ChatLog(VerticalScroll):
                 self.team_message(entry)
             turn_id = str(event.get("turn_id") or "")
             self._activity_turn = None
-            if turn_id:
-                self.begin_turn(turn_id, historical=True)
             event_type = event["type"]
+            # Human bubbles and board references stand alone, even when the
+            # corresponding execution is being replayed in a different log.
+            if turn_id and event_type not in {"user", "team_message"}:
+                self.begin_turn(turn_id, historical=True)
             stream_open = stream_event_id and event["id"] == stream_event_id
             if event_type == "team_message":
                 if entry := board.entries.get(event.get("message_id")):
@@ -767,7 +776,8 @@ class ChatLog(VerticalScroll):
                 if stream_open:
                     self.text_delta(event["text"], created_at=created_at)
                 elif not (coordination and event["text"].strip() in TEAM_COORDINATION_RESPONSES):
-                    self.assistant_message(event["text"], created_at=created_at, sender=LEAD if coordination else "assistant")
+                    sender = self.inspector_sender or (LEAD if coordination else "assistant")
+                    self.assistant_message(event["text"], created_at=created_at, sender=sender)
             elif event_type == "reasoning":
                 text = str(event.get("text") or "")
                 if stream_open:
@@ -875,6 +885,9 @@ class ChatLog(VerticalScroll):
             elif event_type == "correction":
                 self.correction(event, created_at=created_at)
             elif event_type in {"info", "system_error", "interrupted"}:
+                if event_type == "info" and "team_mode" in event.get("metadata", {}):
+                    self.team_mode_notice(event, session["id"])
+                    continue
                 if event_type == "info" and (metadata := event.get("metadata", {})).get("team_member_id"):
                     self.team_notice(event, session["id"], waiting=metadata.get("request_id") in pending_requests)
                     continue
@@ -892,8 +905,11 @@ class ChatLog(VerticalScroll):
         if live_turn_id:
             self.begin_turn(live_turn_id)
 
+    def has_tool_origin(self, event_id: int) -> bool:
+        return any(block.get("origin_event_id") == event_id for block in self._tool_blocks.values())
+
     def transcript_call_id(self, turn_id: str, call_id: str) -> str:
-        if self.private_teammate and turn_id and call_id:
+        if self.inspector_sender and turn_id and call_id:
             return f"{turn_id}:{call_id}"
         return call_id
 
@@ -929,7 +945,7 @@ class ChatLog(VerticalScroll):
 
         if self._assistant_block is None:
             self._assistant_text = ""
-            sender = LEAD if self.team_enabled else "assistant"
+            sender = self.inspector_sender or "assistant"
             self._assistant_block = self._add_assistant_block("", created_at=created_at, sender=sender)
 
         self._assistant_text += delta
@@ -2059,7 +2075,7 @@ class ChatLog(VerticalScroll):
         """Mount an assistant response with its compact Copy footer."""
         block = AssistantBubble(
             text, sender=sender, timestamp=timestamp_text(created_at), team_color=team_color,
-            team_mentions=team_color is not None or sender == LEAD or self.private_teammate,
+            team_mentions=team_color is not None or sender == LEAD or bool(self.inspector_sender),
         )
         self._mount_message(block)
         self._scroll_to_end()

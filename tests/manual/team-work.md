@@ -18,8 +18,8 @@ python -m cli.main --workspace . --session $teamSession
 
 Use Act. Enter each prompt separately in the main composer unless directed
 to the Inspector. Let the previous tool finish first. The **Team** drawer
-shows execution, unread counts and recovery health. Click a teammate to see
-its private Inspector. The main transcript is the public message board.
+shows execution, unread counts and recovery health. Click Lead or a teammate
+to see their private Inspector. The main transcript is the public message board.
 Hover a directed message to see each recipient's delivery state. Expand
 tool results to see the JSON. To check the registry at **any** step,
 send this to Lead when Lead is idle.
@@ -28,7 +28,8 @@ send this to Lead when Lead is idle.
 Call TaskList once. Print the returned id, subject, owner, status, blockedBy and unresolvedBlockers for every row, verbatim. Do nothing else. Do not contact teammates.
 ```
 
-Use the actual tool result as evidence. A private final reply can leave a
+Open Lead's Inspector and expand TaskList to check the actual result.
+A private final reply can leave a
 task in progress. A status of Idle means the native run ended. It says
 nothing about completion of shared work. A missing call, wrong argument,
 refusal to try an invalid call or invented prose summary is a model issue.

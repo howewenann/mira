@@ -33,7 +33,9 @@ LEADER_RULES = (
     "You are Lead, leading a collaborative team. Recruitment immediately starts the assignment. "
     "Give each teammate useful work and specify what to report and to whom. Use send_message for follow-up. "
     "Avoid repeating existing assignments. If waiting for results, end the turn with exactly WAITING. "
-    "Directed reports can wake you. Team events are not human requests. Use the reports to answer the user. "
+    "Directed reports can wake you. Team events are not human requests. Your ordinary responses are private. "
+    "Use send_message with recipient everyone to publish your answers and updates to the user. "
+    "Use named recipients for messages that teammates need to act on. "
     "After answering, reply exactly NO_UPDATE to routine events unless there is a substantive update."
 )
 COLLAB = (

@@ -9,11 +9,15 @@ from typing import TYPE_CHECKING, Any
 from textual.css.query import NoMatches
 from textual.widgets import ListView
 
-from mira.api import RuntimeEvent
+from mira.api import (
+    ApprovalRequest, ArtifactReviewRequest, AskUserRequest, FrontendEvent, MCPElicitationRequest,
+    MessageEvent, RuntimeEvent, ToolEvent,
+)
 from mira.teams import LEAD
+from ui.shared.adapter import RendererAdapter
 from ui.textual.widgets import AutocompleteInput, ChatLog, Inspector, PromptBox, SubagentsPanel
-from ui.textual.widgets.team import TeamActivity, TeamRoster, TeamRosterItem, TeammateSelected
-from ui.textual.widgets.workspace import Workspace
+from ui.textual.widgets.team import TeamActivity, TeamNotice, TeamRoster, TeamRosterItem, TeammateSelected, split_team_history
+from ui.textual.widgets.teammate_inspection import LeadTranscript, TeammatePrompts
 
 if TYPE_CHECKING:
     from ui.textual.app import MiraApp
@@ -23,6 +27,129 @@ class TeamUI:
     def __init__(self, app: MiraApp) -> None:
         self.app = app
         self.toggling = False
+        self.enabled = False
+        self.turn_id = ""
+        self.recovery_notice: TeamNotice | None = None
+        self._background_streams: dict[tuple[str, str], int] = {}
+        self._background_drafts: dict[tuple[str, str], dict[tuple[str, str], ToolEvent]] = {}
+
+    def observe_background(self, event: FrontendEvent) -> None:
+        """Keep only what a session snapshot lacks when switching conversations mid-wake."""
+        key = event.session_id, event.turn_id
+        if isinstance(event, RuntimeEvent) and event.kind == "session":
+            if event.state == "turn_started" and (event.detail or {}).get("team_background"):
+                self._background_streams[key] = 0
+                self._background_drafts[key] = {}
+            elif event.state in {"ready", "closed"}:
+                self._background_streams.pop(key, None)
+                self._background_drafts.pop(key, None)
+        elif key in self._background_streams:
+            if isinstance(event, MessageEvent):
+                if event.phase in {"reasoning", "content"}:
+                    self._background_streams[key] = event.event_id
+                elif event.phase in {"end", "discard_reasoning"}:
+                    self._background_streams[key] = 0
+            elif isinstance(event, ToolEvent):
+                drafts = self._background_drafts[key]
+                if event.phase == "arguments_delta":
+                    drafts[event.name, event.tool_call_id] = event
+                else:
+                    drafts.pop((event.name, event.tool_call_id), None)
+                    drafts.pop((event.name, ""), None)
+                if event.phase in {"arguments_delta", "start", "recovered_start"}:
+                    self._background_streams[key] = 0
+
+    def session_state_changed(self, event: RuntimeEvent) -> None:
+        if not self.enabled:
+            return
+        if event.state == "turn_started":
+            self.turn_id = event.turn_id
+            self.recovery_changed("none")
+        elif event.state == "ready":
+            self.turn_id = ""
+
+    @property
+    def lead(self) -> LeadTranscript:
+        return self.app.query_one(LeadTranscript)
+
+    @property
+    def execution_log(self) -> ChatLog:
+        return self.lead.transcript if self.enabled else self.app.query_one("#chat-log", ChatLog)
+
+    @property
+    def subagents(self) -> SubagentsPanel:
+        return self.lead.subagents if self.enabled else self.app.query_one(SubagentsPanel)
+
+    def history_panel(self, origin_event_id: int) -> SubagentsPanel:
+        """A historical tool keeps its own panel even after a mode transition."""
+        if self.lead.transcript.has_tool_origin(origin_event_id):
+            return self.lead.subagents
+        return self.app.query_one(SubagentsPanel)
+
+    @property
+    def inspector_active(self) -> bool:
+        return self.enabled and self.app.query_one(Inspector).display
+
+    async def interact(self, request, respond):
+        """Keep the original foreground request alive independently of Inspector selection."""
+        if not self.enabled or not isinstance(request, (
+            ApprovalRequest, AskUserRequest, MCPElicitationRequest, ArtifactReviewRequest,
+        )):
+            return await respond(request)
+        session = self.app.core_session
+        with session.lead_request_notice(request):
+            if isinstance(request, ArtifactReviewRequest):
+                return await respond(request)
+            self.app.waiting_finished()
+            surface = TeammatePrompts(self.lead.panel, self.lead.transcript, self.app.session)
+            return await RendererAdapter(surface).request(request)
+
+    def submit_lead(self, owner, event: PromptBox.Submitted) -> None:
+        text = event.value.strip()
+        if not text or owner is not self.app.core_session or not owner.team_enabled:
+            return
+        command = text.split(maxsplit=1)[0].casefold()
+        if command in {"/continue", "/recover"}:
+            if text.casefold() != command:
+                self.app.notify(f"Enter {command} without arguments.", severity="warning")
+                return
+            pending = owner.pending_recovery
+            if self.app.busy or pending == "none" or (pending == "abandon" and command == "/continue"):
+                self.app.notify("Lead has no available recovery action.", severity="warning")
+                return
+            event.prompt.value = ""
+            self.app._start_recovery(command, restore_request=command == "/continue" and pending == "interaction")
+        elif owner.steer(event.value):
+            event.prompt.value = ""
+
+    def recovery_changed(self, pending: str) -> None:
+        if self.recovery_notice is not None:
+            self.recovery_notice.remove()
+            self.recovery_notice = None
+        if self.enabled and pending != "none":
+            self.recovery_notice = TeamNotice(self.app.core_session.id, LEAD)
+            message = "Lead has a saved request." if pending == "interaction" else "Lead's execution was interrupted."
+            self.recovery_notice.update(message + " Open the Inspector to recover.")
+            board = self.app.query_one("#chat-log", ChatLog)
+            board.mount(self.recovery_notice)
+            if board.follow_tail:
+                self.recovery_notice.call_after_refresh(self.recovery_notice.scroll_visible, animate=False)
+        if self.enabled:
+            self.app.query_one(Inspector).refresh_teammate()
+
+    def stop_lead(self) -> bool:
+        if not self.enabled or not self.app.busy:
+            return False
+        if self.lead.panel.active or self.app._pending_artifact_review is not None:
+            self.app._cancel_turn()
+        elif self.turn_id:
+            inspector = self.app.query_one(Inspector)
+            if not inspector.display or not inspector.team_view.lead:
+                self.open_teammate_inspector(TeammateSelected(self.app.core_session.id, LEAD))
+            inspector.confirm_teammate_stop()
+        else:
+            return False
+        return True
 
     def address(self, event: PromptBox.Submitted) -> bool:
         prompt = event.prompt
@@ -35,7 +162,7 @@ class TeamUI:
             prompt.value = ""
             self.app._record_prompt_history(event.value.strip())
             if operation is not None:
-                self.app.query_one(SubagentsPanel).prepare_turn()
+                self.subagents.prepare_turn()
                 self.app.busy = True
                 self.app._main_stream_active = False
                 self.app._set_status(state="running")
@@ -85,20 +212,42 @@ class TeamUI:
                     self.app.action_focus_prompt()
 
     def restore_transcript(self, chat: ChatLog, team: Mapping[str, Any]) -> None:
-        self.refresh(team)
+        self.turn_id = self.app._team_background_turn
+        self.recovery_notice = None
+        lead = self.lead
+        lead.transcript.clear_log()
+        lead.subagents.reset()
+        lead.transcript.subagent_runs_provider = chat.subagent_runs_provider
+        public, private = split_team_history(self.app.session.get("events", ()))
         pending = frozenset(team.get("pending_requests", ()))
-        chat.restore_session(self.app.session, team_board=team.get("board", ()), pending_requests=pending)
+        self.refresh(team)
+        chat.restore_session({**self.app.session, "events": public}, team_board=team.get("board", ()),
+                             pending_requests=pending)
+        if private or self.turn_id:
+            lead.mount_controls()
+            key = self.app.session["id"], self.turn_id
+            lead.transcript.restore_session(
+                {**self.app.session, "events": private}, live_turn_id=self.turn_id,
+                stream_event_id=self._background_streams.get(key, 0),
+                cancel_steering=self.app._steering_cancel_action,
+            )
+            for draft in self._background_drafts.get(key, {}).values():
+                call_id = lead.transcript.transcript_call_id(draft.turn_id, draft.tool_call_id)
+                lead.transcript.tool_call_delta(draft.name, draft.arguments, call_id=call_id)
+                lead.transcript.retain_frontend_event(draft)
 
     def refresh(self, team: Mapping[str, Any] | None = None) -> None:
         if team is None:
             team = self.app.core_session.team_snapshot(include_board=False)
         enabled = bool(team.get("enabled"))
+        self.enabled = enabled
         members = (*team["members"], *team.get("recruiting", ())) if enabled else ()
-        chat = self.app.query_one(ChatLog)
+        chat = self.app.query_one("#chat-log", ChatLog)
         roster = ()
         if enabled:
+            self.lead.mount_controls()
             lead = team["lead"]
-            if lead["status"] == "running" and chat.activity_is_waiting:
+            if lead["status"] == "running" and self.lead.transcript.activity_is_waiting:
                 lead = {**lead, "status": "waiting"}
             roster = (lead, *members)
         self.app.query_one(TeamRoster).reconcile(roster, owner_id=self.app.core_session.id if self.app.core_session else "")
@@ -112,7 +261,7 @@ class TeamUI:
     def team_changed(self, event: RuntimeEvent) -> None:
         if self.app.core_session is None or event.session_id != self.app.core_session.id:
             return
-        chat = self.app.query_one(ChatLog)
+        chat = self.app.query_one("#chat-log", ChatLog)
         if event.state == "published":
             entry = self.app.core_session.team_public_message(event.detail["sequence"])
             if entry is not None and entry["id"] == event.detail["message_id"]:
@@ -132,7 +281,8 @@ class TeamUI:
                 if entry := self.app.core_session.team_public_message(sequence):
                     chat.update_team_delivery(entry)
         if event.state in {"enabled", "disbanded"}:
-            chat.system_message(event.detail["text"], kind="info", created_at=event.detail["created_at"])
+            chat.team_mode_notice(event.detail, self.app.core_session.id)
+            self.app.query_one(SubagentsPanel).reset()
         if event.state == "disbanded":
             for entry in self.app.core_session.team_snapshot()["board"]:
                 chat.update_team_delivery(entry)
@@ -143,11 +293,7 @@ class TeamUI:
     def select_teammate(self, event: ListView.Selected) -> None:
         if isinstance(event.item, TeamRosterItem):
             event.stop()
-            if event.item.member_id == LEAD:
-                if self.app.core_session is not None and self.app.core_session.id == event.item.owner_id:
-                    self.app.query_one(Workspace).activate("chat")
-            else:
-                self.open_teammate_inspector(TeammateSelected(event.item.owner_id, event.item.member_id))
+            self.open_teammate_inspector(TeammateSelected(event.item.owner_id, event.item.member_id))
 
     def open_teammate_inspector(self, event: TeammateSelected) -> None:
         event.stop()

@@ -467,6 +467,19 @@ class FrontendContractTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ArchitectureTests(unittest.TestCase):
+    def test_textual_team_views_use_the_public_session_boundary(self) -> None:
+        for relative in ("adapter.py", "app.py", "teams.py", "widgets/team.py",
+                         "widgets/inspector.py", "widgets/teammate_inspection.py", "widgets/chat_log.py"):
+            path = ROOT / "ui" / "textual" / relative
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom):
+                    self.assertFalse((node.module or "").startswith("agent.teams"), relative)
+                elif isinstance(node, ast.Import):
+                    self.assertFalse(any(alias.name.startswith("agent.teams") for alias in node.names), relative)
+                elif isinstance(node, ast.Attribute):
+                    self.assertNotEqual(node.attr, "_team", relative)
+
     def test_core_packages_do_not_import_ui(self) -> None:
         offenders: list[str] = []
         for package in ("agent", "core"):

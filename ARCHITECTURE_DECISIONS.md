@@ -1218,12 +1218,27 @@ for each resolved member. The entry retains the submitted text for display.
 The inboxes deliver its body with trusted human provenance. Human `@everyone`
 expands to the current roster. Agent announcements stay on the board.
 
-Textual projects the board inside Lead's existing transcript and uses the same
-left drawer for the roster. Core emits session-owned notifications after
-publication and delivery changes. New transcript references carry durable board
-IDs. On replay, older entries without references merge by time and board order.
-The presentation layer buffers possible coordination sentinels at the start of
-a team Act response and retains the original checkpointed content.
+During Team mode, Chat shows human submissions, public notices and messages
+from the board. Lead uses `send_message` to publish answers to `everyone`.
+Directed mail retains its normal delivery semantics. No assistant stream or
+final reply creates a publication. Core emits session-owned notifications
+after publication and delivery changes. Transcript references carry durable
+board IDs. Older entries without references merge by time and board order.
+
+[TeamUI](ui/textual/teams.py) selects the execution log independently of the
+visible tab. Lead is still the main session. Its existing renderer targets a
+retained [ChatLog](ui/textual/widgets/chat_log.py) in the shared Inspector.
+Switching members or closing the tab preserves the live stream, tool drafts,
+activity disclosures and prompt panel. The original frontend request waits
+for the answer. Only a status notice is public. Lead controls use the main
+session's steering, cancellation and checkpoint operations. A saved Team
+request can be restored with `/continue` or abandoned with `/recover` there.
+
+Replay partitions the existing session events at `team_mode` notices and
+uses tagged coordination turns for older Lead output. Ordinary conversation
+stays in Chat. The disband notice opens Lead history after the roster closes.
+Only transient stream identity and unpublished argument drafts need to
+survive switching away from a running background conversation in memory.
 
 Lead and recruited teammates appear in the existing `@` completion list.
 A leading bare address matches the team case-insensitively. A quoted or

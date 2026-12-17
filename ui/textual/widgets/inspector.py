@@ -21,7 +21,8 @@ from mira.api import (
 )
 from ui.textual.widgets.chat_log import ChatLog, DEFAULT_TOOL_OUTPUT_CHARS
 from ui.textual.widgets.prompt_box import PromptBox
-from ui.textual.widgets.teammate_inspection import TeammateInspector
+from ui.textual.widgets.prompt_panel import PromptPanel
+from ui.textual.widgets.teammate_inspection import LeadTranscript, TeammateInspector
 
 
 class Inspector(Vertical):
@@ -68,11 +69,16 @@ class Inspector(Vertical):
             id="inspector-log",
             classes="inspection-transcript",
         )
+        yield LeadTranscript(self.tool_output_chars)
 
     @property
     def focus_target(self) -> PromptBox | ChatLog:
         prompt = self._prompt
-        return prompt if prompt is not None and not prompt.disabled else self.query_one(ChatLog)
+        return prompt if prompt is not None and not prompt.disabled else self.transcript
+
+    @property
+    def transcript(self) -> ChatLog:
+        return self.query_one("#lead-log" if self.team_view.lead else "#inspector-log", ChatLog)
 
     def _set_prompt(self, steerable: bool, *, clear: bool = False, recovery: str = "none") -> None:
         available = steerable or recovery != "none"
@@ -92,7 +98,7 @@ class Inspector(Vertical):
         prompt.disabled = not available
 
     def refresh_steering(self) -> None:
-        if self.teammate is not None:
+        if self.team_view.lead or self.teammate is not None:
             self.refresh_teammate()
             return
         if self.inspection_id:
@@ -102,7 +108,7 @@ class Inspector(Vertical):
     @on(PromptBox.Submitted, "#inspector-steer")
     def submit_steering(self, event: PromptBox.Submitted) -> None:
         event.stop()
-        if self.teammate is not None:
+        if self.team_view.lead or self.teammate is not None:
             self.team_view.submit(event)
             return
         if (self._steer is not None and self.inspection_id
@@ -201,8 +207,8 @@ class Inspector(Vertical):
         widget = event.widget
         if (widget is not None and not isinstance(widget, Button)
                 and self._prompt not in (widget, *widget.ancestors)
-                and self.team_view.panel not in (widget, *widget.ancestors)):
-            self.query_one("#inspector-log", ChatLog).focus()
+                and not any(isinstance(parent, PromptPanel) for parent in (widget, *widget.ancestors))):
+            self.transcript.focus()
 
     @on(Button.Pressed, "#inspector-close")
     def close_pressed(self, event: Button.Pressed) -> None:

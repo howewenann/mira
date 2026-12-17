@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager
 from copy import deepcopy
 from functools import partial
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from agent.teams.delivery import TeamDelivery
 from agent.teams.registry import LEAD, Teammate
+from core.interface.requests import ApprovalRequest, SessionRequest
 from core.interface.teams import TeammateInspection, TeammateRequest
 from session.store import SessionStore
 
@@ -50,11 +53,37 @@ def team_snapshot(owner: MiraSession, *, include_board: bool = True) -> dict[str
             "pending_requests": team_pending_requests(owner) if include_board else ()}
 
 
+@contextmanager
+def lead_request_notice(owner: MiraSession, request: SessionRequest):
+    """Publish only the status of a Lead interaction. Its frontend still owns the answer."""
+    delivery = owner._team.lead
+    if (not owner.team_enabled or request.session_id != owner.id or delivery.lead_request_id
+            or request.turn_id != owner.mode.get("turn_id")):
+        raise RuntimeError("The Lead interaction has no active owner.")
+    request_id = delivery.lead_request_id = uuid4().hex
+    content = "approval" if isinstance(request, ApprovalRequest) else "your input"
+    notice = None
+    answered = False
+    try:
+        notice = delivery.public_notice(LEAD, f"{LEAD} requested {content}.", request_id=request_id,
+                                        waiting=f"{LEAD} is waiting for {content}.")
+        yield
+        answered = True
+    finally:
+        delivery.lead_request_id = None
+        if notice is not None:
+            delivery.settle_request(notice["id"], request_id, None, answered)
+
+
 def team_pending_requests(owner: MiraSession) -> tuple[str, ...]:
     local = owner._team.local
-    if not owner.team_enabled or local is None:
+    if not owner.team_enabled:
         return ()
-    return tuple(
+    lead = owner._team.lead.lead_request_id
+    requests = (lead,) if lead else ()
+    if local is None:
+        return requests
+    return requests + tuple(
         pending.id for member in local.recruited_members()
         if (child := local.session(member)) is not None and (pending := child.frontend.pending) is not None
     )

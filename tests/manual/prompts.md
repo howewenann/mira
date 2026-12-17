@@ -2403,6 +2403,52 @@ the original visual reference and comparison.
 For shared tasks, competing claims, recovery mail, restart and graceful
 shutdown, follow [Shared work acceptance with LM Studio](team-work.md).
 
+### Lead Inspector and message board
+
+Use a disposable workspace configured with a tool-capable Main model.
+Leave approval enabled for `write_file`. From the checkout, set `$scratch`
+to that workspace and keep the PowerShell window open for restart.
+
+```powershell
+conda activate mira
+$teamSession = 'lead-inspector-' + [guid]::NewGuid().ToString('N')
+python -m cli.main --workspace $scratch --session $teamSession
+```
+
+1. **Ordinary Chat.** Send `Use ls on / once and summarize the top-level entries.`
+   Check the tool call, result, activity disclosure, reply and any reasoning
+   supplied by the model in Chat.
+2. **Board.** Enter `/team`, then send
+   `Recruit Ada and Bo. Have each list / once with ls and send one finding to Lead using send_message. When both report, publish one summary with send_message to everyone. End with the private reply PRIVATE-DONE.`
+   The earlier ordinary turn stays above the enable notice. Below it, expect
+   human input, public notices, the two reports and one published summary.
+   Confirm sender colours, recipients, timestamps and delivery tooltips.
+   No private reply, reasoning, tools, activity bar, WAITING or NO_UPDATE
+   should appear in the team portion of Chat.
+3. **Live inspection.** Click Lead during recruitment, expand Activity and
+   a tool, then switch to Ada, Bo and back. Close the Inspector and reopen
+   Lead. Check the same tool entries, elapsed time, streamed output and
+   any reasoning. Each agent's private work appears only in its Inspector.
+4. **Approval and steering.** Once idle, send
+   `Lead, use write_file yourself to create /lead-check.txt containing BLUE. Wait for approval. Publish completion to everyone.`
+   Click the public approval notice. Inspect the proposed content privately.
+   While approval waits, steer Lead with `Also mention BLUE in the update.`
+   Withdraw the steering receipt before delivery. Switch to Bo and back,
+   close and reopen Lead, then approve once. Verify the file and the settled
+   notice. The controls, steering receipt and tool result stay private.
+5. **Stop and recovery.** Send
+   `@Ada Use ask_user to ask me to choose Red or Blue and wait for my answer.`
+   Leave Ada waiting. Send `Lead, draft 100 numbered test cases privately without tools.`
+   Focus Lead's Inspector during generation, press `Alt+Q` and confirm. Ada's
+   question must still accept an answer. In Lead, use `/continue` if offered
+   to resume, or `/recover` to abandon unfinished work. Answer Ada separately.
+6. **Reopen and disband.** Once idle, quit and repeat the launch command
+   with the same variables. Verify the same ordered board messages and
+   settled notices, then inspect all three private histories. Ask Lead to
+   request shutdown from Ada and Bo. Once acknowledged, enter `/team`.
+   Click the disband notice to inspect Lead history. Repeat step 1 and
+   verify that ordinary activity and the answer appear in Chat again.
+
 ### Native checkpoint abandonment
 
 - In a scratch session, send `Use ask_user to ask me whether to proceed, with
@@ -2442,8 +2488,9 @@ python -m cli.main --workspace . --session team-acceptance
    `is_valid_age(value)` function. Ask Reviewer to finish an initial
    ready-only turn, then review Developer's direct message. Ask Developer to
    send the implementation to Reviewer, and Reviewer to report the verdict to
-   Lead. Expect separate execution and health rows, an idle Reviewer waking on
-   the same private transcript, and a substantive Lead answer. Check that each
+   Lead. Ask Lead to publish the verdict to everyone using `send_message`.
+   Expect separate execution and health rows, an idle Reviewer waking on
+   the same private transcript, and one published Lead answer. Check that each
    sender's board label matches their roster colour and all @mentions use blue.
    Private natural replies should appear only in the corresponding Inspector.
 3. While teammates are working, submit

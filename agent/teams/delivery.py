@@ -73,6 +73,7 @@ class TeamDelivery:
         self._waiting = False
         self._notices: list[dict] = []
         self._main_execution: dict = {}
+        self.lead_request_id: str | None = None
         self._archived_members: list[dict] = []
         self._armed = True
         self._main_stopped = False
@@ -188,17 +189,19 @@ class TeamDelivery:
             self.emit("notice", stored.copy())
         return stored
 
-    def settle_request(self, event_id: int, request_id: str, member: Teammate, answered: bool) -> None:
+    def settle_request(self, event_id: int, request_id: str, member: Teammate | None, answered: bool) -> None:
+        member_id = member.id if member else LEAD
+        name = member.name if member else LEAD
         # Saving normalizes the transcript and replaces the appended event.
         for event in self.main.record["events"]:
             if event["id"] != event_id:
                 continue
             metadata = event.get("metadata", {})
-            if (metadata.get("request_id") != request_id or metadata.get("team_member_id") != member.id
+            if (metadata.get("request_id") != request_id or metadata.get("team_member_id") != member_id
                     or "waiting" not in metadata):
                 return
             status = "answered" if answered else "closed"
-            event["text"] = f"{member.name}'s request was {status}."
+            event["text"] = f"{name}'s request was {status}."
             event["metadata"] = {key: value for key, value in metadata.items() if key != "waiting"}
             with suppress(OSError):
                 self.main.store.save(self.main.record)
@@ -224,7 +227,7 @@ class TeamDelivery:
         text = ("Team mode enabled." if enabled else
                 "Team disbanded. Undelivered messages discarded. Public history retained.")
         event = self.record_public({"type": "info", "text": text, "metadata": {"team_mode": enabled}})
-        self.emit("enabled" if enabled else "disbanded", {"text": text, "created_at": event["created_at"]})
+        self.emit("enabled" if enabled else "disbanded", event.copy())
 
     def _snapshot(self, *, disband: bool = False) -> dict:
         snapshot = {
@@ -341,8 +344,8 @@ class TeamDelivery:
         self.mail.bind_invocation(key, session.mode["turn_id"])
         if key == LEAD:
             self._cancel_main_timer()
-        else:
-            self.emit("member_changed", {"member_id": key})
+        # The Inspector may already be open when this turn becomes steerable.
+        self.emit("member_changed", {"member_id": key})
         self._dispatch(key)
 
     def turn_started(self, session: MiraSession, *, automatic: bool) -> None:

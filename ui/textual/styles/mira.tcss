@@ -618,7 +618,7 @@ MCPPanelScreen {
     tint: transparent;
 }
 
-#inspector-log {
+#inspector-log, #lead-log {
     width: 1fr;
     height: 1fr;
     padding: 0 1;

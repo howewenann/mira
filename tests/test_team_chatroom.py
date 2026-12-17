@@ -15,6 +15,7 @@ from textual.worker import WorkerState
 from config.settings import set_tool_always_allow
 from agent.middleware.file_references import local_file_references
 from core.execution.recovery import interrupted_tool_warning
+from core.interface import FrontendEmitter
 from core.interface.events import RuntimeEvent
 from core.interface.requests import MCPElicitationRequest
 from session.context import append_event
@@ -26,7 +27,7 @@ from tests.test_team_communication import ManualTimer, bounded, send
 from tests.test_textual_app import renderable_plain, wait_until
 from ui.textual.adapter import TextualFrontend
 from ui.textual.app import MiraApp
-from ui.textual.widgets import ChatLog, PromptBox, PromptPanel
+from ui.textual.widgets import ChatLog, PromptBox, PromptPanel, SubagentsPanel
 from ui.textual.widgets.autocomplete_input import AutocompleteInput, completion_fragment
 from ui.textual.widgets.inspector import Inspector
 from ui.textual.widgets.team import TEAM_PALETTE, TeamActivity, TeamNotice, TeamRoster, TeamRosterItem
@@ -140,8 +141,9 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
         await pilot.pause()
         await pilot.click(row.label)
         inspector = app.query_one(Inspector)
-        await self.until(lambda: inspector.display and inspector.teammate
-                         and inspector.teammate.member_id == member_id and inspector.focus_target.has_focus)
+        await self.until(lambda: inspector.display and inspector.focus_target.has_focus and (
+            inspector.team_view.lead if member_id == "Lead" else
+            inspector.teammate and inspector.teammate.member_id == member_id))
         return inspector
 
     async def choose_private(self, inspector, pilot, index):
@@ -177,6 +179,241 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
     def reasoning(log):
         return [renderable_plain(detail.source) for detail in log._activity_details.values()
                 if detail.category == "Thinking"]
+
+    async def test_lead_stream_and_activity_survive_switching_and_closing(self):
+        async def script(messages):
+            if inputs(messages)[0].startswith("Your name is Developer"):
+                return answer("Private teammate answer")
+            if "hire" not in results(messages):
+                return answer("", recruit("Developer", "hire"))
+            return answer("Private Lead answer")
+
+        app, main = await self.launch(script)
+        async with app.run_test(size=(146, 44)) as pilot:
+            await self.submit(app, pilot, "/team")
+            await self.submit(app, pilot, "Recruit")
+            await self.until(lambda: not app.busy and main.team_snapshot()["members"][0]["status"] == "idle")
+            member, = main.team_snapshot()["members"]
+            board = app.query_one("#chat-log", ChatLog)
+            emitter = FrontendEmitter(app.application.frontend, session_id=main.id, turn_id="live")
+            emitter.session_state("turn_started")
+            emitter.reasoning_delta("Private rea")
+            inspector = await self.open_member(app, pilot, "Lead")
+            log = inspector.transcript
+            turn = log._activity_turn
+            self.assertIn("Private Lead answer", [renderable_plain(w) for w in log.query(".assistant")])
+            await self.open_member(app, pilot, member["id"])
+            self.assertIsNot(inspector.transcript, log)
+            emitter.reasoning_delta("soning")
+            emitter.tool_call_delta("read_file", '{"file_path":"/pri', call_id="read")
+            await self.open_member(app, pilot, "Lead")
+            self.assertIs(inspector.transcript, log)
+            self.assertEqual(self.reasoning(log), ["Private reasoning"])
+            draft = log._tool_blocks["id:live:read"]
+            self.assertTrue(draft["draft"])
+            detail = log._activity_details[draft["widget"]]
+            detail.collapsed = False
+            inspector.post_message(Inspector.Closed())
+            await self.until(lambda: not inspector.display)
+            emitter.tool_call("read_file", {"file_path": "/private"}, call_id="read")
+            emitter.tool_result("read_file", "private output", call_id="read", duration_ms=42)
+            emitter.text_delta("Partial")
+            await self.open_member(app, pilot, "Lead")
+            self.assertIs(log._activity_turn, turn)
+            self.assertFalse(detail.collapsed)
+            self.assertIs(log._tool_blocks["id:live:read"], draft)
+            self.assertEqual((draft["result"], draft["duration_ms"]), ("private output", 42))
+            self.assertEqual(log._assistant_text, "Partial")
+            await self.open_member(app, pilot, member["id"])
+            emitter.text_delta(" response")
+            emitter.model_stream_finished()
+            app.finish_turn()
+            await self.open_member(app, pilot, "Lead")
+            self.assertEqual(turn.state, "completed")
+            self.assertIsNotNone(turn.duration_ms)
+            self.assertEqual(sum(renderable_plain(w) == "Partial response" for w in log.query(".assistant")), 1)
+            # A new provider turn can reuse an ID without replacing the first result.
+            next_turn = FrontendEmitter(app.application.frontend, session_id=main.id, turn_id="next")
+            next_turn.session_state("turn_started")
+            next_turn.tool_call("read_file", {"file_path": "/other"}, call_id="read")
+            next_turn.tool_result("read_file", "other output", call_id="read")
+            app.finish_turn()
+            self.assertEqual(log._tool_blocks["id:next:read"]["result"], "other output")
+            self.assertEqual(draft["result"], "private output")
+            self.assertFalse(board._tool_blocks or board._turns or board.query(".activity-summary"))
+            self.assertFalse(board.query(".assistant"))
+
+    async def test_lead_subagents_and_rubric_stay_in_the_inspector(self):
+        async def script(messages):
+            return answer("Done")
+
+        app, main = await self.launch(script)
+        async with app.run_test(size=(140, 43)) as pilot:
+            await self.submit(app, pilot, "/team")
+            await self.until(lambda: main.team_enabled and not app.team_ui.toggling)
+            board = app.query_one("#chat-log", ChatLog)
+            app.start_subagent_live()
+            app.subagent_started("general-purpose", "Private delegation")
+            inspector = await self.open_member(app, pilot, "Lead")
+            self.assertTrue(inspector.query_one(SubagentsPanel).has_running_subagents())
+            self.assertFalse(app.query_one(SubagentsPanel).has_running_subagents())
+            app.subagent_finished("general-purpose", "Private result")
+            app.stop_subagent_live()
+            app.rubric_evaluation_finished({
+                "grading_run_id": "private", "iteration": 0, "result": "passed", "criteria": [],
+            }, 1)
+            await pilot.pause()
+            self.assertEqual(len(inspector.transcript.query(".rubric-inspect")), 2)
+            self.assertFalse(board.query(".rubric-inspect") or board.query(".delegation"))
+
+    async def test_lead_approval_notice_steering_replay_and_disband_history(self):
+        async def script(messages):
+            tools = results(messages)
+            if "write" not in tools:
+                return AIMessage(content=[{"type": "reasoning", "reasoning": "PRIVATE LEAD REASONING"}],
+                                 tool_calls=[{"name": "write_file", "id": "write",
+                                              "args": {"file_path": "/lead.txt", "content": "PRIVATE BODY"}}])
+            if "publish" not in tools:
+                return answer("", send("everyone", "Published once", "publish"))
+            return answer("PRIVATE LEAD FINAL")
+
+        app, main = await self.launch(script)
+        async with app.run_test(size=(146, 44)) as pilot:
+            await self.submit(app, pilot, "/team")
+            await self.submit(app, pilot, "Write and publish")
+            board = app.query_one("#chat-log", ChatLog)
+            panel = app.team_ui.lead.panel
+            await self.until(lambda: panel.active and bool(panel.query("#prompt-choice-0")))
+            notice, = board.query(TeamNotice)
+            self.assertEqual(renderable_plain(notice), "Lead is waiting for approval.")
+            request, = main.team_pending_requests()
+            self.assertFalse(app.query_one("#prompt-panel", PromptPanel).active)
+            await pilot.click(notice)
+            inspector = app.query_one(Inspector)
+            await self.until(lambda: inspector.display and inspector.team_view.lead)
+            log = inspector.transcript
+            self.assertEqual(self.reasoning(log), ["PRIVATE LEAD REASONING"])
+            self.assertTrue(log.activity_is_waiting)
+            self.assertTrue(panel.is_on_screen)
+            await self.submit_inspector(inspector, pilot, "PRIVATE STEER")
+            await self.until(lambda: bool(log._steering_blocks))
+            receipt, = log._steering_blocks.values()
+            await self.press_button(pilot, receipt.query_one(Button))
+            await self.until(lambda: "cancelled" in receipt.border_title)
+            inspector.post_message(Inspector.Closed())
+            await self.until(lambda: not inspector.display)
+            self.assertEqual(main.team_pending_requests(), (request,))
+            await self.open_member(app, pilot, "Lead")
+            await self.press_button(pilot, panel.query_one("#prompt-choice-0"))
+            await self.until(lambda: not app.busy)
+            self.assertEqual((app.application.workspace / "lead.txt").read_text(), "PRIVATE BODY")
+            self.assertEqual(renderable_plain(notice), "Lead's request was answered.")
+            self.assertFalse(main.team_pending_requests())
+            self.assertTrue(any(block["name"] == "write_file" and block["terminal"]
+                                for block in log._tool_blocks.values()))
+            entry, = main.team_snapshot()["board"]
+            self.assertEqual(entry["content"], "Published once")
+            await main.close()
+            reopened = await app.application.open_session(main.id)
+            app._activate_core_session(reopened)
+            await pilot.pause()
+            await self.open_member(app, pilot, "Lead")
+            self.assertEqual(self.reasoning(log), ["PRIVATE LEAD REASONING"])
+            self.assertEqual(len(log._steering_blocks), 1)
+            self.assertEqual(len(log._tool_blocks), 2)
+            self.assertEqual([renderable_plain(w) for w in log.query(".assistant")], ["PRIVATE LEAD FINAL"])
+            self.assertEqual([renderable_plain(w) for w in board.query(TeamNotice)], ["Lead's request was answered."])
+            await self.submit(app, pilot, "/team")
+            await self.until(lambda: not reopened.team_enabled)
+            await pilot.pause()
+            history = next(w for w in board.query(TeamNotice) if "Open Lead history" in renderable_plain(w))
+            await pilot.click(history)
+            await self.until(lambda: inspector.display and inspector.team_view.lead)
+            self.assertIs(inspector.focus_target, log)
+            self.assertFalse(board._turns or board._tool_blocks or board._steering_blocks)
+            self.assertEqual([w.team_message_id for w in self.bubbles(app)], [entry["id"]])
+            self.assertFalse(any("PRIVATE" in renderable_plain(w) for w in board.query(".message")))
+
+    async def test_cold_lead_interaction_restores_only_in_owning_inspector(self):
+        questions = []
+        answers = []
+
+        async def script(messages):
+            if "question" not in results(messages):
+                questions.append(inputs(messages)[0])
+                return answer("", {"name": "ask_user", "id": "question",
+                                   "args": {"question": "PRIVATE QUESTION", "options": ["Red", "Blue"]}})
+            answers.append(results(messages)["question"].content)
+            return answer("PRIVATE RESULT")
+
+        app, main = await self.launch(script)
+        async with app.run_test(size=(144, 42)) as pilot:
+            await self.submit(app, pilot, "/team")
+            await self.submit(app, pilot, "Ask once")
+            panel = app.team_ui.lead.panel
+            await self.until(lambda: panel.active)
+            request, = main.team_pending_requests()
+            turn = main.mode["turn_id"]
+            await self.open_member(app, pilot, "Lead")
+            await pilot.press("alt+q")
+            await self.until(lambda: not app.busy and main.pending_recovery == "interaction")
+            await main.close()
+            await app._load_session(main.id)
+            reopened = app.core_session
+            self.assertIsNot(reopened, main)
+            self.assertFalse(panel.active)
+            self.assertTrue(app.team_ui.recovery_notice)
+            inspector = await self.open_member(app, pilot, "Lead")
+            await self.submit_inspector(inspector, pilot, "/continue")
+            await self.until(lambda: panel.active and bool(panel.query("#prompt-choice-1")))
+            self.assertEqual(reopened.mode["turn_id"], turn)
+            self.assertNotIn(request, reopened.team_pending_requests())
+            self.assertEqual(renderable_plain(panel.query_one("#prompt-panel-message")), "PRIVATE QUESTION")
+            await self.press_button(pilot, panel.query_one("#prompt-choice-1"))
+            await self.until(lambda: not app.busy and reopened.pending_recovery == "none")
+            self.assertEqual(questions, ["Ask once"])
+            self.assertEqual(len(answers), 1)
+            self.assertIn("Blue", answers[0])
+            board = app.query_one("#chat-log", ChatLog)
+            self.assertFalse(any("PRIVATE" in renderable_plain(w) for w in board.query(".message")))
+            self.assertEqual([renderable_plain(w) for w in board.query(TeamNotice)],
+                             ["Lead's request was closed.", "Lead's request was answered."])
+
+    async def test_lead_inspector_stop_continue_and_abandon(self):
+        started = asyncio.Event()
+        hold = True
+
+        async def script(messages):
+            if hold:
+                started.set()
+                await asyncio.Future()
+            return answer("Private continuation")
+
+        app, main = await self.launch(script)
+        async with app.run_test(size=(140, 43)) as pilot:
+            await self.submit(app, pilot, "/team")
+            await self.until(lambda: main.team_enabled and not app.team_ui.toggling)
+            inspector = await self.open_member(app, pilot, "Lead")
+            for command in ("/continue", "/recover"):
+                started.clear()
+                hold = True
+                await self.submit(app, pilot, "Work")
+                await bounded(started.wait())
+                # An already selected Inspector also learns when steering opens.
+                self.assertIsInstance(inspector.focus_target, PromptBox)
+                inspector = await self.open_member(app, pilot, "Lead")
+                turn_id = main.mode["turn_id"]
+                await self.stop_teammate(inspector, pilot)
+                await self.until(lambda: not app.busy and main.pending_recovery == "incomplete")
+                self.assertTrue(app.team_ui.recovery_notice)
+                hold = False
+                await self.submit_inspector(inspector, pilot, command)
+                await self.until(lambda: not app.busy and main.pending_recovery == "none")
+                self.assertIsNone(app.team_ui.recovery_notice)
+                self.assertEqual(main.mode["turn_id"], turn_id)
+            self.assertEqual([renderable_plain(w) for w in inspector.transcript.query(".assistant")],
+                             ["Private continuation"])
+            self.assertFalse(app.query_one("#chat-log", ChatLog).query(".assistant"))
 
     async def test_private_inspector_routes_concurrent_approval_and_questions(self):
         developer_started = asyncio.Event()
@@ -270,9 +507,11 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
 
             # Lead can open and answer its own native request while both peer requests wait.
             await self.submit(app, pilot, "Ask Lead too")
-            main_panel = app.query_one("#prompt-panel", PromptPanel)
+            main_panel = app.team_ui.lead.panel
             await self.until(lambda: main_panel.active and bool(main_panel.query("#prompt-choice-0")))
-            self.assertEqual(len(main.team_pending_requests()), 2)
+            self.assertEqual(len(main.team_pending_requests()), 3)
+            self.assertFalse(app.query_one("#prompt-panel", PromptPanel).active)
+            await self.open_member(app, pilot, "Lead")
             await self.press_button(pilot, main_panel.query_one("#prompt-choice-0"))
             await self.until(lambda: not app.busy and "Lead" in seen)
             self.assertIn("Yes", str(results(seen["Lead"])["main-question"].content))
@@ -414,8 +653,9 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(main.team_snapshot()["members"]), 2)
             app.query_one(Workspace).activate("chat")
             await pilot.press("alt+q")
-            confirm = app.query_one("#prompt-panel", PromptPanel)
-            await self.until(lambda: confirm.active and bool(confirm.query("#prompt-choice-0")))
+            await self.until(lambda: inspector.team_view._stop_confirmation is not None
+                             and bool(inspector.team_view._stop_confirmation.query("#prompt-choice-0")))
+            self.assertTrue(inspector.team_view.lead)
             await pilot.press("y")
             await self.until(lambda: not app.busy)
             self.assertEqual(reviewer_session.frontend.pending.id, old_review.id)
@@ -462,10 +702,15 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             main._team.delivery.send(developer, developer.turn_id, "Lead", "Wake the owning Lead")
             clock.fire(5)
             await bounded(wake_started.wait())
+            emitter = FrontendEmitter(app.application.frontend, session_id=main.id, turn_id=main.team_background_turn)
+            emitter.tool_call_delta("ask_user", '{"question":"Owning Lead', call_id="background")
             await app._load_session(main.id)
             self.assertIs(app.core_session, main)
             self.assertTrue(app.busy)
             self.assertEqual(app._team_background_turn, main.team_background_turn)
+            draft_id = f"id:{main.team_background_turn}:background"
+            draft = app.team_ui.lead.transcript._tool_blocks[draft_id]
+            self.assertTrue(draft["draft"])
             self.assertTrue(app.query_one("#prompt", PromptBox).running)
             inspector = await self.open_member(app, pilot, developer.id)
             self.assertEqual(inspector.teammate.pending.id, pending.id)
@@ -485,9 +730,11 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("Owning Lead", repr(app.core_session.record["events"]))
 
             await app._load_session(main.id)
-            main_panel = app.query_one("#prompt-panel", PromptPanel)
+            main_panel = app.team_ui.lead.panel
             await self.until(lambda: main_panel.active and bool(main_panel.query("#prompt-choice-0")))
+            await self.open_member(app, pilot, "Lead")
             self.assertEqual(renderable_plain(main_panel.query_one("#prompt-panel-message")), "Owning Lead question")
+            self.assertFalse(app.team_ui.lead.transcript._tool_blocks[draft_id]["draft"])
             await self.press_button(pilot, main_panel.query_one("#prompt-choice-0"))
             await bounded(resumed.wait())
             await app._load_session(other.id)
@@ -501,6 +748,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(app.query_one("#prompt", PromptBox).running)
             self.assertEqual(peer.frontend.pending.id, pending.id)
             await self.submit(app, pilot, "/team")
+            main_panel = app.query_one("#prompt-panel", PromptPanel)
             await self.until(lambda: main_panel.active and bool(main_panel.query("#prompt-choice-0")))
             await self.press_button(pilot, main_panel.query_one("#prompt-choice-0"))
             await self.until(lambda: not main.team_enabled and not app.team_ui.toggling)
@@ -1000,7 +1248,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             if prompts[-1] == "Recruit and announce":
                 return answer("WAITING")
             if prompts[-1].endswith("check all requirements"):
-                return answer("NO_UPDATE is a status. This answer is public.")
+                return answer("NO_UPDATE is a status. This answer is private.")
             return answer("NO_UPDATE")
 
         app, main = await self.launch(script)
@@ -1089,7 +1337,9 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
 
             chat_text = [renderable_plain(w) for w in app.query_one(ChatLog).query(".assistant")]
             self.assertEqual(chat_text.count("NO_UPDATE"), 1)
-            self.assertIn("NO_UPDATE is a status. This answer is public.", chat_text)
+            self.assertNotIn("NO_UPDATE is a status. This answer is private.", chat_text)
+            self.assertIn("NO_UPDATE is a status. This answer is private.",
+                          [renderable_plain(w) for w in app.team_ui.lead.transcript.query(".assistant")])
             self.assertNotIn("WAITING", chat_text)
             self.assertFalse(any("PRIVATE" in text for text in chat_text))
 

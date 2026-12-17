@@ -29,7 +29,10 @@ from session.plans import clear_current_plan, current_plan, pause_current_plan, 
 from session.subagent_runs import clear_runs
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
     from core.application.app import MiraApplication
+    from core.interface.requests import SessionRequest
     from core.interface.teams import TeammateInspection, TeammateRequest
     from session.store import SessionStore
 
@@ -547,6 +550,9 @@ class MiraSession:
 
     def team_pending_requests(self) -> tuple[str, ...]:
         return views.team_pending_requests(self)
+
+    def lead_request_notice(self, request: SessionRequest) -> AbstractContextManager[None]:
+        return views.lead_request_notice(self, request)
 
     def team_public_message(self, sequence: int) -> dict | None:
         return views.team_public_message(self, sequence)

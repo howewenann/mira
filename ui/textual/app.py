@@ -404,14 +404,14 @@ class MiraApp(PromptInteractions, App[None]):
             self.action_focus_prompt()
             return
 
-        self.query_one(ChatLog).resume_tail_following()
+        self.execution_log.resume_tail_following()
         self._record_prompt_history(text)
         if text == "/runtime":
             self._render_runtime_snapshot()
             self.action_focus_prompt()
             return
 
-        self.query_one(SubagentsPanel).prepare_turn()
+        self.team_ui.subagents.prepare_turn()
         if text == "/workflow-demo":
             self.busy = True
             self._main_stream_active = False
@@ -522,37 +522,8 @@ class MiraApp(PromptInteractions, App[None]):
                 return
 
         plan_prompt = text[len("/plan"):].strip() if text == "/plan" or text.startswith("/plan ") else None
-        if text == "/recover":
-            session = self.core_session
-            if session is None or session.snapshot(include_transcript=False).runtime_state != "ready":
-                self.system_message("Wait for the active operation to settle before recovering.", kind="warning")
-                self.action_focus_prompt()
-                return
-            self.busy = True
-            self._set_status(state="running")
-            prompt.disabled = True
-            self.turn_worker = self.run_worker(self._run_recovery(session), name="recover", exclusive=True)
-            return
-        if text == "/continue":
-            if (
-                self.core_session is None
-                or self.core_session.snapshot(include_transcript=False).pending != "incomplete"
-            ):
-                self.system_message("no interrupted operation to continue", kind="muted")
-            else:
-                self.system_message(
-                    "Continuing the saved operation; an external side effect may repeat.",
-                    kind="warning",
-                )
-                self.busy = True
-                self._main_stream_active = False
-                self._set_status(state="running")
-                prompt.disabled = True
-                self.turn_worker = self.run_worker(
-                    self._run_incomplete_continuation(), name="continue", exclusive=True
-                )
-                return
-            self.action_focus_prompt()
+        if text in {"/continue", "/recover"}:
+            self._start_recovery(text)
             return
         if plan_prompt is not None:
             await handle_command("/plan", self, self.session, self.model_name, self.mode)
@@ -643,6 +614,29 @@ class MiraApp(PromptInteractions, App[None]):
             exclusive=True,
         )
 
+    def _start_recovery(self, command: str, *, restore_request: bool = False) -> None:
+        session = self.core_session
+        if command == "/continue" and not restore_request and (session is None or session.pending_recovery != "incomplete"):
+            self.system_message("no interrupted operation to continue", kind="muted")
+            self.action_focus_prompt()
+            return
+        if session is None or session.runtime_state != "ready":
+            self.system_message("Wait for the active operation to settle before recovering.", kind="warning")
+            self.action_focus_prompt()
+            return
+        if restore_request:
+            operation = self._run_operation(session.resume_pending())
+        elif command == "/continue":
+            self.system_message("Continuing the saved operation; an external side effect may repeat.", kind="warning")
+            self._main_stream_active = False
+            operation = self._run_incomplete_continuation()
+        else:
+            operation = self._run_recovery(session)
+        self.busy = True
+        self._set_status(state="running")
+        self.query_one("#prompt", PromptBox).disabled = True
+        self.turn_worker = self.run_worker(operation, name=command[1:], exclusive=True)
+
     async def _run_incomplete_continuation(self) -> None:
         await self._run_operation(self.core_session.continue_incomplete())
 
@@ -691,7 +685,8 @@ class MiraApp(PromptInteractions, App[None]):
             prompt = self.query_one("#prompt", PromptBox)
             prompt.set_running(False)
             prompt.disabled = False
-            self.action_focus_prompt()
+            if not self.team_ui.inspector_active:
+                self.action_focus_prompt()
 
     async def _run_turn(self, text: str, *, prepared_messages: list[Any] | None = None,
                         display_text: str | None = None, pinned_skills: list[str] | None = None,
@@ -1009,6 +1004,7 @@ class MiraApp(PromptInteractions, App[None]):
     def _activate_core_session(self, core_session: MiraSession) -> None:
         self.query_one(AutocompleteInput).dismiss()
         self.core_session = core_session
+        self._recovery_warning = None
         self._team_background_turn = core_session.team_background_turn
         snapshot = self._refresh_session_view(full=True)
         self.query_one(SubagentsPanel).reset()
@@ -1018,7 +1014,7 @@ class MiraApp(PromptInteractions, App[None]):
             self._session_selected = asyncio.Event()
 
     async def _recover_open_session(self) -> None:
-        if self._warn_pending_recovery() == "interaction":
+        if self._warn_pending_recovery() == "interaction" and not self.team_ui.enabled:
             await self._run_operation(self.core_session.resume_pending())
 
     def _warn_pending_recovery(self) -> str:
@@ -1028,15 +1024,19 @@ class MiraApp(PromptInteractions, App[None]):
         pending = snapshot.pending
         if pending == "none":
             self._recovery_warning = None
+            self.team_ui.recovery_changed(pending)
             return pending
         key = (snapshot.session_id, pending)
         if self._recovery_warning == key:
             return pending
         self._recovery_warning = key
+        self.team_ui.recovery_changed(pending)
         if pending == "incomplete":
             message = interrupted_tool_warning()
         elif pending == "interaction":
-            message = ("A saved request is waiting. Answer it or use /recover once the execution has stopped. "
+            message = ("A saved request is waiting. Enter /continue to restore it or /recover to abandon it."
+                       if self.team_ui.enabled else
+                       "A saved request is waiting. Answer it or use /recover once the execution has stopped. "
                        "Completed actions will not be undone.")
         else:
             message = "Checkpoint recovery is required. Use /recover before starting new work."
@@ -1083,7 +1083,7 @@ class MiraApp(PromptInteractions, App[None]):
             return
 
         if action == "close":
-            self.query_one(ChatLog).dismiss_plan(plan_id)
+            self.execution_log.dismiss_plan(plan_id)
             await self.core_session.dismiss_artifact("plan")
             self.system_message(f"closed plan \"{plan_title(plan)}\"", kind="muted")
             self.action_focus_prompt()
@@ -1158,7 +1158,7 @@ class MiraApp(PromptInteractions, App[None]):
             return
 
         if action == "close":
-            self.query_one(ChatLog).dismiss_goal(goal_id)
+            self.execution_log.dismiss_goal(goal_id)
             await self.core_session.dismiss_artifact("goal")
             self.system_message(f'closed Goal "{goal_title(value)}"', kind="muted")
             self.action_focus_prompt()
@@ -1237,7 +1237,7 @@ class MiraApp(PromptInteractions, App[None]):
                 return
             values["feedback"] = feedback
         if action == "implement":
-            self.query_one(ChatLog).begin_artifact_implementation(
+            self.execution_log.begin_artifact_implementation(
                 review.kind,
                 str(artifact.get("id") or ""),
             )
@@ -1263,7 +1263,8 @@ class MiraApp(PromptInteractions, App[None]):
     ) -> dict[str, Any]:
         """Present one serialized artifact review in the foreground."""
         del interrupt
-        self.query_one(Workspace).activate("chat")
+        if not self.team_ui.enabled:
+            self.query_one(Workspace).activate("chat")
         self.waiting_finished()
         self.mode["planning_stage"] = (
             "plan_finalize" if kind == "plan" else "goal_finalize"
@@ -1286,14 +1287,14 @@ class MiraApp(PromptInteractions, App[None]):
         # slot, which is why their transition was stable.
         self._sync_header_control_visibility()
         if kind == "plan":
-            self.query_one(ChatLog).present_plan(
+            self.execution_log.present_plan(
                 artifact,
                 active=True,
                 status="proposed",
                 created_at=created_at,
             )
         else:
-            self.query_one(ChatLog).present_goal(
+            self.execution_log.present_goal(
                 artifact,
                 active=True,
                 status="proposed",
@@ -1317,29 +1318,29 @@ class MiraApp(PromptInteractions, App[None]):
         previous_plan_id = str(decision.get("previous_plan_id") or "")
         previous_goal_id = str(decision.get("previous_goal_id") or "")
         if previous_plan_id and previous_plan_id != artifact_id:
-            self.query_one(ChatLog).resolve_plan(previous_plan_id, "superseded")
+            self.execution_log.resolve_plan(previous_plan_id, "superseded")
         if previous_goal_id and previous_goal_id != artifact_id:
-            self.query_one(ChatLog).resolve_goal(previous_goal_id, "superseded")
+            self.execution_log.resolve_goal(previous_goal_id, "superseded")
         if event.phase == "proposed":
             return
         if event.artifact_type == "plan":
             if event.phase in {"clear", "close"}:
-                self.query_one(ChatLog).dismiss_plan(artifact_id)
+                self.execution_log.dismiss_plan(artifact_id)
             else:
                 status = {"revise": "rejected", "implement": "active"}.get(
                     event.phase,
                     event.phase,
                 )
-                self.query_one(ChatLog).resolve_plan(artifact_id, status)
+                self.execution_log.resolve_plan(artifact_id, status)
         else:
             if event.phase in {"clear", "close"}:
-                self.query_one(ChatLog).dismiss_goal(artifact_id)
+                self.execution_log.dismiss_goal(artifact_id)
             else:
                 status = {"revise": "rejected", "implement": "active"}.get(
                     event.phase,
                     event.phase,
                 )
-                self.query_one(ChatLog).resolve_goal(artifact_id, status)
+                self.execution_log.resolve_goal(artifact_id, status)
         self._sync_artifact_button()
 
     async def _run_turn_for_goal(self, value: dict[str, Any]) -> None:
@@ -1361,7 +1362,7 @@ class MiraApp(PromptInteractions, App[None]):
         value = self.session.get("current_goal")
         if value is None or value.get("status") in {"proposed", "active"}:
             return
-        self.query_one(ChatLog).resolve_goal(
+        self.execution_log.resolve_goal(
             str(value.get("id") or ""),
             str(value.get("status") or "completed"),
         )
@@ -1384,6 +1385,8 @@ class MiraApp(PromptInteractions, App[None]):
         inspector = workspace.inspector
         if workspace.active[group] == "inspector" and inspector.teammate is not None:
             inspector.confirm_teammate_stop()
+            return
+        if self.team_ui.stop_lead():
             return
         if self.query_one("#prompt-panel", PromptPanel).active:
             self._cancel_turn()
@@ -1507,6 +1510,10 @@ class MiraApp(PromptInteractions, App[None]):
             workspace=str(self.session["workspace"]),
         )
 
+    @property
+    def execution_log(self) -> ChatLog:
+        return self.team_ui.execution_log
+
     def user_message(
         self, text: str, *, planning: bool = False, created_at: str = "",
         frontend_event: MessageEvent | None = None,
@@ -1520,11 +1527,11 @@ class MiraApp(PromptInteractions, App[None]):
     def system_message(self, text: str, *, kind: str = "system", created_at: str = "") -> None:
         """Write a presentation-only message to the trace and chat log."""
         self.trace.system_message(text, kind=kind)
-        self.query_one(ChatLog).system_message(text, kind=kind, created_at=created_at)
+        self.execution_log.system_message(text, kind=kind, created_at=created_at)
 
     def steering_message(self, event: MessageEvent) -> None:
         if event.session_id == str(self.session.get("id") or ""):
-            block = self.query_one(ChatLog).steering_message(
+            block = self.execution_log.steering_message(
                 event.message_id, event.text, event.steering_status, created_at=event.created_at,
                 cancel=self._steering_cancel_action(event.message_id) if event.steering_status == "pending" else None,
             )
@@ -1536,12 +1543,12 @@ class MiraApp(PromptInteractions, App[None]):
         inspection_id = event.detail["inspection_id"]
         if inspection_id and self.query_one(Inspector).inspection_id != inspection_id:
             return
-        log = self.query_one("#inspector-log" if inspection_id else "#chat-log", ChatLog)
+        log = self.query_one("#inspector-log", ChatLog) if inspection_id else self.team_ui.execution_log
         log.steering_handoff(event.detail["message_ids"])
 
     def steering_boundary(self, event: MessageEvent) -> None:
         if event.session_id == str(self.session.get("id") or ""):
-            self.query_one(ChatLog).steering_boundary(event.message_id, tuple(event.metadata["notices"]))
+            self.execution_log.steering_boundary(event.message_id, tuple(event.metadata["notices"]))
 
     def _steer_inspection(self, inspection_id: str, text: str) -> str | None:
         return self.core_session.steer(text, inspection_id=inspection_id) if self.core_session else None
@@ -1556,7 +1563,7 @@ class MiraApp(PromptInteractions, App[None]):
         """Write command output to the chat log."""
         self.trace.command_output(renderable)
         self.waiting_finished()
-        self.query_one(ChatLog).command_output(renderable)
+        self.execution_log.command_output(renderable)
 
     async def show_plan(self, interrupt: Any = None) -> str:  # noqa: ARG002
         """Render the exact current Plan without invoking or paraphrasing through a model."""
@@ -1570,7 +1577,7 @@ class MiraApp(PromptInteractions, App[None]):
             self.system_message("no current Plan", kind="muted")
             return "No current Plan."
         self.mode["current_plan"] = value
-        self.query_one(ChatLog).present_plan(value, active=True, status=value["status"])
+        self.execution_log.present_plan(value, active=True, status=value["status"])
         return "Current Plan rendered."
 
     async def clear_plan(self) -> None:
@@ -1628,7 +1635,7 @@ class MiraApp(PromptInteractions, App[None]):
             self.system_message("no current Goal", kind="muted")
             return "No current Goal."
         self.mode["current_goal"] = value
-        self.query_one(ChatLog).present_goal(value, active=True, status=value["status"])
+        self.execution_log.present_goal(value, active=True, status=value["status"])
         return "Current Goal rendered."
 
     async def clear_goal(self) -> None:
@@ -1706,7 +1713,7 @@ class MiraApp(PromptInteractions, App[None]):
         self.trace.compaction_started()
         self._main_stream_active = False
         self.waiting_finished()
-        self.query_one(ChatLog).compaction_started()
+        self.execution_log.compaction_started()
         self._set_status(state="running")
 
     def compaction_finished(
@@ -1718,7 +1725,7 @@ class MiraApp(PromptInteractions, App[None]):
     ) -> None:
         """Show that DeepAgents has finished compacting context."""
         self.trace.compaction_finished()
-        self.query_one(ChatLog).compaction_finished(message, success=success)
+        self.execution_log.compaction_finished(message, success=success)
         self._set_status(state="running")
         if resume_waiting:
             self._rearm_waiting_if_busy()
@@ -2132,29 +2139,29 @@ class MiraApp(PromptInteractions, App[None]):
         self.trace.reasoning_delta(delta)
         self.waiting_finished()
         self._mark_main_stream_active()
-        self.query_one(ChatLog).reasoning_delta(delta, created_at=created_at)
+        self.execution_log.reasoning_delta(delta, created_at=created_at)
 
     def discard_reasoning(self) -> None:
         """Remove streamed reasoning that was later classified as internal."""
         self.trace.discard_reasoning()
-        self.query_one(ChatLog).discard_reasoning()
+        self.execution_log.discard_reasoning()
 
     def correction(self, event: dict[str, Any], *, created_at: str = "") -> None:
         """Render a deterministic correction in trace and TUI history."""
         self.trace.correction(event)
         self.waiting_finished()
-        self.query_one(ChatLog).correction(event, created_at=created_at)
+        self.execution_log.correction(event, created_at=created_at)
 
     def text_delta(self, delta: str, *, created_at: str = "") -> None:
         """Render streamed assistant text."""
         self.trace.assistant_delta(delta)
         self.waiting_finished()
         self._mark_main_stream_active()
-        self.query_one(ChatLog).text_delta(delta, created_at=created_at)
+        self.execution_log.text_delta(delta, created_at=created_at)
 
     def model_stream_finished(self) -> None:
         """Re-arm waiting UI after streamed model text/reasoning goes quiet."""
-        self.query_one(ChatLog).finish_stream_phase()
+        self.execution_log.finish_stream_phase()
         self._finish_main_stream_activity()
         self._rearm_waiting_if_busy()
 
@@ -2162,7 +2169,7 @@ class MiraApp(PromptInteractions, App[None]):
         """Render a live draft of streamed tool-call input."""
         self.waiting_finished()
         self._mark_main_stream_active()
-        self.query_one(ChatLog).tool_call_delta(name, args, call_id=call_id)
+        self.execution_log.tool_call_delta(name, args, call_id=call_id)
         self._set_status(state="running")
 
     def delegation_delta(self, calls: list[dict[str, Any]]) -> None:
@@ -2172,7 +2179,7 @@ class MiraApp(PromptInteractions, App[None]):
         if self._subagent_panel_is_live():
             self._set_status(state="running")
             return
-        self.query_one(ChatLog).finish_main()
+        self.execution_log.finish_main()
         self._set_status(state="running")
 
     def tool_call(
@@ -2183,7 +2190,7 @@ class MiraApp(PromptInteractions, App[None]):
         self.trace.tool_call(name, args)
         self._finish_main_stream_activity()
         self.waiting_finished()
-        self.query_one(ChatLog).tool_call(
+        self.execution_log.tool_call(
             name,
             args,
             call_id=call_id,
@@ -2202,7 +2209,7 @@ class MiraApp(PromptInteractions, App[None]):
     def tool_call_updated(self, name: str, args: Any, call_id: str = "", *, created_at: str = "") -> None:
         """Update an edited call without creating another transcript block."""
         self.trace.tool_call_updated(name, args)
-        self.query_one(ChatLog).tool_call_updated(
+        self.execution_log.tool_call_updated(
             name,
             args,
             call_id=call_id,
@@ -2211,7 +2218,7 @@ class MiraApp(PromptInteractions, App[None]):
 
     def tool_call_approval_resolved(self, name: str, call_id: str = "") -> None:
         """Advance idless approval matching without changing visible content."""
-        self.query_one(ChatLog).tool_call_approval_resolved(name, call_id=call_id)
+        self.execution_log.tool_call_approval_resolved(name, call_id=call_id)
 
     def tool_result(
         self,
@@ -2226,7 +2233,7 @@ class MiraApp(PromptInteractions, App[None]):
         self.trace.tool_result(name, result)
         self._finish_main_stream_activity()
         self.waiting_finished()
-        self.query_one(ChatLog).tool_result(
+        self.execution_log.tool_result(
             name,
             result,
             call_id=call_id,
@@ -2243,7 +2250,7 @@ class MiraApp(PromptInteractions, App[None]):
         self.trace.recovered_tool_error(name, error)
         self._finish_main_stream_activity()
         self.waiting_finished()
-        self.query_one(ChatLog).tool_error(
+        self.execution_log.tool_error(
             name, error, call_id=call_id, created_at=created_at, duration_ms=duration_ms,
         )
         self._rearm_waiting_if_busy()
@@ -2264,6 +2271,9 @@ class MiraApp(PromptInteractions, App[None]):
             if not self._shutting_down:
                 self._restore_chat_viewport()
             return
+        self.team_ui.session_state_changed(event)
+        if event.state == "turn_started":
+            self._recovery_warning = None
         if event.state == "turn_started" and (event.detail or {}).get("team_background"):
             self._team_background_turn = event.turn_id
             self.busy = True
@@ -2291,7 +2301,7 @@ class MiraApp(PromptInteractions, App[None]):
             self._set_status(state=state)
 
     def stop_active_tools(self, status: str) -> None:
-        self.query_one(ChatLog).stop_live_tools(status)
+        self.execution_log.stop_live_tools(status)
 
     def completed_tool_result(
         self,
@@ -2305,7 +2315,7 @@ class MiraApp(PromptInteractions, App[None]):
         """Update a finished ordinary tool without closing active model output."""
         self.trace.completed_tool_result(name, result)
         self._finish_eval_group(name, call_id, failed=False)
-        self.query_one(ChatLog).completed_tool_result(
+        self.execution_log.completed_tool_result(
             name,
             result,
             call_id=call_id,
@@ -2326,7 +2336,7 @@ class MiraApp(PromptInteractions, App[None]):
         """Update a failed ordinary tool without closing active model output."""
         self.trace.completed_tool_error(name, error)
         self._finish_eval_group(name, call_id, failed=True)
-        self.query_one(ChatLog).completed_tool_error(
+        self.execution_log.completed_tool_error(
             name,
             error,
             call_id=call_id,
@@ -2344,7 +2354,7 @@ class MiraApp(PromptInteractions, App[None]):
         duration_ms: int | None = None,
     ) -> None:
         """Freeze an invoked tool that ended with its parent turn."""
-        self.query_one(ChatLog).tool_call_stopped(
+        self.execution_log.tool_call_stopped(
             name,
             call_id=call_id,
             status=status,
@@ -2365,7 +2375,7 @@ class MiraApp(PromptInteractions, App[None]):
         self._finish_main_stream_activity()
         self.waiting_finished()
         self._finish_eval_group(name, call_id, failed=False)
-        self.query_one(ChatLog).tool_result(
+        self.execution_log.tool_result(
             name,
             result,
             call_id=call_id,
@@ -2388,7 +2398,7 @@ class MiraApp(PromptInteractions, App[None]):
         self._finish_main_stream_activity()
         self.waiting_finished()
         self._finish_eval_group(name, call_id, failed=True)
-        self.query_one(ChatLog).tool_error(
+        self.execution_log.tool_error(
             name,
             error,
             call_id=call_id,
@@ -2400,7 +2410,7 @@ class MiraApp(PromptInteractions, App[None]):
     def _finish_eval_group(self, name: str, call_id: str, *, failed: bool) -> None:
         """Reconcile eval subagent rows from the parent tool lifecycle."""
         if name == "eval" and call_id:
-            self.query_one(SubagentsPanel).finish_eval_group(call_id, failed=failed)
+            self.team_ui.subagents.finish_eval_group(call_id, failed=failed)
 
     def delegation_started(self, calls: list[dict[str, Any]], *, created_at: str = "") -> None:
         """Record task delegation without adding a transcript bubble."""
@@ -2411,37 +2421,37 @@ class MiraApp(PromptInteractions, App[None]):
             self._set_status(state="running")
             self._rearm_waiting_if_busy()
             return
-        self.query_one(ChatLog).finish_main()
+        self.execution_log.finish_main()
         self._rearm_waiting_if_busy()
 
     def start_subagent_live(self) -> None:
         """Prepare subagent display."""
         self._subagent_live_active = True
-        self.query_one(ChatLog).start_subagent_live()
+        self.execution_log.start_subagent_live()
 
     def _subagent_panel_is_live(self) -> bool:
         """Return whether live subagent work should own task delegation display."""
         try:
-            panel = self.query_one(SubagentsPanel)
+            panel = self.team_ui.subagents
         except NoMatches:
             return self._subagent_live_active
         return self._subagent_live_active or panel.has_running_subagents()
 
     def stop_subagent_live(self) -> None:
         """Finalize subagent display."""
-        self.query_one(ChatLog).stop_subagent_live()
+        self.execution_log.stop_subagent_live()
         self._subagent_live_active = False
 
     def subagents_cancelled(self) -> None:
         """Mark active subagent display as cancelled."""
-        self.query_one(ChatLog).subagents_cancelled()
-        self.query_one(SubagentsPanel).cancel_running()
+        self.execution_log.subagents_cancelled()
+        self.team_ui.subagents.cancel_running()
         self._subagent_live_active = False
 
     def tick_subagents(self) -> None:
         """Advance subagent status animation."""
-        self.query_one(ChatLog).tick_subagents()
-        self.query_one(SubagentsPanel).tick()
+        self.execution_log.tick_subagents()
+        self.team_ui.subagents.tick()
 
     def workflow_started(
         self,
@@ -2449,7 +2459,7 @@ class MiraApp(PromptInteractions, App[None]):
         workflow_name: str = "",
     ) -> None:
         """Mount one live Workflow execution tree in the transcript."""
-        self.query_one(ChatLog).workflow_started(workflow_id, workflow_name)
+        self.execution_log.workflow_started(workflow_id, workflow_name)
 
     def workflow_task_started(
         self,
@@ -2461,7 +2471,7 @@ class MiraApp(PromptInteractions, App[None]):
         workflow_id: str = "",
     ) -> None:
         """Add one native root task beneath its inferred execution batch."""
-        view = self.query_one(ChatLog).workflow_task_started(
+        view = self.execution_log.workflow_task_started(
             workflow_id,
             task_id,
             name,
@@ -2478,7 +2488,7 @@ class MiraApp(PromptInteractions, App[None]):
         *,
         workflow_id: str = "",
     ) -> None:
-        view = self.query_one(ChatLog).workflow_task_waiting(workflow_id, task_id)
+        view = self.execution_log.workflow_task_waiting(workflow_id, task_id)
         self._refresh_workflow_node_inspector(view)
 
     def workflow_task_resumed(
@@ -2489,7 +2499,7 @@ class MiraApp(PromptInteractions, App[None]):
         *,
         workflow_id: str = "",
     ) -> None:
-        view = self.query_one(ChatLog).workflow_task_resumed(workflow_id, task_id)
+        view = self.execution_log.workflow_task_resumed(workflow_id, task_id)
         self._refresh_workflow_node_inspector(view)
 
     def workflow_agent_started(
@@ -2503,7 +2513,7 @@ class MiraApp(PromptInteractions, App[None]):
         workflow_id: str = "",
     ) -> None:
         """Attach one observed agent leaf to its owning native task."""
-        self.query_one(ChatLog).workflow_agent_started(
+        self.execution_log.workflow_agent_started(
             workflow_id,
             task_id,
             inspection_id,
@@ -2521,7 +2531,7 @@ class MiraApp(PromptInteractions, App[None]):
         *,
         workflow_id: str = "",
     ) -> None:
-        self.query_one(ChatLog).workflow_agent_waiting(workflow_id, inspection_id)
+        self.execution_log.workflow_agent_waiting(workflow_id, inspection_id)
         self._refresh_workflow_node_inspector_by_id(workflow_id, task_id)
 
     def workflow_agent_finished(
@@ -2535,7 +2545,7 @@ class MiraApp(PromptInteractions, App[None]):
         error: str = "",
         workflow_id: str = "",
     ) -> None:
-        self.query_one(ChatLog).workflow_agent_finished(
+        self.execution_log.workflow_agent_finished(
             workflow_id,
             inspection_id,
             status=status,
@@ -2557,7 +2567,7 @@ class MiraApp(PromptInteractions, App[None]):
         workflow_id: str = "",
     ) -> None:
         """Freeze one native Workflow tree node at its terminal status."""
-        view = self.query_one(ChatLog).workflow_task_finished(
+        view = self.execution_log.workflow_task_finished(
             workflow_id,
             task_id,
             status=status,
@@ -2575,7 +2585,7 @@ class MiraApp(PromptInteractions, App[None]):
         final_state_available: bool = False,
     ) -> None:
         """Complete the existing tree and expose its final state footer."""
-        self.query_one(ChatLog).workflow_finished(
+        self.execution_log.workflow_finished(
             workflow_id,
             final_state,
             available=final_state_available,
@@ -2583,7 +2593,7 @@ class MiraApp(PromptInteractions, App[None]):
 
     def workflow_cancelled(self, workflow_id: str = "", *, error: str = "") -> None:
         """Freeze active Workflow tree rows after cancellation or failure."""
-        self.query_one(ChatLog).workflow_cancelled(workflow_id, error)
+        self.execution_log.workflow_cancelled(workflow_id, error)
 
     def _refresh_workflow_node_inspector(self, view: Any) -> None:
         if view is None:
@@ -2597,7 +2607,7 @@ class MiraApp(PromptInteractions, App[None]):
         workflow_id: str,
         task_id: str,
     ) -> None:
-        view = self.query_one(ChatLog).workflow_task_view(workflow_id, task_id)
+        view = self.execution_log.workflow_task_view(workflow_id, task_id)
         self._refresh_workflow_node_inspector(view)
 
     @on(SubagentSelected)
@@ -2689,7 +2699,7 @@ class MiraApp(PromptInteractions, App[None]):
         except Exception as exc:
             self.system_message(f"subagent history unavailable: {exc}", kind="error")
             return
-        self.query_one(SubagentsPanel).restore_records(runs)
+        self.team_ui.history_panel(event.origin_event_id).restore_records(runs)
 
     @on(Inspector.Closed)
     def close_inspector(self, event: Inspector.Closed) -> None:
@@ -2743,7 +2753,7 @@ class MiraApp(PromptInteractions, App[None]):
 
     def subagent_label(self, subagent: Any) -> str:
         """Return a stable display label for a subagent."""
-        return self.query_one(ChatLog).subagent_label(subagent)
+        return self.execution_log.subagent_label(subagent)
 
     def subagent_started(
         self,
@@ -2761,7 +2771,7 @@ class MiraApp(PromptInteractions, App[None]):
         self.trace.subagent_started(subagent, task_input)
         self._finish_main_stream_activity()
         self.waiting_finished()
-        self.query_one(SubagentsPanel).start_subagent(
+        self.team_ui.subagents.start_subagent(
             subagent,
             task_input,
             row_id=row_id,
@@ -2769,15 +2779,15 @@ class MiraApp(PromptInteractions, App[None]):
             inspection_id=inspection_id,
         )
         if not self._subagent_live_active:
-            self.query_one(ChatLog).subagent_started(subagent, task_input, origin=origin, created_at=created_at)
+            self.execution_log.subagent_started(subagent, task_input, origin=origin, created_at=created_at)
         self._rearm_waiting_if_busy()
 
     def subagent_request_updated(self, subagent: str, task_input: str) -> None:
         """Fill in a subagent request that arrived after the block started."""
         self.waiting_finished()
-        self.query_one(SubagentsPanel).update_subagent_request(subagent, task_input)
+        self.team_ui.subagents.update_subagent_request(subagent, task_input)
         if not self._subagent_live_active:
-            self.query_one(ChatLog).subagent_request_updated(subagent, task_input)
+            self.execution_log.subagent_request_updated(subagent, task_input)
 
     def subagent_finished(
         self,
@@ -2793,7 +2803,7 @@ class MiraApp(PromptInteractions, App[None]):
         self.trace.subagent_finished(subagent, result)
         self._finish_main_stream_activity()
         self.waiting_finished()
-        self.query_one(SubagentsPanel).finish_subagent(
+        self.team_ui.subagents.finish_subagent(
             subagent,
             result,
             row_id=row_id,
@@ -2801,7 +2811,7 @@ class MiraApp(PromptInteractions, App[None]):
             duration_ms=duration_ms,
         )
         if not self._subagent_live_active:
-            self.query_one(ChatLog).subagent_finished(subagent, result, created_at=created_at, duration_ms=duration_ms)
+            self.execution_log.subagent_finished(subagent, result, created_at=created_at, duration_ms=duration_ms)
         self._rearm_waiting_if_busy()
 
     def subagent_cancelled(
@@ -2818,7 +2828,7 @@ class MiraApp(PromptInteractions, App[None]):
         self.trace.subagent_cancelled(subagent, result)
         self._finish_main_stream_activity()
         self.waiting_finished()
-        self.query_one(SubagentsPanel).finish_subagent(
+        self.team_ui.subagents.finish_subagent(
             subagent,
             result,
             row_id=row_id,
@@ -2827,7 +2837,7 @@ class MiraApp(PromptInteractions, App[None]):
             status="CANCELLED",
         )
         if not self._subagent_live_active:
-            self.query_one(ChatLog).subagent_cancelled(subagent, result, created_at=created_at, duration_ms=duration_ms)
+            self.execution_log.subagent_cancelled(subagent, result, created_at=created_at, duration_ms=duration_ms)
 
     def eval_subagent_started(
         self,
@@ -2843,7 +2853,7 @@ class MiraApp(PromptInteractions, App[None]):
         """Render an eval-created subagent only in the live panel."""
         self._finish_main_stream_activity()
         self.waiting_finished()
-        self.query_one(SubagentsPanel).start_subagent(
+        self.team_ui.subagents.start_subagent(
             subagent,
             task_input,
             row_id=row_id,
@@ -2864,7 +2874,7 @@ class MiraApp(PromptInteractions, App[None]):
         """Mark an eval-created subagent done only in the live panel."""
         self._finish_main_stream_activity()
         self.waiting_finished()
-        self.query_one(SubagentsPanel).finish_subagent(
+        self.team_ui.subagents.finish_subagent(
             subagent,
             result,
             row_id=row_id,
@@ -2884,7 +2894,7 @@ class MiraApp(PromptInteractions, App[None]):
         """Mark an eval-created subagent error/cancelled only in the live panel."""
         self._finish_main_stream_activity()
         self.waiting_finished()
-        self.query_one(SubagentsPanel).finish_subagent(
+        self.team_ui.subagents.finish_subagent(
             subagent,
             result,
             row_id=row_id,
@@ -2911,7 +2921,7 @@ class MiraApp(PromptInteractions, App[None]):
             max_iterations,
             grader_model=grader_model,
         )
-        self.query_one(ChatLog).rubric_evaluation_started(
+        self.execution_log.rubric_evaluation_started(
             run_id,
             pass_number,
             max_iterations,
@@ -2921,7 +2931,7 @@ class MiraApp(PromptInteractions, App[None]):
 
     def rubric_lifecycle_event(self, event: dict[str, Any]) -> None:
         """Keep nested verifier activity inside the active Rubric bubble."""
-        self.query_one(ChatLog).rubric_lifecycle_event(event)
+        self.execution_log.rubric_lifecycle_event(event)
 
     def rubric_evaluation_finished(
         self,
@@ -2932,7 +2942,7 @@ class MiraApp(PromptInteractions, App[None]):
     ) -> None:
         """Render a completed rubric evaluation."""
         self.trace.rubric_evaluation_finished(evaluation, max_iterations)
-        self.query_one(ChatLog).rubric_evaluation_finished(
+        self.execution_log.rubric_evaluation_finished(
             evaluation,
             max_iterations,
             created_at=created_at,
@@ -2941,7 +2951,7 @@ class MiraApp(PromptInteractions, App[None]):
 
     def rubric_evaluations_cancelled(self) -> None:
         """Stop transient rubric activity after an interrupted invocation."""
-        self.query_one(ChatLog).rubric_evaluations_cancelled()
+        self.execution_log.rubric_evaluations_cancelled()
 
     def rubric_evaluation_status(
         self,
@@ -2952,7 +2962,7 @@ class MiraApp(PromptInteractions, App[None]):
     ) -> None:
         """Reconcile a rubric result with the completed agent state."""
         self.trace.rubric_evaluation_status(run_id, pass_number, status, max_iterations)
-        self.query_one(ChatLog).rubric_evaluation_status(
+        self.execution_log.rubric_evaluation_status(
             run_id,
             pass_number,
             status,
@@ -2964,7 +2974,7 @@ class MiraApp(PromptInteractions, App[None]):
         self.trace.flush_all()
         self._finish_main_stream_activity()
         self.waiting_finished()
-        self.query_one(ChatLog).finish_main()
+        self.execution_log.finish_main()
 
     def finish_turn(self, *, cancelled: bool = False, tool_status: str = "cancelled") -> None:
         """Close live turn widgets without clearing visible transcript history."""
@@ -2973,9 +2983,9 @@ class MiraApp(PromptInteractions, App[None]):
         self._finish_main_stream_activity()
         self.waiting_finished()
         self._waiting_label = "working..."
-        self.query_one(ChatLog).finish_turn(cancelled=cancelled, tool_status=tool_status)
+        self.execution_log.finish_turn(cancelled=cancelled, tool_status=tool_status)
         if cancelled:
-            self.query_one(SubagentsPanel).cancel_running()
+            self.team_ui.subagents.cancel_running()
             self._subagent_live_active = False
 
     def _sync_active_agent_pair(self) -> None:
@@ -3028,6 +3038,8 @@ class MiraApp(PromptInteractions, App[None]):
     ) -> str | None:
         """Show a text prompt in the main window."""
         if foreground_owned:
+            if self.team_ui.enabled:
+                return await self.team_ui.lead.panel.ask_text(title, message)
             return await self._wait_for_prompt_panel(
                 lambda: self.query_one("#prompt-panel", PromptPanel).ask_text(title, message)
             )
@@ -3140,7 +3152,7 @@ class MiraApp(PromptInteractions, App[None]):
         except NoMatches:
             return
         if immediate:
-            self.query_one(ChatLog).show_waiting(self._waiting_label, elapsed=elapsed)
+            self.execution_log.show_waiting(self._waiting_label, elapsed=elapsed)
             return
         generation = self._waiting_generation
         self._waiting_task = self.run_worker(
@@ -3155,7 +3167,7 @@ class MiraApp(PromptInteractions, App[None]):
         """Hide the transient working indicator and cancel pending timers."""
         self._cancel_waiting_task()
         if self.is_mounted:
-            self.query_one(ChatLog).hide_waiting()
+            self.execution_log.hide_waiting()
 
     async def _show_waiting_after_delay(
         self,
@@ -3170,7 +3182,7 @@ class MiraApp(PromptInteractions, App[None]):
             return
         if generation != self._waiting_generation or not self.busy or not self.is_mounted or self._main_stream_active:
             return
-        self.query_one(ChatLog).show_waiting(self._waiting_label, elapsed=elapsed)
+        self.execution_log.show_waiting(self._waiting_label, elapsed=elapsed)
 
     def _cancel_waiting_task(self) -> None:
         """Cancel the pending delayed thinking task if one exists."""
@@ -3193,7 +3205,7 @@ class MiraApp(PromptInteractions, App[None]):
         if (
             self.busy
             and not self._main_stream_active
-            and not self.query_one(ChatLog).has_live_tools()
+            and not self.execution_log.has_live_tools()
         ):
             self.waiting_started()
 
@@ -3735,12 +3747,13 @@ class MiraApp(PromptInteractions, App[None]):
         if not self.is_mounted:
             return
         try:
-            chat = self.query_one(ChatLog)
+            board = self.query_one("#chat-log", ChatLog)
+            chat = self.execution_log
         except NoMatches:
             return
+        board.tick_startup()
+        board.tick_mcp_activity()
         chat.tick_waiting()
-        chat.tick_startup()
-        chat.tick_mcp_activity()
         chat.tick_subagents()
         chat.tick_compaction()
         chat.tick_rubrics()
@@ -3756,7 +3769,7 @@ class MiraApp(PromptInteractions, App[None]):
             self._mcp_spinner += 1
             self._sync_mcp_button()
         try:
-            self.query_one(SubagentsPanel).tick()
+            self.team_ui.subagents.tick()
         except NoMatches:
             return
 
