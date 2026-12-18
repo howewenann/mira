@@ -111,13 +111,19 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
     async def test_transport_without_local_sessions_delivers_and_retries_notices(self):
         self.transport.available = True
         self.mail.commit(self.a, "report", "Lead", "Read first")
-        result = self.call(None, create("one"))
-        deferred, published = result["notifications"]
+        self.assertFalse(self.call(None, create("one"))["notifications"])
+        self.assertFalse(self.call(None, create("two"))["notifications"])
+        first = tool("TaskAssign", "first", task_id="1", owner="Ada")
+        second = tool("TaskAssign", "second", task_id="2", owner="Bo")
+        deferred, = self.call(None, first)["notifications"]
+        result = self.call(None, second)
+        published, = result["notifications"]
         self.assertEqual([deferred["status"], published["status"]], ["deferred", "published"])
         recipient, batch = self.transport.batches[0]
         self.assertEqual(recipient, self.b.id)
-        self.assertIn(published["notice_id"], batch[0].content)
-        self.assertEqual(self.call(None, create("one")), result)
+        self.assertIn("assigned: #2", batch[0].content)
+        self.assertNotIn(published["notice_id"], batch[0].content)
+        self.assertEqual(self.call(None, second), result)
         self.assertEqual(len(self.transport.batches), 1)
         self.assertEqual(self.mail.unread_count(recipient), 1)
         self.delivery.model_input(self.b, batch)
@@ -127,7 +133,8 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         self.present("Lead")
         self.delivery.model_input(None, [])
         notice = self.mail.board[-1]
-        self.assertIn(deferred["notice_id"], notice.content)
+        self.assertIn("assigned: #1", notice.content)
+        self.assertIsNone(self.mail.public_entry(notice.sequence))
         self.assertEqual(notice.state, "pending")
         self.assertEqual(len(self.transport.batches), 1)
         self.transport.available = True
@@ -137,6 +144,14 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.transport.batches[-1][0], self.a.id)
         self.assertEqual(notice.state, "accepted")
         self.assertEqual(len(self.mail.board), 3)
+
+    async def test_pending_mail_reports_stopped_owner_without_starting_work(self):
+        self.a.status = "stopped"
+        confirmation = self.delivery.send(None, "follow-up", "Ada", "What did you find?")
+        self.assertIn("Ada is stopped", confirmation)
+        self.assertIn("queued", confirmation)
+        self.assertEqual(self.mail.unread_count(self.a.id), 1)
+        self.assertFalse(self.transport.batches)
 
     async def test_unsupported_local_controls_fail_closed(self):
         binding = TeamBinding(self.delivery)
@@ -181,6 +196,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         self.call(None, tool("TaskAssign", "assign", task_id="2", owner="ada"))
         self.reject(None, tool("TaskSetDependencies", "late", task_id="2", blocked_by=[]))
         self.reject(a, tool("TaskStart", "blocked", task_id="2"))
+        self.reject(a, tool("TaskClaim", "mine-blocked", task_id="2"))
         self.reject(b, tool("TaskClaim", "steal", task_id="2"))
         claim = tool("TaskClaim", "claim", task_id="1")
         won = self.call(b, claim)
@@ -193,33 +209,37 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.call(b, claim), won)
         self.reject(b, tool("TaskComplete", "claim", task_id="1"))
         self.reject(a, tool("TaskComplete", "early", task_id="2"))
-        self.call(a, tool("TaskStart", "start", task_id="2"))
+        self.reject(b, tool("TaskClaim", "mine-completed", task_id="1"))
+        started = self.call(a, tool("TaskClaim", "mine", task_id="2"))
+        self.assertEqual(started["result"]["status"], "in_progress")
+        self.assertEqual(started["notifications"], [])
+        self.assertEqual(self.call(a, tool("TaskStart", "start", task_id="2")), started)
+        a.status = "idle"
+        row = self.call(None, tool("TaskGet", "read-owner", task_id="2"))["result"]
+        self.assertEqual((row["owner_execution"], row["status"]), ("idle", "in_progress"))
         self.assertEqual(self.call(None, tool("TaskGet", "get", task_id="3"))["result"]["unresolvedBlockers"], ["2"])
 
     async def test_deferred_edges_survive_restore_and_supersede(self):
         self.mail.commit(self.a, "report", "Lead", "Read first")
-        result = self.call(None, create("one"))
-        notice, other = result["notifications"]
-        self.assertEqual((notice["status"], other["status"]), ("deferred", "published"))
+        self.call(None, create("one"))
         self.call(None, create("two", "1"))
+        result = self.call(None, tool("TaskAssign", "assign", task_id="1", owner="Ada"))
+        self.assertEqual(result["notifications"][0]["status"], "deferred")
         saved = self.delivery.read(self.delivery.path)
         self.work.state = read_work(saved, self.delivery.path.parent.name)
-        self.work.flush(self.b)
         self.work.flush(None)
-        self.assertEqual(len(self.mail.board), 2)
+        self.assertEqual(len(self.mail.board), 1)
         self.present("Lead")
         self.work.flush(None)
         self.work.flush(None)
         mail = self.mail.board[-1]
         self.assertEqual((mail.sender, mail.recipient, mail.origin), ("Lead", "Ada", "original-turn"))
-        self.assertIn(notice["notice_id"], mail.content)
-        self.assertEqual(len(self.mail.board), 3)
+        self.assertEqual(len(self.mail.board), 2)
         self.present(self.a.id)
         self.mail.commit(self.a, "report2", "Lead", "Hold")
-        for cid, deps in (("open", []), ("close", ["1"]), ("reopen", []), ("noop", [])):
-            self.call(None, tool("TaskSetDependencies", cid, task_id="2", blocked_by=deps))
-        self.assertEqual([n.epoch for n in self.work.state.pending], [2])
-        self.call(self.b, tool("TaskClaim", "claim", task_id="2"))
+        self.call(None, tool("TaskAssign", "blocked", task_id="2", owner="Ada"))
+        self.assertEqual([n.task_id for n in self.work.state.pending], ["2"])
+        self.call(None, tool("TaskAssign", "replace", task_id="2", owner="Bo"))
         self.assertFalse(self.work.state.pending)
         self.present("Lead")
         self.work.flush(None)
@@ -232,7 +252,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(PermissionError):
                 self.call(None, create("failed"))
         self.assertEqual(self.delivery.path.read_bytes(), before)
-        self.assertEqual(len(self.mail.board), 2)
+        self.assertFalse(self.mail.board)
         self.assertEqual(self.work.state.next_id, 2)
         self.assertNotIn("create-failed", self.work.state.calls["Lead"])
         image = json.loads(before)
@@ -336,10 +356,12 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
             if "hire" not in done:
                 return answer("", recruit("Ada", "hire"))
             if "create-next" not in done:
+                return answer("", create("next"))
+            if "assign" not in done:
                 deciding.set()
                 await reported.wait()
-                return answer("", create("next"))
-            return answer("Ready")
+                return answer("", tool("TaskAssign", "assign", task_id="1", owner="Ada"))
+            return answer("NO_UPDATE")
 
         app = await self.start(script)
         main = await app._open_team_session()
@@ -368,14 +390,13 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
         await bounded(lead.continue_incomplete())
         ada, = lead._team.local.recruited_members()
         await bounded(lead._team.local._threads[ada.thread_id].job)
-        self.assertEqual(len(delivery.mail.board), 2)
-        notice = delivery.mail.board[-1]
+        notice, = [m for m in delivery.mail.board if m.kind == "work"]
         self.assertEqual((notice.sender, notice.recipient, notice.origin, notice.state),
                          ("Lead", "Ada", pending.origin, "presented"))
-        self.assertIn(pending.id, notice.content)
+        self.assertIn("assigned: #1", notice.content)
         self.assertFalse(delivery.work.state.pending)
         self.assertEqual(delivery.work.state.next_id, 2)
-        self.assertEqual(len(delivery.work.state.calls["Lead"]), 1)
+        self.assertEqual(len(delivery.work.state.calls["Lead"]), 2)
 
     async def test_competing_claims_after_active_assignment_and_idle_wake(self):
         active, release, started = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -403,8 +424,8 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
                 started.set()
                 await finish.wait()
                 return answer("", tool("TaskComplete", "finish", task_id="1"))
-            if not ada and "work_available:" not in repr(prompts):
-                return answer("Idle")
+            if not ada and "Check the backlog" not in repr(prompts):
+                return answer("WAITING")
             if not ada and "too-soon" not in done:
                 return answer("", tool("TaskClaim", "too-soon", task_id="2"))
             if "read" not in done:
@@ -433,6 +454,10 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
         await bounded(started.wait())
         self.assertEqual(len(ta.runs), 1)
         finish.set()
+        async with asyncio.timeout(20):
+            while delivery.work.state.items["1"].status != "completed":
+                await asyncio.sleep(0.01)
+        main.route_team_prompt("@Bo Check the backlog")
         await bounded(ta.job)
         await bounded(tb.job)
         self.assertNotEqual(b.run_id, old_run)
@@ -442,9 +467,9 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
         winner = a if attempts[True].status == "success" else b
         self.assertEqual(delivery.work.state.items["2"].owner, winner.id)
         self.assertEqual(delivery.work.state.items["2"].status, "completed")
-        self.assertEqual([(m.sender, m.recipient, m.state) for m in delivery.mail.board],
-                         [("Lead", "Ada", "presented"), ("Ada", "Bo", "presented")])
-        self.assertIn("self_known", results((await state(ta.session))["messages"])["finish"].content)
+        self.assertEqual([m.content for m in delivery.mail.board if m.kind == "work"],
+                         ["assigned: #1 first \u2014 first"])
+        self.assertFalse(json.loads(results((await state(ta.session))["messages"])["finish"].content)["notifications"])
         self.assertEqual(self.model.tool_names[main.id] & TOOLS.keys(), {t.name for t in LEAD_TOOLS})
         self.assertEqual(self.model.tool_names[a.session_id] & TOOLS.keys(), {t.name for t in MEMBER_TOOLS})
         self.assertFalse(other._team.delivery.work.state.items)
@@ -532,8 +557,9 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done["start"].content, saved.calls[ada.id]["start"].content)
         self.assertEqual(done["finish"].status, "success")
         self.assertFalse((app.workspace / "bad.txt").exists())
-        self.assertEqual(len(delivery.mail.board), 2)
-        self.assertEqual(delivery.mail.board[-1].deliveries[ada.id].state, "presented")
+        human, = [m for m in delivery.mail.board if m.deliveries]
+        self.assertEqual(human.deliveries[ada.id].state, "presented")
+        self.assertEqual([m.content for m in delivery.mail.board if m.kind == "result"], ["Complete"])
         self.assertEqual(delivery.work.state.items["1"].status, "completed")
         replay = delivery.work.call(ada, "retry", tool("TaskStart", "start", task_id="1"), checkpoint_id="retry")
         self.assertEqual(replay, done["start"].content)

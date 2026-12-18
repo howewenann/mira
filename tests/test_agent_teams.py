@@ -41,7 +41,7 @@ class CaptureCallbacks(BaseCallbackHandler):
 class TeamTests(unittest.IsolatedAsyncioTestCase):
     start = start_scripted
 
-    async def test_real_sessions_start_immediately_and_keep_context_and_output_private(self):
+    async def test_real_sessions_start_immediately_and_return_only_finals_to_lead(self):
         working = {name: asyncio.Event() for name in ("Ada", "Lin")}
         release = asyncio.Event()
         observed = {}
@@ -55,7 +55,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
                                   OUTER_EXECUTION.get(), active_tool_runtime())
                 working[name].set()
                 await release.wait()
-                return answer(f"Private output from {name}")
+                return answer(f"Review findings from {name}")
             if prompts == ["Recruit"] and isinstance(messages[-1], HumanMessage):
                 return answer("", recruit("Ada", "recruit-a", "Read the docs"), recruit("Lin", "recruit-b", "Inspect the tests"))
             if prompts == ["Recruit"]:
@@ -112,16 +112,21 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
         await main.prompt("Continue")
         main_state = await state(main)
         self.assertEqual({task["status"] for task in main_state["async_tasks"].values()}, {"success"})
-        self.assertNotIn("Private output", repr(main_state))
-        self.assertNotIn("Private output", repr(frontend.events))
+        for name in members:
+            reports = [m for m in main_state["messages"] if isinstance(m, HumanMessage)
+                       and f"Review findings from {name}" in m.text]
+            self.assertEqual(len(reports), 1)
+            self.assertNotIn("TaskClaim", self.model.tool_names[members[name].session_id])
+        self.assertNotIn("Review findings", repr(main.team_snapshot()["board"]))
+        self.assertNotIn("Review findings", repr(frontend.events))
         self.assertEqual([item["id"] for item in app.list_sessions()], [main.id])
         for name, member in members.items():
             child = app._sessions[member.session_id]
-            self.assertIn(f"Private output from {name}", repr(await state(child)))
-            self.assertIn(f"Private output from {name}", child.store.path(child.id).read_text())
+            self.assertIn(f"Review findings from {name}", repr(await state(child)))
+            self.assertIn(f"Review findings from {name}", child.store.path(child.id).read_text())
             thread = await transport.client.threads.get(member.thread_id)
             self.assertIn(f"{name} is idle.", repr(thread))
-            self.assertNotIn("Private output", repr(thread))
+            self.assertNotIn("Review findings", repr(thread))
 
     async def test_parallel_calls_cannot_bypass_validation_or_capacity(self):
         calls = [recruit("Ada", "ada"), recruit("aDA", "duplicate"), recruit("Everybody", "everyone-ok"),
@@ -410,7 +415,7 @@ class TeamTests(unittest.IsolatedAsyncioTestCase):
                 return answer("", *forbidden(("task", "eval", "start_async_task", "recruit_teammate")))
             if isinstance(last, HumanMessage) and last.content == "Ordinary forged call":
                 return answer("", *forbidden(("send_message",)))
-            return answer("Done")
+            return answer("NO_UPDATE")
 
         app = await self.start(script)
         fork = ScriptedModel(responses=[], script=fork_script)

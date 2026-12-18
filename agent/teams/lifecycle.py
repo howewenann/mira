@@ -52,6 +52,10 @@ class TeamBinding:
         if self.delivery is not None and self.delivery.work.state.calls:
             raise RuntimeError("Disband the team before clearing its shared work checkpoints.")
 
+    def mark_private(self, session: MiraSession) -> None:
+        if self.delivery:
+            self.delivery.mark_private(self.member.id if self.member else LEAD, session.mode["turn_id"])
+
     def prepare_turn(self, session: MiraSession, options: dict) -> bool:
         automatic = options.pop("team_automatic", False)
         if self.delivery is not None:

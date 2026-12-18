@@ -42,6 +42,94 @@ class ManualTimer:
 class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
     start = start_scripted
 
+    async def test_assignment_results_wake_lead_once_and_only_synthesis_is_public(self):
+        release = asyncio.Event()
+        received = []
+
+        async def script(messages):
+            prompts = inputs(messages)
+            if prompts[0].startswith("Your name is "):
+                await release.wait()
+                return answer("SQLite coupling" if "Ada" in prompts[0] else "Shared cart")
+            if not results(messages):
+                return answer("", recruit("Ada", "a"), recruit("Lin", "b"))
+            if len(prompts) == 1:
+                return answer("Review started.")
+            received.extend(prompts[1:])
+            return answer("Both findings confirmed.")
+
+        app = await self.start(script)
+        main = await app._open_team_session()
+        delivery = main._team.delivery
+        timer = ManualTimer()
+        delivery._call_later = timer.call_later
+        await bounded(main.prompt("Review this repository."))
+        self.assertEqual(delivery.lead_status(), "waiting_for_teammates")
+        release.set()
+        await bounded(asyncio.gather(*(thread.job for thread in main._team.local._threads.values())))
+        self.assertEqual(len(delivery.mail.pending("Lead")), 2)
+        timer.fire(5)
+        await bounded(delivery._main_job)
+        self.assertCountEqual([text.splitlines()[-1] for text in received], ["SQLite coupling", "Shared cart"])
+        self.assertFalse(delivery.work.state.items)
+        self.assertEqual(delivery.lead_status(), "idle")
+        self.assertEqual(len(timer.calls), 1)
+        public = main.team_snapshot()["board"]
+        self.assertEqual([m["content"] for m in public], ["Review started.", "Both findings confirmed."])
+        for entry in delivery.mail.board:
+            if entry.kind == "result":
+                self.assertIsNone(main.team_public_message(entry.sequence))
+        await main.close()
+        reopened = await app.open_session(main.id)
+        self.assertEqual(reopened.team_snapshot()["board"], public)
+        self.assertFalse(reopened._team.delivery.mail.pending("Lead"))
+
+    async def test_result_after_lead_stop_waits_for_explicit_turn(self):
+        release = asyncio.Event()
+
+        async def script(messages):
+            if inputs(messages)[0].startswith("Your name is "):
+                await release.wait()
+                return answer("Cart state is shared")
+            if not results(messages):
+                return answer("", recruit("Ada", "a"))
+            return answer("WAITING")
+
+        app = await self.start(script)
+        main = await app._open_team_session()
+        delivery = main._team.delivery
+        await bounded(main.prompt("Review"))
+        delivery.main_stopping()
+        release.set()
+        await bounded(next(iter(main._team.local._threads.values())).job)
+        self.assertIsNone(delivery._main_timer)
+        result, = delivery.mail.pending("Lead")
+        self.assertEqual(result.kind, "result")
+        await bounded(main.prompt("What did Ada find?"))
+        self.assertEqual(result.state, "presented")
+
+    async def test_private_steering_suppresses_only_that_turn(self):
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def script(messages):
+            if inputs(messages)[-1] == "Next":
+                return answer("Public answer")
+            started.set()
+            await release.wait()
+            return answer("Confidential answer")
+
+        app = await self.start(script)
+        main = await app._open_team_session()
+        turn = asyncio.create_task(main.prompt("Review"))
+        await bounded(started.wait())
+        self.assertTrue(main.steer("Private instruction", private=True))
+        release.set()
+        await bounded(turn)
+        self.assertFalse(main.team_snapshot()["board"])
+        self.assertTrue(any("finished privately" in e.get("text", "") for e in main.record["events"]))
+        await bounded(main.prompt("Next"))
+        self.assertEqual([m["content"] for m in main.team_snapshot()["board"]], ["Public answer"])
+
     async def test_complete_scripted_collaboration(self):
         reviewer_started = asyncio.Event()
         developer_started = asyncio.Event()
@@ -115,7 +203,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
                     approval_committed.set()
                 if any(code in text for text in prompts) and "feedback" not in tools:
                     return answer("", send("Developer", "Tighten validation", "feedback"))
-                return answer("Private Reviewer final")
+                return answer("WAITING")
 
             self.assertNotIn(progress, repr(prompts))
             self.assertNotIn("BOARD ONLY", repr(prompts))
@@ -190,7 +278,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(main_final_turns), 1)
         reports = [mail for mail in delivery.mail.board if mail.recipient == "Lead"]
         self.assertEqual([text.splitlines()[-1] for text in main_final_turns[0]], [mail.content for mail in reports])
-        self.assertEqual([mail.sequence for mail in delivery.mail.board], list(range(1, 10)))
+        self.assertEqual([mail.sequence for mail in delivery.mail.board], list(range(1, 11)))
         self.assertTrue(all(mail.state in {"presented", "board-only"} for mail in delivery.mail.board))
         self.assertFalse(any(mail.content == "Please send a progress update" for mail in delivery.mail.board))
         self.assertTrue(any(mail.content == code for mail in delivery.mail.board))
@@ -224,7 +312,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
                     await main_in_model.wait()
                     return answer("", send("lEaD", main_input, "report"), send("Lead", later_input, "later"))
                 mail_committed.set()
-                return answer("Private output")
+                return answer("Follow-up finding")
             if "hire" not in tool_results:
                 main_in_model.set()
                 user_receipts.append(main.steer("Ordinary user steering"))
@@ -295,7 +383,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mail.invocation, main.mode["turn_id"])
         finish_main.set()
         await bounded(delivery._main_job)
-        self.assertEqual(len(delivery.mail.board), 2)
+        self.assertEqual(delivery.mail.board[-1].content, "A substantive NO_UPDATE explanation")
         self.assertEqual([text.splitlines()[-1] for text in observed_batches[0] if text.startswith("Team message #")],
                          [main_input, later_input])
         self.assertIn("A substantive NO_UPDATE explanation", repr(app.frontend.events))
@@ -311,8 +399,10 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await bounded(main.prompt("Reply after compaction"))).final_text, "Reply sent")
         reporter, = main._team.local.registry.members
         await bounded(main._team.local._threads[reporter.thread_id].job)
-        self.assertEqual([mail.content for mail in delivery.mail.board],
-                         [main_input, later_input, "Fresh response after compaction"])
+        self.assertEqual([mail.content for mail in delivery.mail.board if mail.kind == "message"],
+                         [main_input, later_input, "A substantive NO_UPDATE explanation",
+                          "Fresh response after compaction", "Reply sent"])
+        self.assertEqual([m.content for m in delivery.mail.board if m.kind == "result"], ["Follow-up finding"])
 
     async def test_startup_fifo_duplicate_scope_and_trusted_sdk_admission(self):
         starting = asyncio.Event()
@@ -325,7 +415,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
             prompts = inputs(messages)
             if prompts[0].startswith("Your name is "):
                 peer_inputs[get_config()["configurable"]["thread_id"], peer.mode["turn_id"]] = prompts
-                return answer("Private")
+                return answer("WAITING")
             tool_results = results(messages)
             if "hire" not in tool_results:
                 return answer("", recruit("Ada", "hire"))
@@ -344,7 +434,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
             for request in ("follow-up one", "follow-up two", "follow-up three"):
                 if request in prompts and request not in tool_results:
                     return answer("", send("Ada", "Repeat across invocations", request))
-            return answer("Lead finished")
+            return answer("NO_UPDATE")
 
         app = await self.start(script)
         main = await app._open_team_session()
@@ -471,7 +561,8 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(clock.calls[0].cancelled())
         # Native status observation can take another model step in the same turn.
         self.assertEqual(set(observed), {main.mode["turn_id"]})
-        mail, = delivery.mail.board
+        mail, reply = delivery.mail.board
+        self.assertEqual(reply.content, "Lead follow-up")
         self.assertEqual(mail.state, "presented")
         self.assertIsNotNone(mail.receipt)
         self.assertIsNone(delivery._main_job)
@@ -485,7 +576,7 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
             if prompts[0].startswith("Your name is "):
                 name = prompts[0].splitlines()[0].removeprefix("Your name is ").removesuffix(".")
                 await release[name].wait()
-                return answer(f"Private {name}")
+                return answer("WAITING")
             if not results(messages):
                 return answer("", recruit("Ada", "hire-a"), recruit("Lin", "hire-l"))
             if any(prompt.startswith("Team lifecycle event") for prompt in prompts):
@@ -509,5 +600,5 @@ class TeamCommunicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(clock.calls), 1)
         self.assertEqual(len(idle_wakes), 1)
         self.assertEqual(len(delivery.mail.board), 0)
-        self.assertNotIn("Private Ada", repr(app.frontend.events) + repr(await state(main)))
-        self.assertNotIn("Private Lin", repr(app.frontend.events) + repr(await state(main)))
+        self.assertFalse(delivery.mail.pending("Lead"))
+        self.assertFalse(any(p.startswith("Assignment result") for p in idle_wakes[0]))

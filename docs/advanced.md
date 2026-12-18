@@ -436,17 +436,16 @@ inspect current context pressure. See [sessions](../ARCHITECTURE_DECISIONS.md#se
 ### Agent teams preview
 
 In the Textual interface, `/team` enables teams for the current conversation
-and opens its team drawer. The rail button shows or hides the roster. Main
-recruits teammates as needed, and their explicit public messages appear in the
-current conversation.
+and opens its team drawer. Ask Lead to recruit specialists and summarize
+their findings. Recruitment starts the work. Teammates return results to
+Lead automatically. Lead's final answer appears in Chat. Use a shared task
+list when several people need to claim work or track dependencies.
 
-Start a prompt with space-separated addresses such as `@Developer @Reviewer`
-to send one public message to both teammates. Include `@Main` to add Main, or
-use `@everyone` to reach the current roster. Address Main from Act mode.
-Prompts without an address go to Main. A second `/team` disbands the team
-when Main is idle and has no pending checkpoint recovery. Confirm before
-stopping working teammates. Disbanding
-discards undelivered messages and retains the public history.
+Address @Lead or a teammate by name, or use @everyone for the current roster.
+Directed messages are visible in Chat. Inspector steering and answers to
+Inspector questions keep that turn's final response in the Inspector. Agents
+can still send explicit public messages. A second /team disbands an idle
+team. Confirm before stopping unfinished work. Public history is retained.
 
 After a teammate stops, open its Inspector to **Continue**, **Restore request**,
 or **Recover** as available. **Recover** abandons only that teammate's unfinished

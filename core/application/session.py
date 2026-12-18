@@ -248,12 +248,15 @@ class MiraSession:
             and item.status in {"RUNNING", "WAITING"} and self._steering.active(item.namespace)
         )
 
-    def steer(self, text: str, *, inspection_id: str = "") -> str | None:
-        """Submit to the main agent or one active native Inspector execution."""
+    def steer(self, text: str, *, inspection_id: str = "", private: bool = False) -> str | None:
+        """Submit steering. Private team steering keeps the final response in the Inspector."""
         if self.runtime_state != "running":
             return None
         if not inspection_id:
-            return self._steering.submit(text)
+            receipt = self._steering.submit(text)
+            if receipt and private:
+                self._team.mark_private(self)
+            return receipt
         if self.can_steer(inspection_id):
             return self._steering.submit(text, self._inspections.get(inspection_id).namespace)
         return None

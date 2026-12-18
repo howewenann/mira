@@ -1,4 +1,4 @@
-"""The ordered public board and its directed delivery references."""
+"""Ordered team mail. Only ordinary messages appear on the public board."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from agent.execution.steering import STEERING_NAMESPACE
 from agent.teams.messages import TEAM_MAIL_ID_PREFIX
 from agent.teams.registry import LEAD, Teammate, TeamRegistry
 
+MailKind = Literal["message", "work", "result"]
 EVERYONE = "everyone"
 HUMAN = "You"
 READ_BEFORE_REPLY = "Message not sent: new incoming mail from this recipient is pending."
@@ -42,12 +43,18 @@ class TeamMessage(DeliveryState):
     recipient_key: str
     human_body: str | None = None
     deliveries: dict[str, HumanDelivery] = field(default_factory=dict)
+    kind: MailKind = "message"
 
     @property
     def delivery(self) -> DeliveryState:
         return self
 
     def input(self) -> HumanMessage:
+        if self.kind != "message":
+            label = "Assignment result" if self.kind == "result" else "Shared work"
+            return HumanMessage(id=f"{TEAM_MAIL_ID_PREFIX}{uuid4().hex}",
+                                content=f"{label} from {self.sender}:\n{self.content}",
+                                additional_kwargs={STEERING_NAMESPACE: ""})
         return HumanMessage(
             id=f"{TEAM_MAIL_ID_PREFIX}{uuid4().hex}",
             content=f"Team message #{self.sequence} from {self.sender} (sent {self.created_at.isoformat()}):\n{self.content}",
@@ -106,7 +113,7 @@ class TeamMail:
         self._first_active = 0
         self._board: list[TeamMessage] = []
         self._inboxes: dict[str, dict[str, InboxEntry]] = {}
-        self._duplicates: dict[tuple[str, str, str, str], TeamMessage] = {}
+        self._duplicates: dict[tuple[str, str, str, str, str], TeamMessage] = {}
         self._superseded_inputs: set[str] = set()
 
     @property
@@ -117,6 +124,8 @@ class TeamMail:
         if not 0 < sequence <= len(self._board):
             return None
         mail = self._board[sequence - 1]
+        if mail.kind != "message":
+            return None
         return {**asdict(mail), "created_at": mail.created_at.isoformat(),
                 "historical": sequence <= self._first_active}
 
@@ -151,7 +160,7 @@ class TeamMail:
                 for key, delivery in mail.deliveries.items():
                     self._restore_inbox(key, HumanInboxEntry(mail, delivery))
             else:
-                self._duplicates[mail.sender_key, mail.recipient_key, mail.origin, mail.content] = mail
+                self._duplicates[mail.sender_key, mail.recipient_key, mail.origin, mail.kind, mail.content] = mail
                 self._restore_inbox(mail.recipient_key, mail)
 
     def _restore_inbox(self, key: str, mail: InboxEntry) -> None:
@@ -186,9 +195,20 @@ class TeamMail:
         except BaseException:
             for mail in reversed(published):
                 self._board.pop()
-                del self._duplicates[mail.sender_key, mail.recipient_key, mail.origin, mail.content]
+                del self._duplicates[mail.sender_key, mail.recipient_key, mail.origin, mail.kind, mail.content]
                 self._inboxes.get(mail.recipient_key, {}).pop(mail.id, None)
             raise
+
+    def has_reply(self, member: Teammate | None, turn_id: str) -> bool:
+        """A directed report or public answer already sent in this turn wins."""
+        sender, target = (member.id, LEAD) if member else (LEAD, EVERYONE)
+        return any(m.origin == turn_id and m.sender_key == sender and m.recipient_key == target
+                   and m.kind != "work" for m in self._board[self._first_active:])
+
+    def return_final(self, member: Teammate | None, turn_id: str, text: str) -> TeamMessage:
+        target = LEAD if member else EVERYONE
+        with self.publication_batch() as published:
+            return self.stage(published, member, turn_id, target, text, kind="result" if member else "message")
 
     def commit(
         self, sender: Teammate | None, origin: str, recipient: str, content: str,
@@ -199,6 +219,7 @@ class TeamMail:
 
     def stage(
         self, published: list[TeamMessage], sender: Teammate | None, origin: str, recipient: str, content: str,
+        *, kind: MailKind = "message",
     ) -> TeamMessage:
         if not isinstance(content, str) or not content.strip():
             raise ValueError("Message must not be empty.")
@@ -217,18 +238,18 @@ class TeamMail:
             raise ValueError("Unknown recipient. Use Lead, everyone, or a name on the current team roster.")
 
         # No await or callbacks between the unread check and publication.
-        # Every directed send, including an incoming one, uses this same step.
-        if target_key != EVERYONE and any(
+        # A returned result is bound to the previous assignment, not a reply to queued mail.
+        if kind != "result" and target_key != EVERYONE and any(
             mail.sender_key == target_key for mail in self._inboxes.get(sender_key, {}).values()
         ):
             raise ValueError(READ_BEFORE_REPLY)
-        identity = sender_key, target_key, origin, content
+        identity = sender_key, target_key, origin, kind, content
         if previous := self._duplicates.get(identity):
             return previous
         mail = TeamMessage(
             uuid4().hex, len(self._board) + 1,
             sender_name, target_name, content, datetime.now(timezone.utc),
-            origin, sender_key, target_key,
+            origin, sender_key, target_key, kind=kind,
         )
         if target_key == EVERYONE:
             mail.state = "board-only"
@@ -339,18 +360,3 @@ class TeamMail:
             self._save()
             self._receipts_changed(changed)
         return newly_failed
-
-    def routing_summary(self) -> str:
-        recent = []
-        for mail in reversed(self._board[self._first_active:]):
-            if mail.state != "board-only":
-                recent.append(mail)
-                if len(recent) == 12:
-                    break
-        return ", ".join(
-            f"#{mail.sequence} {mail.sender} to {mail.recipient} ({mail.state})" if not mail.deliveries else
-            f"#{mail.sequence} {mail.sender} to " + ", ".join(
-                f"{delivery.recipient} ({delivery.state})" for delivery in mail.deliveries.values()
-            )
-            for mail in reversed(recent)
-        ) or "(none)"

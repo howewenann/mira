@@ -2466,6 +2466,18 @@ python -m cli.main --workspace $scratch --session $teamSession
   Developer to receive the new assignment and queued message. Completed actions
   from earlier work should still be present.
 
+### Autonomous review
+
+Enable /team in a disposable copy and submit the following without coaching.
+
+> Recruit two teammates to review this repository. Have one look for architectural issues and the other look for potential bugs. Discuss their findings and give me a consolidated summary.
+
+Expect two independent reviews, discussion and one visible synthesis with
+no raw registry messages. Ask "How's the review going?" while work is active.
+In a separate run stop a teammate and ask "What's happening with the review?"
+Verify the answer reflects the stop. Follow the [live gate](team-work.md)
+for the controlled fixture and repeated checks.
+
 ### Integrated team flows
 
 From the MIRA checkout, launch a fresh named session with an already configured
@@ -2492,7 +2504,8 @@ python -m cli.main --workspace . --session team-acceptance
    Expect separate execution and health rows, an idle Reviewer waking on
    the same private transcript, and one published Lead answer. Check that each
    sender's board label matches their roster colour and all @mentions use blue.
-   Private natural replies should appear only in the corresponding Inspector.
+   Ordinary teammate finals return to Lead. A turn steered privately in the
+   Inspector keeps its final there. Explicit messages remain visible in Chat.
 3. While teammates are working, submit
    `@Developer @Reviewer Also check zero, 130 and boolean inputs.`
    Expect one public message and independent delivery states. Open Developer's

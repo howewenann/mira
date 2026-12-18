@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 from deepagents.middleware import async_subagents
 from deepagents.middleware.unsupported_content import UnsupportedContentMiddleware
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.config import get_config
 
 from agent.execution import executable_tool_registry
@@ -33,7 +33,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async def script(messages):
             if inputs(messages)[-1] == "Hire" and "recruit" not in results(messages):
                 return answer("", recruit("Developer", "recruit"))
-            return answer("Done")
+            return answer("NO_UPDATE")
 
         app = await self.start(script)
         owner = await app._open_team_session()
@@ -206,13 +206,13 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         async def script(messages):
             prompts = inputs(messages)
             if prompts[0].startswith("Your name is Ada"):
-                return answer("Worker finished")
+                return answer("WAITING")
             if "hire" not in results(messages):
                 return answer("", recruit("Ada", "hire"))
             if any("Wake Lead" in prompt for prompt in prompts):
                 waking.set()
                 await finish_wake.wait()
-            return answer("Lead finished")
+            return answer("NO_UPDATE")
 
         app = await self.start(script)
         main = await app._open_team_session()
@@ -233,6 +233,8 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(main._team.local, transport)
             self.assertEqual(delivery.path.read_bytes(), saved)
 
+        clock = ManualTimer()
+        delivery._call_later = clock.call_later
         with patch.object(transport, "_open_teammate", pause_provisioning):
             turn = asyncio.create_task(main.prompt("Recruit"))
             try:
@@ -241,12 +243,10 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(turn.cancelling())
             finally:
                 finish_provisioning.set()
-            self.assertEqual((await bounded(turn)).final_text, "Lead finished")
+            self.assertEqual((await bounded(turn)).final_text, "NO_UPDATE")
 
         local, = transport.registry.members
         await bounded(transport._threads[local.thread_id].job)
-        clock = ManualTimer()
-        delivery._call_later = clock.call_later
         delivery.send(local, local.turn_id, "Lead", "Wake Lead")
         clock.fire(5)
         job = delivery._main_job
@@ -307,14 +307,15 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
             prompts = inputs(messages)
             seen.append((get_config()["configurable"]["thread_id"], prompts))
             if prompts[0].startswith("Your name is Ada"):
-                return answer("Ada's private transcript")
+                return AIMessage(content=[{"type": "reasoning", "reasoning": "Private review notes"},
+                                          {"type": "text", "text": "WAITING"}])
             if prompts[-1] == "Hire" and "a" not in results(messages):
                 return answer("", recruit("Ada", "a", "Initial private assignment"))
             if prompts[-1] == "Deliver" and "work" not in results(messages):
                 return answer("", send("Ada", "Already seen", "work"), send("everyone", "Announcement", "announce"))
             if prompts[-1] == "Send later work" and "later" not in results(messages):
                 return answer("", send("Ada", "Work after reopening", "later"))
-            return answer("Lead finished")
+            return answer("NO_UPDATE")
 
         app = await self.start(script)
         main = await app._open_team_session()
@@ -360,8 +361,8 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(seen), call_count)
         self.assertIsNone(delivery._main_timer)
         self.assertIsNone(transport._threads[restored.thread_id].job)
-        self.assertIn("Ada's private transcript", repr(reopened.teammate_history(restored.session_id)))
-        self.assertNotIn("Ada's private transcript", repr(await state(reopened)))
+        self.assertIn("Private review notes", repr(reopened.teammate_history(restored.session_id)))
+        self.assertNotIn("Private review notes", repr(await state(reopened)))
         run = await transport.client.runs.get(restored.thread_id, restored.run_id)
         self.assertEqual(run["status"], "success")
         await bounded(reopened.prompt("Open the pending reports"))
@@ -620,12 +621,12 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 if prompts[0].endswith("old assignment"):
                     working.set()
                     await asyncio.Future()
-                return answer("New private result")
+                return answer("WAITING")
             if prompts[-1] == "Recruit old" and "old" not in results(messages):
                 return answer("", recruit("Ada", "old", "old assignment"))
             if prompts[-1] == "Recruit new" and "new" not in results(messages):
                 return answer("", recruit("Ada", "new", "new assignment"))
-            return answer("Finished")
+            return answer("NO_UPDATE")
 
         app = await self.start(script)
         remote = {"name": "project-worker", "description": "A configured project worker", "graph_id": "project-worker"}
@@ -734,6 +735,7 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await bounded(delivery._main_job)
         self.assertEqual(main.team_snapshot()["members"][0]["pending"], "incomplete")
         self.assertIn("Team lifecycle event", repr(main_models[-1]))
+        self.assertIn("Ada (error)", main_models[-1][-1])
         self.assertNotIn("Private provider error detail", repr(await state(main)) + repr(app.frontend.events))
 
         delivery.send(ada, "trusted-delivery", "Lead", "Report filtered before reaching model")
@@ -769,11 +771,11 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
             if prompts[0].startswith("Your name is Ada"):
                 await finish_initial.wait()
                 delivered.extend(prompt for prompt in prompts if "New assignment" in prompt)
-                return answer("Private response")
+                return answer("WAITING")
             guidance.extend(message.text for message in messages if isinstance(message, SystemMessage))
             if "a" not in results(messages):
                 return answer("", recruit("Ada", "a"))
-            return answer("Lead finished")
+            return answer("NO_UPDATE")
 
         app = await self.start(script)
         main = await app._open_team_session()

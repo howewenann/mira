@@ -116,6 +116,8 @@ class _TeammateFrontend(NullFrontend):
                 or request.turn_id != member.turn_id or not member.run_id or delivery._closed
                 or delivery.registry.by_id(member.id) is not member or self.pending is not None):
             raise RuntimeError("The teammate interaction has no active owner.")
+        if not isinstance(request, ApprovalRequest):
+            delivery.mark_private(member.id, request.turn_id)
         pending = TeammateRequest(uuid4().hex, delivery.main.id, member.id,
                                   request.session_id, member.run_id, request.turn_id, request)
         answer = asyncio.get_running_loop().create_future()

@@ -60,6 +60,8 @@ def lead_request_notice(owner: MiraSession, request: SessionRequest):
     if (not owner.team_enabled or request.session_id != owner.id or delivery.lead_request_id
             or request.turn_id != owner.mode.get("turn_id")):
         raise RuntimeError("The Lead interaction has no active owner.")
+    if not isinstance(request, ApprovalRequest):
+        delivery.mark_private(LEAD, request.turn_id)
     request_id = delivery.lead_request_id = uuid4().hex
     content = "approval" if isinstance(request, ApprovalRequest) else "your input"
     notice = None
@@ -99,7 +101,7 @@ def team_public_message(owner: MiraSession, sequence: int) -> dict | None:
 def _team_board(mail: dict, recruitment_indices: dict[str, int]) -> tuple[dict, ...]:
     return tuple(_team_board_entry(entry, entry["sequence"] <= mail.get("first_active", 0),
                                    recruitment_indices)
-                 for entry in mail.get("board", ()))
+                 for entry in mail.get("board", ()) if entry.get("kind", "message") == "message")
 
 
 def _team_board_entry(entry: dict, historical: bool, recruitment_indices: dict[str, int]) -> dict:
@@ -171,7 +173,7 @@ def steer_teammate(owner: MiraSession, member_id: str, run_id: str | None, text:
     member, child = _teammate(owner, member_id)
     if child is None or member.run_id != run_id:
         return None
-    receipt = child.steer(text)
+    receipt = child.steer(text, private=True)
     if receipt:
         owner._team.delivery.public_notice(member_id, f"{member.name} received a human steering instruction.")
     return receipt

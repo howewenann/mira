@@ -65,7 +65,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
         async def script(messages):
             if inputs(messages)[-1] == "Hire" and "dev" not in results(messages):
                 return answer("", recruit("Developer", "dev"))
-            return answer("Done")
+            return answer("NO_UPDATE")
 
         app, owner = await self.launch(script)
         (app.workspace / "Developer").write_text("Local file", encoding="utf-8")
@@ -183,10 +183,10 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
     async def test_lead_stream_and_activity_survive_switching_and_closing(self):
         async def script(messages):
             if inputs(messages)[0].startswith("Your name is Developer"):
-                return answer("Private teammate answer")
+                return answer("WAITING")
             if "hire" not in results(messages):
                 return answer("", recruit("Developer", "hire"))
-            return answer("Private Lead answer")
+            return answer("Lead answer")
 
         app, main = await self.launch(script)
         async with app.run_test(size=(146, 44)) as pilot:
@@ -201,7 +201,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             inspector = await self.open_member(app, pilot, "Lead")
             log = inspector.transcript
             turn = log._activity_turn
-            self.assertIn("Private Lead answer", [renderable_plain(w) for w in log.query(".assistant")])
+            self.assertIn("Lead answer", [renderable_plain(w) for w in log.query(".assistant")])
             await self.open_member(app, pilot, member["id"])
             self.assertIsNot(inspector.transcript, log)
             emitter.reasoning_delta("soning")
@@ -241,7 +241,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(log._tool_blocks["id:next:read"]["result"], "other output")
             self.assertEqual(draft["result"], "private output")
             self.assertFalse(board._tool_blocks or board._turns or board.query(".activity-summary"))
-            self.assertFalse(board.query(".assistant"))
+            self.assertEqual([m["content"] for m in main.team_snapshot()["board"]], ["Lead answer"])
 
     async def test_lead_subagents_and_rubric_stay_in_the_inspector(self):
         async def script(messages):
@@ -294,7 +294,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             log = inspector.transcript
             self.assertEqual(self.reasoning(log), ["PRIVATE LEAD REASONING"])
             self.assertTrue(log.activity_is_waiting)
-            self.assertTrue(panel.is_on_screen)
+            await self.until(lambda: panel.is_on_screen)
             await self.submit_inspector(inspector, pilot, "PRIVATE STEER")
             await self.until(lambda: bool(log._steering_blocks))
             receipt, = log._steering_blocks.values()
@@ -376,8 +376,11 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Blue", answers[0])
             board = app.query_one("#chat-log", ChatLog)
             self.assertFalse(any("PRIVATE" in renderable_plain(w) for w in board.query(".message")))
+            # Removing the transient recovery notice completes on the next UI refresh.
+            await self.until(lambda: app.team_ui.recovery_notice is None and len(board.query(TeamNotice)) == 3)
             self.assertEqual([renderable_plain(w) for w in board.query(TeamNotice)],
-                             ["Lead's request was closed.", "Lead's request was answered."])
+                             ["Lead's request was closed.", "Lead's request was answered.",
+                              "Lead finished privately. Open the Inspector."])
 
     async def test_lead_inspector_stop_continue_and_abandon(self):
         started = asyncio.Event()
@@ -387,7 +390,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             if hold:
                 started.set()
                 await asyncio.Future()
-            return answer("Private continuation")
+            return answer("Resumed answer")
 
         app, main = await self.launch(script)
         async with app.run_test(size=(140, 43)) as pilot:
@@ -412,8 +415,8 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(app.team_ui.recovery_notice)
                 self.assertEqual(main.mode["turn_id"], turn_id)
             self.assertEqual([renderable_plain(w) for w in inspector.transcript.query(".assistant")],
-                             ["Private continuation"])
-            self.assertFalse(app.query_one("#chat-log", ChatLog).query(".assistant"))
+                             ["Resumed answer"])
+            self.assertEqual([m["content"] for m in main.team_snapshot()["board"]], ["Resumed answer"])
 
     async def test_private_inspector_routes_concurrent_approval_and_questions(self):
         developer_started = asyncio.Event()
@@ -455,7 +458,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
                                    "args": {"question": "Lead question", "options": ["Yes", "No"]}})
             if "main-question" in tools:
                 seen["Lead"] = messages
-            return answer("Lead continued.")
+            return answer("NO_UPDATE")
 
         app, main = await self.launch(script)
         async with app.run_test(size=(150, 47)) as pilot:
@@ -520,7 +523,8 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             inspector.post_message(Inspector.Closed())
             await self.until(lambda: inspector.teammate is None and not inspector.display)
             self.assertEqual(len(main.team_pending_requests()), 2)
-            notices[reviewer.id].scroll_visible(immediate=True)
+            await pilot.pause()
+            notices[reviewer.id].scroll_visible(immediate=True, animate=False)
             await pilot.pause()
             await pilot.click(notices[reviewer.id])
             await self.until(lambda: inspector.teammate and inspector.teammate.member_id == reviewer.id
@@ -735,6 +739,9 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             await self.open_member(app, pilot, "Lead")
             self.assertEqual(renderable_plain(main_panel.query_one("#prompt-panel-message")), "Owning Lead question")
             self.assertFalse(app.team_ui.lead.transcript._tool_blocks[draft_id]["draft"])
+            # Opening the Inspector changes the panel width and remounts its choices.
+            await pilot.pause()
+            await self.until(lambda: not main_panel._reflow_running and bool(main_panel.query("#prompt-choice-0")))
             await self.press_button(pilot, main_panel.query_one("#prompt-choice-0"))
             await bounded(resumed.wait())
             await app._load_session(other.id)
@@ -1028,7 +1035,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
                                    "args": {"question": "PRIVATE QUESTION", "options": ["One", "Two"]}})
             if "a" not in results(messages):
                 return answer("", recruit("Developer", "a"), recruit("Reviewer", "b"))
-            return answer("Lead finished")
+            return answer("NO_UPDATE")
 
         app, main = await self.launch(script)
         async with app.run_test(size=(148, 44)) as pilot:
@@ -1239,16 +1246,14 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             if prompts[0].startswith("Your name is Developer"):
                 if "peer" not in seen:
                     return answer("", send("Reviewer", "@Lead is incidental; @reviewer, see the code.", "peer"))
-                return answer("PRIVATE DEVELOPER FINAL")
+                return answer("WAITING")
             if prompts[0].startswith("Your name is Reviewer"):
-                return answer("PRIVATE REVIEWER FINAL")
+                return answer("WAITING")
             if prompts[-1] == "Recruit and announce" and "hire-a" not in seen:
                 return answer("", recruit("Reviewer", "hire-b"), recruit("Developer", "hire-a"),
                               send("everyone", "@everyonex An announcement @Developer", "announce"))
             if prompts[-1] == "Recruit and announce":
                 return answer("WAITING")
-            if prompts[-1].endswith("check all requirements"):
-                return answer("NO_UPDATE is a status. This answer is private.")
             return answer("NO_UPDATE")
 
         app, main = await self.launch(script)
@@ -1337,9 +1342,6 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
 
             chat_text = [renderable_plain(w) for w in app.query_one(ChatLog).query(".assistant")]
             self.assertEqual(chat_text.count("NO_UPDATE"), 1)
-            self.assertNotIn("NO_UPDATE is a status. This answer is private.", chat_text)
-            self.assertIn("NO_UPDATE is a status. This answer is private.",
-                          [renderable_plain(w) for w in app.team_ui.lead.transcript.query(".assistant")])
             self.assertNotIn("WAITING", chat_text)
             self.assertFalse(any("PRIVATE" in text for text in chat_text))
 
@@ -1465,7 +1467,7 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError("PRIVATE PROVIDER ERROR")
             if "hire-a" not in results(messages):
                 return answer("", recruit("Developer", "hire-a"), recruit("Reviewer", "hire-b"))
-            return answer("Lead finished")
+            return answer("NO_UPDATE")
 
         app, main = await self.launch(script)
         async with app.run_test(size=(132, 37)) as pilot:

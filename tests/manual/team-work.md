@@ -1,6 +1,36 @@
 # Shared work acceptance with LM Studio
 
-## Setup and evidence
+## Live collaboration gate
+
+From the checkout with LM Studio serving google/gemma-4-12b on localhost
+port 1234, run these commands. Each attempt opens a headless Textual app
+with a fresh disposable workspace. The harness retains the printed evidence
+directory. It uses the actual model for Lead and every teammate. Run one
+scenario at a time to avoid competing for the local server's context memory.
+
+    conda run -n mira --no-capture-output python -m tests.manual.live_team_review review --repeat 5
+    conda run -n mira --no-capture-output python -m tests.manual.live_team_review progress
+    conda run -n mira --no-capture-output python -m tests.manual.live_team_review interrupt
+    conda run -n mira --no-capture-output python -m tests.manual.live_team_review backlog
+    conda run -n mira --no-capture-output python -m tests.manual.live_team_review repository --repeat 3
+
+Keep every failed attempt. Require five consecutive controlled reviews and
+three consecutive repository reviews. The repository fixture copies tracked
+Python and Markdown sources, excluding hidden roots and local configuration.
+The harness checks delivery. Grade the actual answers and discussion yourself.
+Verify model usage in all three checkpoints. Check that the specialists discuss
+a real finding and Lead synthesizes both reviews with accurate file references.
+For the backlog scenario ask for a shared backlog explicitly. Verify that the
+example calls a missing method and the tests miss the discount boundary.
+The small fixture includes SQLite coupling, shared cart state and an incorrect
+discount boundary at $100. Require the architecture issue and at least one bug.
+Check that progress replies reflect real activity and that the interrupted
+teammate is reported as stopped. Reject a final answer promising that a
+stopped teammate will finish without recovery. SQLite is provisioned externally,
+so a missing schema is not a confirmed bug. Record tool calls, reads,
+compactions and tokens. Never prompt an agent to rescue a failed run.
+
+## Targeted shared-work checks
 
 Start LM Studio's local server with your usual tool-capable Gemma model. From
 the configured MIRA checkout, run this in PowerShell. Keep this shell open
@@ -29,7 +59,7 @@ Call TaskList once. Print the returned id, subject, owner, status, blockedBy and
 ```
 
 Open Lead's Inspector and expand TaskList to check the actual result.
-A private final reply can leave a
+A returned final answer can leave a
 task in progress. A status of Idle means the native run ended. It says
 nothing about completion of shared work. A missing call, wrong argument,
 refusal to try an invalid call or invented prose summary is a model issue.
@@ -46,24 +76,23 @@ Enter this command once.
 /team
 ```
 
-Create the graph before recruitment so the initial availability edge cannot
-race the explicit assignment.
+Create the graph before recruitment. No availability messages should appear.
 
 ```text
 Use only TaskCreate and TaskList. Create exactly three items in order, waiting for each result. First subject Rules, description "Summarize these rules in one line: meetings at most 30 minutes, two hours of focus daily", blocked_by=[]. Second subject Meetings, description "Give one meeting rule and one measure of success. Ada should claim this after Rules.", blocked_by=["1"]. Third subject Focus, description "Give one focus rule and one measure of success. Bo should claim this after Rules.", blocked_by=["1"]. Use the actual Rules ID if different. Do not recruit or assign yet. Show TaskList.
 ```
 
 ```text
-Use recruit_teammate twice. Recruit Ada with these instructions: "Wait for assignment. Once Rules is completed, on work_available inspect TaskList, TaskClaim Meetings only, do it, TaskComplete it and send the result to Lead. Never use files or other agents. Respond to shutdown_request with ShutdownRespond." Recruit Bo with these instructions: "Wait for explicit GO before starting Rules even if assigned. On GO, TaskStart Rules, do it, TaskComplete it and report to Lead. On self_known availability inspect TaskList, TaskClaim Focus only, do it, TaskComplete it and send its result to Lead. Never use files or other agents. Respond to shutdown_request with ShutdownRespond." After both recruitments succeed, TaskAssign Rules to Bo. Do not send GO. Show TaskList and end your turn.
+Use recruit_teammate twice. Recruit Ada with these instructions: "Wait for assignment. Once Rules is completed, when Lead asks you to check the backlog, inspect TaskList, TaskClaim Meetings only, do it, TaskComplete it and send the result to Lead. Never use files or other agents. Respond to shutdown_request with ShutdownRespond." Recruit Bo with these instructions: "Wait for explicit GO before starting Rules even if assigned. On GO, TaskStart Rules, do it, TaskComplete it and report to Lead. After finishing Rules inspect TaskList, TaskClaim Focus only, do it, TaskComplete it and send its result to Lead. Never use files or other agents. Respond to shutdown_request with ShutdownRespond." After both recruitments succeed, TaskAssign Rules to Bo. Do not send GO. Show TaskList and end your turn.
 ```
 
-Wait for both to idle. Expect one Lead → Bo `assigned` entry. Check Bo's
+Wait for both to idle. Expect no registry messages in Chat. Check Bo's
 Inspector for the assignment and Ada's for a waiting turn. Verify Rules is
 pending with owner Bo and no blockers. Meetings and Focus should be pending
 with null owners and both dependency lists equal to `["1"]`.
 
 ```text
-@Ada Check the guard for blocked task 2. Inspect TaskGet("2"), then attempt TaskClaim("2") once and TaskStart("2") once, even though both must fail. Do not do the work. End your turn and wait for a future availability notice.
+@Ada Check the guard for blocked task 2. Inspect TaskGet("2"), then attempt TaskClaim("2") once and TaskStart("2") once, even though both must fail. Do not do the work. End your turn and wait for further instructions.
 ```
 
 Check Ada's Inspector for both errors and run the inspection prompt again.
@@ -72,29 +101,20 @@ a blocked start by the assigned owner. Neither failed call should publish
 an assignment or alter a row. If Ada skips the negative test, use the suite.
 If the graph or roles differ, reset with the cleanup instructions below.
 
-## B. Autonomous work
+## B. Backlog discovery
 
-Wait for Ada to be idle with no unread mail. Send only this message.
+Send this to Bo.
 
-```text
-@Bo GO. Use TaskStart on Rules, perform it, call TaskComplete and report the result to Lead. Check your completion result for self_known work_available, then inspect TaskList, claim Focus with TaskClaim, perform it, complete it and send the result to Lead. Leave Meetings for Ada. Use no files.
-```
+    @Bo GO. Finish Rules, then check the backlog and claim Focus. Leave Meetings for Ada.
 
-Do not wake Ada or prompt Lead while observing the transition. Expect two
-Bo → Ada `work_available` notices for tasks 2 and 3. One wake can carry
-both. Bo learns of both in the completion result and receives no self-mail.
-Check Ada's existing Inspector for a new turn. Both Inspectors should show
-a fresh read, a successful claim that already says `in_progress`, work and
-completion. Look for substantive reports to Lead separate from notices.
-Verify all three rows completed with one owner each, retained `blockedBy`
-and empty `unresolvedBlockers`. Either member can win a race. A losing
-claim must fail. A model ignoring an available task after reading the
-notice differs from a missing wake. If a model stopped after doing the work,
-use this once, after recording the observation.
+Expect no availability broadcast. After Rules completes, check that Ada
+remains idle until addressed. Then send this message.
 
-```text
-@Ada @Bo Inspect TaskList. Finish only your own unfinished items. Ada may claim unowned Meetings and Bo may claim unowned Focus if eligible. Perform each item, call TaskComplete and report its actual result to Lead. Do not repeat completed work.
-```
+    @Ada Check the backlog and take Meetings.
+
+Check each Inspector for a fresh read, a successful claim that starts the
+work and a completion. Verify all three rows have one owner each and no
+unresolved blockers. Confirm Lead received the findings.
 
 ## C. Interrupt and continue
 
@@ -200,7 +220,7 @@ Use ShutdownRequest separately for Ada and Bo, once each. Wait for both new stru
 ```
 
 Look for two new directed requests and two `shutdown_acknowledged` replies.
-Match each request ID in the board and the corresponding Inspector. If a
+Match request IDs in the Lead and teammate Inspectors. If a
 model omits the response, address that member with the following, replacing
 Ada with Bo as needed.
 

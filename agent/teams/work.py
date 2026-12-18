@@ -134,7 +134,7 @@ class WorkState(Record):
                 raise ValueError("Only pending, unassigned work can change dependencies.")
             row.blocked_by = self._dependencies(args["blocked_by"])
             self.validate_graph()
-        elif name == "TaskClaim":
+        elif name == "TaskClaim" and row.owner != actor:
             if not self.eligible(key):
                 raise ValueError("Claim requires pending, unassigned, unblocked work.")
             row.owner, row.status = actor, "in_progress"
@@ -142,7 +142,7 @@ class WorkState(Record):
             raise ValueError("Only the assigned teammate may start or complete work.")
         elif self.blockers(row):
             raise ValueError("Task is blocked by unfinished dependencies.")
-        elif name == "TaskStart" and row.status != "completed":
+        elif name in {"TaskStart", "TaskClaim"} and row.status != "completed":
             row.status = "in_progress"
         elif name == "TaskComplete" and row.status != "pending":
             row.status = "completed"
@@ -150,16 +150,12 @@ class WorkState(Record):
             raise ValueError("Required transition: pending -> in_progress -> completed.")
         return key
 
-    def edges(self, before: WorkState, names: dict[str, str], actor: str, origin: str) -> list[Notice]:
+    def edges(self, before: WorkState, actor: str, origin: str) -> list[Notice]:
         notices = []
         for key, row in self.items.items():
             prior = before.items.get(key)
             if self.eligible(key) and not before.eligible(key):
                 row.epoch += 1
-                for peer in names:
-                    if peer != LEAD:
-                        notices.append(Notice(id=uuid4().hex, sender=actor, origin=origin, recipient=peer,
-                                              kind="work_available", task_id=key, epoch=row.epoch))
             elif row.owner and prior and row.owner != prior.owner:
                 # New work invalidates past consent. An outstanding request
                 # still needs a refusal if the recipient now owns work.

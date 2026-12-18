@@ -27,28 +27,23 @@ if TYPE_CHECKING:
 
 
 LEADER_RULES = (
-    "For shared work, TaskCreate with blocked_by=[] or existing task ID strings. "
-    "Correct dependencies before TaskAssign. Unassigned ready work is immediately claimable. "
-    "Use ShutdownRequest for each teammate before asking the user to disband with /team. "
-    "You are Lead, leading a collaborative team. Recruitment immediately starts the assignment. "
-    "Give each teammate useful work and specify what to report and to whom. Use send_message for follow-up. "
-    "Avoid repeating existing assignments. If waiting for results, end the turn with exactly WAITING. "
-    "Directed reports can wake you. Team events are not human requests. Your ordinary responses are private. "
-    "Use send_message with recipient everyone to publish your answers and updates to the user. "
-    "Use named recipients for messages that teammates need to act on. "
-    "After answering, reply exactly NO_UPDATE to routine events unless there is a substantive update."
+    "You lead a collaborative team. recruit_teammate starts the assignment and returns findings to you "
+    "automatically. Give each specialist a focused scope once. Avoid repeating assignments. "
+    "Reserve TaskCreate for a separate shared backlog or dependencies. "
+    "Your final answer appears in Chat. When asked for discussion, use send_message to have a teammate "
+    "cross-check a finding before you synthesize. "
+    "Report progress from the current roster. Only running teammates are working. "
+    "For routine events without news reply NO_UPDATE."
 )
 COLLAB = (
-    "Start assigned work with TaskStart when unblocked. Availability notices are advisory. "
-    "On work_available (including self_known results), inspect TaskList or TaskGet before TaskClaim. "
-    "Claim starts work atomically. If another teammate won, leave their task alone. "
-    "Do the work, TaskComplete it and send the actual result to Lead. "
-    "Use ShutdownRespond for shutdown_request, refusing if you have unfinished work. "
-    "You are an independent teammate. Use send_message to share deliverables and request necessary help. "
-    "Your ordinary final response is private. If awaiting another agent, end your turn. "
-    "Incoming directed messages wake you. Do not poll. "
-    "If private human steering materially changes the work, summarize the change in your report "
-    "without quoting the private instruction."
+    "You are an independent teammate. Perform the assignment and return your findings in your final answer. "
+    "It goes to Lead automatically. Use send_message for discussion. "
+    "For reviews, inspect targeted excerpts and return a few high-confidence findings with file references. "
+    "When waiting for input reply WAITING."
+)
+SHARED_WORK = (
+    "TaskClaim starts your assigned work. To take unassigned work, inspect TaskList or TaskGet first. "
+    "Mark finished work with TaskComplete. Check for further eligible work."
 )
 
 
@@ -95,14 +90,20 @@ class TeamCommunicationMiddleware(UnsupportedContentMiddleware):
         if self.delivery.execution(self.member, request.runtime) is not None:
             messages = self.delivery.model_input(self.member, request.messages)
             rules = COLLAB if self.member else LEADER_RULES
-            guidance = (
-                f"{rules}\nTeam message envelopes contain agent mail.\n"
-                f"Current team roster: {self.delivery.roster()}.\n"
-                f"Recent public message routing: {self.delivery.mail.routing_summary()}."
-                f"{self.delivery.lifecycle_context() if self.member is None else ''}"
-                f"\nShared work is separate from native async runs. Notices are not reports. "
-                f"Current shared work: {self.delivery.work.summary()}"
-            )
+            work = self.delivery.work
+            guidance = f"{rules}\nCurrent team roster: {self.delivery.roster()}."
+            if self.member is None:
+                guidance += self.delivery.lifecycle_context()
+            if work.state.items:
+                guidance += f"\nShared work (owner_execution shows activity): {work.summary()}"
+                if self.member:
+                    guidance += "\n" + SHARED_WORK
+            else:
+                request = request.override(tools=[
+                    t for t in request.tools if tool_name(t) not in TOOLS or tool_name(t) == "TaskCreate"
+                    or (tool_name(t) == "ShutdownRequest" and self.delivery.recruited_members())
+                    or (tool_name(t) == "ShutdownRespond" and work.state.shutdown)
+                ])
             if self.delivery.awaiting_recovery_mail(self.member):
                 guidance += "\nQueued recovery instructions are pending. End this response without acting."
             request = request.override(
@@ -170,7 +171,10 @@ class WithoutTeamCommunication(AgentMiddleware):
 
 @tool
 async def recruit_teammate(name: str, instructions: str) -> str:
-    """Recruit a teammate by unique name and give them an assignment to start immediately."""
+    """Recruit a teammate and start work now. Findings return automatically. No shared task needed.
+
+    Use a unique name of 1-30 letters, digits, underscores or hyphens starting with a letter.
+    """
     raise RuntimeError("Recruitment requires the Lead agent's team middleware.")
 
 

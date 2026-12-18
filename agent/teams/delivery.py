@@ -70,6 +70,7 @@ class TeamDelivery:
         self._main_timer: asyncio.TimerHandle | None = None
         self._main_job: asyncio.Task | None = None
         self._call_later = asyncio.get_running_loop().call_later
+        self._private_turns: dict[str, str] = {}
         self._waiting = False
         self._notices: list[dict] = []
         self._main_execution: dict = {}
@@ -132,6 +133,12 @@ class TeamDelivery:
             return
         self._armed = False
         self.work.state = read_work(saved, self.main.id)
+        self._private_turns = saved.get("private_turns", {})
+        if "private_turns" not in saved:
+            # Older teams kept all finals private, including interrupted turns.
+            self._private_turns = {item["member"]["id"]: item["member"].get("turn_id") or ""
+                                   for item in saved["members"]}
+            self._private_turns[LEAD] = saved["main_execution"].get("turn_id") or ""
         self._waiting = saved["waiting"]
         self._notices = saved["notices"]
         self._main_execution = saved["main_execution"]
@@ -232,6 +239,7 @@ class TeamDelivery:
     def _snapshot(self, *, disband: bool = False) -> dict:
         snapshot = {
             "version": 1, "enabled": self.enabled, "waiting": self._waiting,
+            "private_turns": self._private_turns,
             "main_execution": self._main_execution, "notices": self._notices,
             "members": self.transport.snapshot() if self.enabled else [],
             "archived_members": self._archived_members, "mail": self.mail.snapshot(),
@@ -245,14 +253,18 @@ class TeamDelivery:
             raise ValueError("Team is closed.")
         mail, created = self.mail.commit(member, origin, recipient, message)
         detail = self.deliver(mail) if created else ""
+        peer = self.registry.by_id(mail.recipient_key)
+        if peer and mail.state == "pending" and peer.status in {"stopped", "interrupted", "error", "waiting"}:
+            detail += f" {peer.name} is {peer.status}. Message queued until the teammate resumes."
         prefix = "" if created else "Identical message already recorded. "
         return prefix + mail.confirmation() + detail
 
     def deliver(self, mail: TeamMessage) -> str:
-        self._published(mail)
+        if mail.kind == "message":
+            self._published(mail)
         detail = ""
         if mail.state != "board-only":
-            if mail.recipient_key == LEAD:
+            if mail.recipient_key == LEAD and mail.kind == "message":
                 self._main_stopped = False
             try:
                 self._dispatch(mail.recipient_key)
@@ -376,12 +388,34 @@ class TeamDelivery:
         self._main_execution = {"turn_id": turn_id, "status": "stopped"}
         self.save()
 
+    def mark_private(self, key: str, turn_id: str) -> None:
+        self._private_turns[key] = turn_id
+        self.save()
+
+    def _return_final(self, session: MiraSession, final: str) -> None:
+        member = session._team.member
+        key = member.id if member else LEAD
+        turn_id = session.mode["turn_id"]
+        if self.mail.has_reply(member, turn_id):
+            return
+        if self._private_turns.get(key) == turn_id:
+            self.public_notice(key, f"{member.name if member else LEAD} finished privately. Open the Inspector.")
+            return
+        if final in {"WAITING", "NO_UPDATE"}:
+            return
+        text = final.removesuffix("\nWAITING").removesuffix("\nNO_UPDATE").strip()
+        if text:
+            self.deliver(self.mail.return_final(member, turn_id, text))
+
     def turn_finished(self, session: MiraSession, final_text: str | None, error, *, automatic: bool) -> None:
         key = session._team.member.id if session._team.member else LEAD
         self._explicit_turns.discard(key)
         self._recovery_mail.pop(key, None)
         self._missed_input.discard(key)
         was_active = self._active.pop(key, None) is not None
+        if (was_active and self.enabled and not self._closed and error is None and final_text
+                and not any(session.mode.get(flag) for flag in ("executing_plan", "executing_goal"))):
+            self._return_final(session, final_text.strip())
         if key == LEAD and self.enabled:
             failed = automatic and not isinstance(error, asyncio.CancelledError) and session.recovery is None
             if self.mail.settle(key, failed=failed):
@@ -391,7 +425,7 @@ class TeamDelivery:
                 if final == "WAITING" or final.endswith("\nWAITING"):
                     self._waiting = True
                 elif final and final != "NO_UPDATE":
-                    self._waiting = False
+                    self._waiting = any(m.status in ACTIVE for m in self.registry.members)
             if isinstance(error, asyncio.CancelledError):
                 outcome = "stopped" if self._stopped_turn_id == session.mode["turn_id"] else "interrupted"
             elif error is not None and session.recovery is not None and not session.recovery["incomplete"]:
@@ -545,7 +579,7 @@ class TeamDelivery:
             if not messages:
                 messages = (HumanMessage(
                     id=f"team-idle-{uuid4().hex}",
-                    content="Team lifecycle event. Check the current roster for teammate availability.",
+                    content=f"Team lifecycle event. Execution at this wake: {self.roster()}.",
                 ),)
             # A lifecycle-only wake gets one attempt even if the provider or
             # startup rejects it before the first model call.

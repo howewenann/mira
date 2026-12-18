@@ -1177,7 +1177,9 @@ completion. Native recruitment continues to observe its initial run. Idle
 Lead reuses its normal session prompt path with a five-second coalescing timer
 for agent reports. An explicit human address to idle Lead starts the normal Act
 prompt immediately. The timer yields to a human turn, which can pick up the
-pending mail through steering. A waiting Lead can receive a single all-idle
+pending mail through steering. Lead waits while teammates are still active
+after a progress response. Explicit WAITING remains supported. A waiting
+Lead can receive a single all-idle
 wake after the roster has no active teammates. Failed, stopped and paused
 teammates are unavailable for that check. Lifecycle context describes earlier
 events and gives Lead the current roster separately. Failures and explicit
@@ -1219,9 +1221,20 @@ The inboxes deliver its body with trusted human provenance. Human `@everyone`
 expands to the current roster. Agent announcements stay on the board.
 
 During Team mode, Chat shows human submissions, public notices and messages
-from the board. Lead uses `send_message` to publish answers to `everyone`.
-Directed mail retains its normal delivery semantics. No assistant stream or
-final reply creates a publication. Core emits session-owned notifications
+from the board. TeamDelivery routes a successful Lead final to Chat and a
+teammate final to Lead, using the native turn result. Explicit publication
+to that destination in the same turn takes precedence. Standalone WAITING
+and NO_UPDATE are coordination signals. Private Inspector steering or an
+Inspector question marks that turn private across checkpoint recovery.
+Explicit messages remain public. Never reconstruct publications by scanning
+old assistant events.
+
+Results use the same durable delivery receipts as directed messages. A
+result belongs to the finishing invocation, so a later queued assignment
+cannot block it. Work notices and results have internal kinds in the
+ordered mail log. Live and replayed Chat omit both, preserving the original
+sequence numbers. Older entries without a kind retain their visibility.
+Core emits session-owned notifications
 after publication and delivery changes. Transcript references carry durable
 board IDs. Older entries without references merge by time and board order.
 
@@ -1289,6 +1302,14 @@ and [native transport](agent/teams/transport.py).
 
 ### Shared team work
 
+Recruitment starts an independent assignment without a task row. Lead can
+create a shared backlog explicitly. The model sees management tools once a
+row exists. Newly eligible work advances its claim epoch silently. Idle
+members need an assignment or directed request to take up fresh work.
+Assignment, dependency readiness and shutdown use concise internal mail.
+TaskGet, TaskList and the current work summary join current owner execution
+to work status. Finishing an invocation never completes a row.
+
 Each active TeamDelivery owns one [work registry](agent/teams/work_registry.py).
 Native tasks identify recruited threads. A thread may own many work items
 over its lifetime. Only root team Act graphs get the role-specific
@@ -1297,7 +1318,9 @@ session router, thread, member and original tool object. Programmatic tools
 and synchronous forks have no access. Teammates must inspect eligible work
 in a prior TaskGet or TaskList result for the current availability epoch.
 [Transitions](agent/teams/work.py) recheck eligibility while committing the
-claim so concurrent readers cannot both win.
+claim so concurrent readers cannot both win. For work already assigned to the
+caller, TaskClaim and TaskStart both start the same unblocked item without
+changing ownership or generating another notice.
 
 The first mutation upgrades the active team file to version 2. One
 checksummed replacement covers the roster, board, items, saved tool results,

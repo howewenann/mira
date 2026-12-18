@@ -9,19 +9,22 @@ _SCOPE = "Shared work requires a trusted root team invocation."
 
 @tool("TaskCreate")
 async def create(subject: str, description: str, blocked_by: list[str]) -> str:
-    """Create unassigned work with existing task IDs as dependencies. Use [] for none. Exact duplicates return the current item."""
+    """Create a shared backlog item with existing task IDs as dependencies. Use [] for none.
+
+    Recruitment already starts ordinary work. Exact duplicates return the current item.
+    """
     raise RuntimeError(_SCOPE)
 
 
 @tool("TaskGet")
 async def get(task_id: str) -> str:
-    """Inspect one shared task, its dependencies and unresolved blockers by ID."""
+    """Inspect one task, its dependencies and current owner execution by ID."""
     raise RuntimeError(_SCOPE)
 
 
 @tool("TaskList")
 async def list_tasks() -> str:
-    """Inspect all shared work including owners and blockers. Do not poll."""
+    """Inspect work and blockers. Use owner_execution for current activity. Do not poll."""
     raise RuntimeError(_SCOPE)
 
 
@@ -45,7 +48,7 @@ async def start(task_id: str) -> str:
 
 @tool("TaskClaim")
 async def claim(task_id: str) -> str:
-    """After TaskGet or TaskList, atomically take and start one unblocked unassigned pending task."""
+    """Start your assigned work or atomically take unassigned work after TaskGet or TaskList. Requires unblocked work."""
     raise RuntimeError(_SCOPE)
 
 

@@ -119,7 +119,7 @@ class TeamUI:
                 return
             event.prompt.value = ""
             self.app._start_recovery(command, restore_request=command == "/continue" and pending == "interaction")
-        elif owner.steer(event.value):
+        elif owner.steer(event.value, private=True):
             event.prompt.value = ""
 
     def recovery_changed(self, pending: str) -> None:

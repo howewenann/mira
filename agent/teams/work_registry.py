@@ -26,10 +26,17 @@ class WorkRegistry:
 
     def summary(self) -> str:
         names = self.names()
-        rows = [self.state.view(key, names, brief=True) for key in self.state.items]
+        rows = [self._view(key, names, brief=True) for key in self.state.items]
         shutdown = {names[k]: {"request_id": r.request_id, "accepted": r.accepted}
                     for k, r in self.state.shutdown.items()}
         return json.dumps({"tasks": rows, "shutdown": shutdown}, ensure_ascii=False)
+
+    def _view(self, key: str, names: dict, *, brief: bool = False) -> dict:
+        row = self.state.view(key, names, brief=brief)
+        owner = self.state.items[key].owner
+        if owner and (member := self.delivery.registry.by_id(owner)):
+            row["owner_execution"] = member.status
+        return row
 
     @contextmanager
     def _transaction(self):
@@ -42,7 +49,7 @@ class WorkRegistry:
         except BaseException:
             self.state = before
             raise
-        # A dispatch failure cannot undo a durable mutation. Its board entry
+        # A dispatch failure cannot undo a durable mutation. Its notification
         # stays in the native inbox, with the same ID, for normal redelivery.
         for mail in published:
             self.delivery.deliver(mail)
@@ -63,8 +70,8 @@ class WorkRegistry:
                 raise ValueError("Committed tool-call ID reused with a different operation.")
             return previous.content
         if name in READ:
-            result = (before.view(args["task_id"], names) if name == "TaskGet"
-                      else [before.view(key, names) for key in before.items])
+            result = (self._view(args["task_id"], names) if name == "TaskGet"
+                      else [self._view(key, names) for key in before.items])
             return json.dumps({"result": result}, ensure_ascii=False)
 
         with self._transaction() as (draft, published):
@@ -72,7 +79,7 @@ class WorkRegistry:
                 result, notices = self._shutdown(actor, names, origin, args)
             else:
                 key = draft.change(actor, names, name, args)
-                notices = draft.edges(before, names, actor, origin)
+                notices = draft.edges(before, actor, origin)
                 result = draft.view(key, names)
             # A ready notice supersedes an unsent assignment with stale blockers.
             ready = {n.task_id for n in notices if n.kind == "dependency_ready"}
@@ -133,10 +140,14 @@ class WorkRegistry:
         if notice.request_id:
             body = f"request_id={notice.request_id}"
         else:
-            body = json.dumps(self.state.view(notice.task_id, names), ensure_ascii=False)
-        content = f"[Shared task registry notification] {notice.kind}: {body} (notice {notice.id})"
+            row = self.state.view(notice.task_id, names)
+            body = f"#{row['id']} {row['subject']} — {row['description']}"
+            if row["unresolvedBlockers"]:
+                body += f" (blocked by {', '.join(row['unresolvedBlockers'])})"
+        content = f"{notice.kind}: {body}"
         try:
-            mail = self.delivery.mail.stage(published, member, notice.origin, names[notice.recipient], content)
+            mail = self.delivery.mail.stage(published, member, notice.origin, names[notice.recipient], content,
+                                            kind="work")
         except ValueError as exc:
             if str(exc) != READ_BEFORE_REPLY:
                 raise
@@ -156,7 +167,7 @@ class WorkRegistry:
         with self._transaction() as (draft, published):
             retained = []
             for notice in draft.pending:
-                if not draft.current(notice):
+                if notice.kind == "work_available" or not draft.current(notice):
                     continue
                 if notice.sender != actor or self._publish(member, notice, published, names) == "deferred":
                     retained.append(notice)
