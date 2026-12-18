@@ -121,11 +121,12 @@ History or the dock to resize them. The prompt contains Add file and a model
 alias dropdown; the footer reports the active model. See the
 [workspace guide](ui/textual/README.md) for navigation and the BTW preview.
 
-In team mode, teammates return findings to Lead, who answers in Chat.
-Address `@Lead` or a teammate to discuss the work.
-Quote filenames like `@"Developer"` to avoid name collisions. Select Lead or
-a teammate in the Team drawer to inspect private work, answer requests,
-steer, stop (`Alt+Q`) or recover (`/continue` or `/recover`).
+In Team Chat, messages go to Lead by default. Use `@Name` to address a
+teammate, or select them in the Team drawer and type in their Inspector.
+Both prompts post to Team Chat. Teammates return findings to Lead, who
+answers in Chat. Quote filenames like `@"Developer"` to avoid name collisions.
+Use the Inspector to view private work, answer requests, stop (`Alt+Q`)
+or recover (`/continue` or `/recover`).
 For a shared backlog, ask Lead to create tasks or set dependencies.
 Teammates can claim ready work. Ask Lead to request shutdown from each
 teammate, wait for acknowledgements, then enter `/team` to disband.

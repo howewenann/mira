@@ -1043,7 +1043,7 @@ Button.prompt-panel-button:focus {
     color: #e8edef;
 }
 
-.message.user {
+.message.user, .message.team-incoming {
     border: solid #D6B35A;
 }
 

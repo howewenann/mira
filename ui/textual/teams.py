@@ -67,6 +67,7 @@ class TeamUI:
             self.recovery_changed("none")
         elif event.state == "ready":
             self.turn_id = ""
+        self.refresh()
 
     @property
     def lead(self) -> LeadTranscript:
@@ -119,8 +120,8 @@ class TeamUI:
                 return
             event.prompt.value = ""
             self.app._start_recovery(command, restore_request=command == "/continue" and pending == "interaction")
-        elif owner.steer(event.value, private=True):
-            event.prompt.value = ""
+        elif owner.pending_recovery == "none":
+            self.address(event, recipient=LEAD)
 
     def recovery_changed(self, pending: str) -> None:
         if self.recovery_notice is not None:
@@ -151,24 +152,29 @@ class TeamUI:
             return False
         return True
 
-    def address(self, event: PromptBox.Submitted) -> bool:
+    def address(self, event: PromptBox.Submitted, *, recipient: str = "") -> bool:
         prompt = event.prompt
         try:
-            addressed, operation = self.app.core_session.route_team_prompt(event.value)
+            addressed, operation = self.app.core_session.route_team_prompt(
+                event.value, recipient=recipient, default_lead=True,
+            )
         except (ValueError, RuntimeError, OSError) as error:
             self.app.notify(str(error), title="Team message", severity="warning")
             return True
         if addressed:
             prompt.value = ""
-            self.app._record_prompt_history(event.value.strip())
+            text = event.value.strip()
+            self.app._record_prompt_history(f"@{recipient} {text}" if recipient else text)
+            if recipient:
+                prompt.remember(text)
             if operation is not None:
                 self.subagents.prepare_turn()
                 self.app.busy = True
                 self.app._main_stream_active = False
                 self.app._set_status(state="running")
-                prompt.disabled = True
+                self.app.query_one("#prompt", PromptBox).disabled = True
                 self.app.turn_worker = self.app.run_worker(self.app._run_operation(operation), name="turn", exclusive=True)
-            else:
+            elif not recipient:
                 self.app.action_focus_prompt()
             return True
         return False
@@ -223,11 +229,14 @@ class TeamUI:
         self.refresh(team)
         chat.restore_session({**self.app.session, "events": public}, team_board=team.get("board", ()),
                              pending_requests=pending)
-        if private or self.turn_id:
+        incoming = ()
+        if self.app.core_session and (team.get("enabled") or team.get("board") or private):
+            incoming = self.app.core_session.team_inspector_mail(LEAD)
+        if private or self.turn_id or incoming:
             lead.mount_controls()
             key = self.app.session["id"], self.turn_id
             lead.transcript.restore_session(
-                {**self.app.session, "events": private}, live_turn_id=self.turn_id,
+                {**self.app.session, "events": private}, live_turn_id=self.turn_id, team_board=incoming,
                 stream_event_id=self._background_streams.get(key, 0),
                 cancel_steering=self.app._steering_cancel_action,
             )
@@ -253,7 +262,7 @@ class TeamUI:
         self.app.query_one(TeamRoster).reconcile(roster, owner_id=self.app.core_session.id if self.app.core_session else "")
         if self.app.sidebar_kind == "team":
             self.app._sync_sidebar_heading()
-        self.app.query_one(TeamActivity).reconcile(members)
+        self.app.query_one(TeamActivity).reconcile(roster)
         chat.team_enabled = enabled
         recipients = self.app.core_session.team_recipient_names() if enabled else ()
         self.app.query_one(AutocompleteInput).set_team_members(recipients)
@@ -262,8 +271,19 @@ class TeamUI:
         if self.app.core_session is None or event.session_id != self.app.core_session.id:
             return
         chat = self.app.query_one("#chat-log", ChatLog)
-        if event.state == "published":
-            entry = self.app.core_session.team_public_message(event.detail["sequence"])
+        if event.state in {"published", "internal_mail"}:
+            sequence = event.detail["sequence"]
+            inspector = self.app.query_one(Inspector)
+            logs = {LEAD: self.lead.transcript}
+            if inspector.teammate:
+                logs[inspector.teammate.member_id] = inspector.transcript
+            for member_id, log in logs.items():
+                for mail in self.app.core_session.team_inspector_mail(member_id, sequence):
+                    if mail["id"] == event.detail["message_id"]:
+                        log.team_message(mail)
+            if event.state == "internal_mail":
+                return
+            entry = self.app.core_session.team_public_message(sequence)
             if entry is not None and entry["id"] == event.detail["message_id"]:
                 chat.team_message(entry)
             return

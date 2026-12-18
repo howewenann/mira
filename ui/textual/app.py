@@ -375,7 +375,8 @@ class MiraApp(PromptInteractions, App[None]):
             self._record_prompt_history(text)
             self.run_worker(self.team_ui.toggle, name="team-toggle")
             return
-        if text.startswith("@") and self.core_session is not None and self.team_ui.address(event):
+        if (self.team_ui.enabled and self.core_session is not None and not text.startswith("/")
+                and self.team_ui.address(event)):
             return
         if self.busy or event.running:
             if text.startswith("/"):
@@ -2289,7 +2290,9 @@ class MiraApp(PromptInteractions, App[None]):
             prompt = self.query_one("#prompt", PromptBox)
             prompt.set_running(True)
             prompt.disabled = False
-            if prompt.is_on_screen and not self.query_one("#prompt-panel", PromptPanel).active and len(self.screen_stack) == 1:
+            if (prompt.is_on_screen and not self.query_one("#prompt-panel", PromptPanel).active
+                    and len(self.screen_stack) == 1
+                    and not (self.team_ui.enabled and self.query_one(Inspector).has_focus_within)):
                 prompt.focus()
         elif event.state in {"ready", "cancelling"}:
             self.query_one("#prompt", PromptBox).set_running(False)

@@ -76,13 +76,20 @@ class TeamBinding:
         if self.lead:
             self.lead.main_available()
 
-    def route_prompt(self, text: str):
+    def route_prompt(self, text: str, *, recipient: str = "", default_lead: bool = False):
         if not self.enabled:
             return False, None
-        names, body = addressed_prompt(text)
-        # A bare @ token can also be a file. Only a live recipient starts routing.
-        if not names or names[0] not in {EVERYONE, *(name.casefold() for name in self.lead.teammate_names())}:
-            return False, None
+        if recipient:
+            # An Inspector fixes the recipient. Leading file mentions stay in the body.
+            names, body = [recipient.casefold()], text
+            text = f"@{recipient} {text}"
+        else:
+            names, body = addressed_prompt(text)
+            # A bare @ token can also be a file. Only a live recipient starts routing.
+            if not names or names[0] not in {EVERYONE, *(name.casefold() for name in self.lead.teammate_names())}:
+                if not default_lead:
+                    return False, None
+                names, body = [LEAD.casefold()], text
         return True, self.lead.send_human(text, body, names)
 
 

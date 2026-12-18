@@ -262,6 +262,8 @@ class TeamDelivery:
     def deliver(self, mail: TeamMessage) -> str:
         if mail.kind == "message":
             self._published(mail)
+        else:
+            self.emit("internal_mail", {"message_id": mail.id, "sequence": mail.sequence})
         detail = ""
         if mail.state != "board-only":
             if mail.recipient_key == LEAD and mail.kind == "message":
@@ -301,7 +303,9 @@ class TeamDelivery:
                     or any(session.mode.get(flag) for flag in ("planning", "goal_staging"))):
                 raise RuntimeError("Lead is unavailable for team messages right now.")
 
-        mail = self.mail.commit_human(text, body, targets, everyone=EVERYONE in names)
+        manager = session.application.mcp_manager
+        attachments = manager.attachments_from_text(body) if manager else []
+        mail = self.mail.commit_human(text, body, targets, everyone=EVERYONE in names, attachments=attachments)
         self._published(mail)
         self._armed = True
         for key in targets:

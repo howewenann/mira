@@ -1190,9 +1190,11 @@ the registry's transitions and contain status and identity only.
 An Inspector selection is scoped to its Lead and the registry's logical
 teammate ID. The initial view replays the teammate's session record. Subsequent
 typed events update that Inspector's ChatLog in place, with tool calls scoped
-to their turn. Private steering uses the teammate's existing steering inbox,
-including its withdrawal rules. The public transcript receives status-only
-steering, interaction and lifecycle notices.
+to their turn. The conversational prompt stays available across native runs.
+Its identity follows the selected member so a turn ending cannot erase a draft.
+Both input surfaces use the same human delivery path. Inspectors address the
+selected member and unaddressed Team Chat input defaults to Lead. Recovery
+commands and native interaction controls remain scoped to the owning session.
 
 Each live teammate interrupt has a waiter owned by the teammate frontend.
 The request retains its original native payload and Lead, session, teammate,
@@ -1224,7 +1226,7 @@ During Team mode, Chat shows human submissions, public notices and messages
 from the board. TeamDelivery routes a successful Lead final to Chat and a
 teammate final to Lead, using the native turn result. Explicit publication
 to that destination in the same turn takes precedence. Standalone WAITING
-and NO_UPDATE are coordination signals. Private Inspector steering or an
+and NO_UPDATE are coordination signals. Explicit private API steering or an
 Inspector question marks that turn private across checkpoint recovery.
 Explicit messages remain public. Never reconstruct publications by scanning
 old assistant events.
@@ -1237,6 +1239,10 @@ sequence numbers. Older entries without a kind retain their visibility.
 Core emits session-owned notifications
 after publication and delivery changes. Transcript references carry durable
 board IDs. Older entries without references merge by time and board order.
+Inspectors use the same replay ordering for incoming mail, keyed by durable
+mail ID and filtered by recipient identity. They label internal work and
+results separately. Team Chat derives its working indicator from the live
+execution roster, independently of shared task status.
 
 [TeamUI](ui/textual/teams.py) selects the execution log independently of the
 visible tab. Lead is still the main session. Its existing renderer targets a

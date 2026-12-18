@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -44,6 +44,7 @@ class TeamMessage(DeliveryState):
     human_body: str | None = None
     deliveries: dict[str, HumanDelivery] = field(default_factory=dict)
     kind: MailKind = "message"
+    attachments: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def delivery(self) -> DeliveryState:
@@ -92,10 +93,13 @@ class HumanInboxEntry:
         return self.message.sender_key
 
     def input(self) -> HumanMessage:
+        metadata = {STEERING_NAMESPACE: "", "mira_team_sender": "human"}
+        if self.message.attachments:
+            metadata["mira_mcp_attachments"] = self.message.attachments
         return HumanMessage(
             id=f"{TEAM_MAIL_ID_PREFIX}{uuid4().hex}",
             content=f"Team message #{self.message.sequence} from the human user:\n{self.message.human_body}",
-            additional_kwargs={STEERING_NAMESPACE: "", "mira_team_sender": "human"},
+            additional_kwargs=metadata,
         )
 
 
@@ -120,6 +124,12 @@ class TeamMail:
     def board(self) -> tuple[TeamMessage, ...]:
         return tuple(self._board)
 
+    def entries(self, sequence: int | None = None) -> Iterator[dict]:
+        """Read ordered mail, optionally limited to one publication."""
+        entries = self._board if sequence is None else self._board[sequence - 1:sequence]
+        for mail in entries:
+            yield {**asdict(mail), "created_at": mail.created_at.isoformat()}
+
     def public_entry(self, sequence: int) -> dict | None:
         if not 0 < sequence <= len(self._board):
             return None
@@ -130,7 +140,7 @@ class TeamMail:
                 "historical": sequence <= self._first_active}
 
     def snapshot(self, *, disband: bool = False) -> dict:
-        board = [{**asdict(mail), "created_at": mail.created_at.isoformat()} for mail in self._board]
+        board = list(self.entries())
         superseded = self._superseded_inputs.copy()
         if disband:
             for entry in board[self._first_active:]:
@@ -260,11 +270,12 @@ class TeamMail:
         published.append(mail)
         return mail
 
-    def commit_human(self, text: str, body: str, targets: dict[str, str], *, everyone: bool) -> TeamMessage:
+    def commit_human(self, text: str, body: str, targets: dict[str, str], *, everyone: bool,
+                     attachments: list[dict[str, str]] | None = None) -> TeamMessage:
         mail = TeamMessage(
             uuid4().hex, len(self._board) + 1, HUMAN,
             EVERYONE if everyone else ", ".join(targets.values()), text, datetime.now(timezone.utc),
-            "human", "human", "", human_body=body,
+            "human", "human", "", human_body=body, attachments=attachments or [],
             deliveries={key: HumanDelivery(name) for key, name in targets.items()},
         )
         self._board.append(mail)

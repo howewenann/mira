@@ -525,8 +525,13 @@ class MiraSession:
     def team_recipient_names(self) -> tuple[str, ...]:
         return self._team.lead.teammate_names() if self.team_enabled else ()
 
-    def route_team_prompt(self, text: str) -> tuple[bool, Awaitable[None] | None]:
-        return self._team.route_prompt(text)
+    def route_team_prompt(
+        self, text: str, *, recipient: str = "", default_lead: bool = False,
+    ) -> tuple[bool, Awaitable[None] | None]:
+        return self._team.route_prompt(text, recipient=recipient, default_lead=default_lead)
+
+    def team_inspector_mail(self, member_id: str, sequence: int | None = None) -> tuple[dict, ...]:
+        return views.team_inspector_mail(self, member_id, sequence)
 
     def _build_pair(self, team: TeamBinding):
         from core.application.app import build_agent_pair

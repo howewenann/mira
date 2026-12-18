@@ -229,7 +229,7 @@ async def run_user_turn(
             for index, message in enumerate(messages):
                 if isinstance(message, HumanMessage):
                     extra = dict(message.additional_kwargs)
-                    extra["mira_mcp_attachments"] = all_attachments
+                    extra["mira_mcp_attachments"] = [*all_attachments, *extra.get("mira_mcp_attachments", ())]
                     messages[index] = message.model_copy(update={"additional_kwargs": extra})
                     break
         return messages

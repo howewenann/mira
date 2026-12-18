@@ -161,7 +161,8 @@ class TeamActivity(Static):
         self._frame = (self._frame + 1) % len(SPINNER_FRAMES)
         names = " and ".join(filter(None, (", ".join(self.running[:-1]), self.running[-1])))
         verb = "is" if len(self.running) == 1 else "are"
-        self.update(f"{SPINNER_FRAMES[self._frame]} {names} {verb} running...")
+        action = "working" if LEAD in self.running else "running"
+        self.update(f"{SPINNER_FRAMES[self._frame]} {names} {verb} {action}...")
 
 
 def split_team_history(events):

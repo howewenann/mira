@@ -80,8 +80,9 @@ class Inspector(Vertical):
     def transcript(self) -> ChatLog:
         return self.query_one("#lead-log" if self.team_view.lead else "#inspector-log", ChatLog)
 
-    def _set_prompt(self, steerable: bool, *, clear: bool = False, recovery: str = "none") -> None:
-        available = steerable or recovery != "none"
+    def _set_prompt(self, steerable: bool, *, clear: bool = False, recovery: str = "none",
+                    conversational: bool = False) -> None:
+        available = conversational or steerable or recovery != "none"
         prompt = self._prompt
         if prompt is None:
             if not available:

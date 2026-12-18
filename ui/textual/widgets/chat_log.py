@@ -415,6 +415,10 @@ class ChatLog(VerticalScroll):
         """Append a persisted user message with its session timestamp."""
         self._reset_delegation_group()
         title = "you (plan)" if planning else "you"
+        # The native recruitment prompt is the teammate session's only recorded
+        # user event. Later human inputs arrive as addressed mail.
+        if self.inspector_sender and self.inspector_sender != LEAD:
+            title = f"{LEAD} · Assignment"
         body = team_message_text(text) if self.team_enabled or self.inspector_sender else Text(text)
         block = self._add_block(title, body, "message user", created_at=created_at)
         if frontend_event is not None:
@@ -427,7 +431,20 @@ class ChatLog(VerticalScroll):
     def team_message(self, entry: dict) -> None:
         message_id = entry["id"]
         if message_id in self._team_bubbles:
-            self.update_team_delivery(entry)
+            if not self.inspector_sender:
+                self.update_team_delivery(entry)
+            return
+        if self.inspector_sender:
+            label = {"result": "Assignment result", "work": "Shared work"}.get(entry["kind"])
+            title = entry["sender"]
+            if label:
+                title += f" · {label}"
+            # A notice stays visible inside the active turn, ahead of subsequent
+            # replies, without splitting the turn or closing its tool activity.
+            block = self._add_block(title, team_message_text(entry["content"]), "message team-incoming",
+                                    created_at=entry["created_at"])
+            block.team_message_id = message_id
+            self._team_bubbles[message_id] = block
             return
         sender, recipient, content = entry["sender"], entry["recipient"], entry["content"]
         if "deliveries" in entry:

@@ -91,6 +91,23 @@ def team_pending_requests(owner: MiraSession) -> tuple[str, ...]:
     )
 
 
+def team_inspector_mail(owner: MiraSession, member_id: str, sequence: int | None) -> tuple[dict, ...]:
+    """Project only mail addressed to this Inspector, including internal deliveries."""
+    delivery = owner._team.lead
+    if delivery is not None:
+        entries = delivery.mail.entries(sequence)
+    elif member_id == LEAD and sequence is None and owner._team.member is None:
+        saved = TeamDelivery.read(owner.store.session_directory(owner.id) / "team.json")
+        entries = saved.get("mail", {}).get("board", ())
+    else:
+        return ()
+    return tuple(
+        {"id": item["id"], "sender": item["sender"], "kind": item.get("kind", "message"),
+         "content": item.get("human_body") or item["content"], "created_at": item["created_at"]}
+        for item in entries if member_id in item.get("deliveries", {}) or member_id == item["recipient_key"]
+    )
+
+
 def team_public_message(owner: MiraSession, sequence: int) -> dict | None:
     delivery = owner._team.delivery
     if owner.team_enabled and (entry := delivery.mail.public_entry(sequence)) is not None:

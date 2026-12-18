@@ -2433,9 +2433,10 @@ python -m cli.main --workspace $scratch --session $teamSession
    `Lead, use write_file yourself to create /lead-check.txt containing BLUE. Wait for approval. Publish completion to everyone.`
    Click the public approval notice. Inspect the proposed content privately.
    While approval waits, steer Lead with `Also mention BLUE in the update.`
-   Withdraw the steering receipt before delivery. Switch to Bo and back,
-   close and reopen Lead, then approve once. Verify the file and the settled
-   notice. The controls, steering receipt and tool result stay private.
+   Check for one public message addressed to Lead and one incoming You
+   bubble in Lead's Inspector. Switch to Bo and back, close and reopen Lead,
+   then approve once. Verify the file and the settled notice. The approval
+   controls and tool result stay private.
 5. **Stop and recovery.** Send
    `@Ada Use ask_user to ask me to choose Red or Blue and wait for my answer.`
    Leave Ada waiting. Send `Lead, draft 100 numbered test cases privately without tools.`
@@ -2512,14 +2513,19 @@ python -m cli.main --workspace . --session team-acceptance
    Expect separate execution and health rows, an idle Reviewer waking on
    the same private transcript, and one published Lead answer. Check that each
    sender's board label matches their roster colour and all @mentions use blue.
-   Ordinary teammate finals return to Lead. A turn steered privately in the
-   Inspector keeps its final there. Explicit messages remain visible in Chat.
+   Ordinary teammate finals return to Lead as assignment results. Check
+   incoming sender names and work notices in the receiving Inspector.
+   Explicit messages remain visible in Chat.
 3. While teammates are working, submit
    `@Developer @Reviewer Also check zero, 130 and boolean inputs.`
    Expect one public message and independent delivery states. Open Developer's
-   Inspector, send two private steering messages during a long-running turn,
-   and cancel one before handoff. Close the Inspector and reopen it. Check the
-   cancelled and incorporated statuses and that Lead's prompt stays usable.
+   Inspector and send a follow-up during execution and another when idle.
+   Repeat in Lead's Inspector and compare with untagged Chat, `@Lead` and
+   `@Developer` during execution and while idle. Each submission appears
+   once on the board and once under You in the recipient's Inspector.
+   Check that Lead's working indicator tracks human turns and automatic
+   wakes. Leave a draft across completion, then submit it. Reopen the
+   session and check the same order and sender names without duplicates.
    Type `@dev`, `@Dev`, and `@DEV` and verify the same completions. In a scratch
    workspace containing a file named `Developer`, select each of the matching
    entries. The TEAM entry inserts `@Developer` and the FILE entry inserts

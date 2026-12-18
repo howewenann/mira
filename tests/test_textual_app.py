@@ -687,16 +687,17 @@ def mcp_activity_snapshot(
 
 
 class TextualAppTests(unittest.IsolatedAsyncioTestCase):
-    async def test_team_lead_inspector_marks_steering_private(self):
+    async def test_team_lead_inspector_routes_public_mail(self):
         app = make_app()
         async with app.run_test():
             owner = app.core_session
-            prompt = SimpleNamespace(value="Inspector instruction")
+            prompt = PromptBox()
+            prompt.value = "Inspector instruction"
             submission = SimpleNamespace(value=prompt.value, prompt=prompt)
             with (patch.object(type(owner), "team_enabled", new_callable=PropertyMock, return_value=True),
-                  patch.object(owner, "steer", return_value="receipt") as steer):
+                  patch.object(owner, "route_team_prompt", return_value=(True, None)) as route):
                 app.team_ui.submit_lead(owner, submission)
-                steer.assert_called_once_with("Inspector instruction", private=True)
+                route.assert_called_once_with("Inspector instruction", recipient="Lead", default_lead=True)
                 self.assertEqual(prompt.value, "")
 
     async def test_unsettled_team_requires_explicit_force_disband(self) -> None:
