@@ -9,6 +9,7 @@ directory. It uses the actual model for Lead and every teammate. Run one
 scenario at a time to avoid competing for the local server's context memory.
 
     conda run -n mira --no-capture-output python -m tests.manual.live_team_review review --repeat 5
+    conda run -n mira --no-capture-output python -m tests.manual.live_team_review independent
     conda run -n mira --no-capture-output python -m tests.manual.live_team_review progress
     conda run -n mira --no-capture-output python -m tests.manual.live_team_review interrupt
     conda run -n mira --no-capture-output python -m tests.manual.live_team_review backlog --repeat 3
@@ -17,10 +18,24 @@ scenario at a time to avoid competing for the local server's context memory.
 Keep every failed attempt. Require five consecutive controlled reviews and
 three consecutive repository reviews. The repository fixture copies tracked
 Python and Markdown sources, excluding hidden roots and local configuration.
-The harness checks delivery. Grade the actual answers and discussion yourself.
-Verify model usage in all three checkpoints. Check that the specialists discuss
-a real finding and Lead synthesizes both reviews with accurate file references.
+Verify model usage in all three checkpoints. Reject any request to edit
+files, any approval, or changes to the reviewed sources. The harness matches
+a delivered request with a reply from its receiving turn before synthesis.
+This establishes the order of messages. Grade their substance separately.
+
+For each discussion, inspect the numbered exchange in the session's team.json.
+Identify the first specialist's concrete finding, the other specialist's
+independent check against a file or requirement, and how Lead used that
+verdict in Chat. An acknowledgement or repeated assignment fails. Check
+the actual file contents and tool results against the cited evidence.
+Read every Lead update in order. Reject claims of a completed team review
+before both specialists report, even if a later answer corrects the claim.
+The independent scenario should produce two reports and a synthesis without
+a cross-check. Neither ordinary scenario should create a shared backlog.
+
 Require three consecutive backlog runs with both specialists contributing.
+Compare recruitment instructions with task ownership. Reject duplicate
+whole-backlog assignments even when the registry lists distinct owners.
 Check that each completed task sends one internal report, that Chat shows
 the synthesis, and that the small fixture needs no compaction. Verify that
 the summary covers the README, the example calling a missing method and

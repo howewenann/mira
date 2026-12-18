@@ -2472,8 +2472,16 @@ Enable /team in a disposable copy and submit the following without coaching.
 
 > Recruit two teammates to review this repository. Have one look for architectural issues and the other look for potential bugs. Discuss their findings and give me a consolidated summary.
 
-Expect two independent reviews, discussion and one visible synthesis with
-no raw registry messages. Ask "How's the review going?" while work is active.
+Expect a specific finding checked by the other specialist and a visible
+synthesis that uses the reply. Reviewers should cite evidence and leave the
+files unchanged. Reject raw registry messages and edit requests.
+
+In a fresh team, try the same review without requesting discussion.
+
+> Recruit two teammates for independent reviews of this repository. Have one look at the architecture and the other look for bugs. Give me a consolidated summary.
+
+Expect both findings in Chat through Lead's summary without a cross-check.
+In a separate progress run ask "How's the review going?" while work is active.
 In a separate run stop a teammate and ask "What's happening with the review?"
 Verify the answer reflects the stop. Follow the [live gate](team-work.md)
 for the controlled fixture and repeated checks.

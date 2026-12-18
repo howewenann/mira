@@ -1302,9 +1302,16 @@ and [native transport](agent/teams/transport.py).
 
 ### Shared team work
 
-Recruitment starts an independent assignment without a task row. Lead can
-create a shared backlog explicitly. The model sees management tools once a
-row exists. Newly eligible work advances its claim epoch silently. Idle
+Recruitment starts an independent assignment without a task row.
+Lead delegates distinct scopes and preserves the human's constraints.
+For reviews the agents compare documented requirements with implementation
+and propose changes unless asked to edit. When discussion is requested,
+Lead asks another specialist to verify a finding using ordinary directed
+mail before synthesis. This is model guidance. No extra review turn is
+scheduled by the runtime.
+
+Lead can create a shared backlog explicitly. The model sees management tools
+once a row exists. Newly eligible work advances its claim epoch silently. Idle
 members need an assignment or directed request to take up fresh work.
 Assignment, dependency readiness and shutdown use concise internal mail.
 TaskGet, TaskList and the current work summary join current owner execution

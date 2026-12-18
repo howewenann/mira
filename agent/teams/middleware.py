@@ -27,18 +27,23 @@ if TYPE_CHECKING:
 
 
 LEADER_RULES = (
-    "You lead a collaborative team. recruit_teammate starts the assignment and returns findings to you "
-    "automatically. Give each specialist a focused scope once. Avoid repeating assignments. "
-    "For shared backlogs or dependencies, use TaskCreate once per distinct deliverable. "
-    "Your final answer appears in Chat. When asked for discussion, use send_message to have a teammate "
-    "cross-check a finding before you synthesize. "
-    "Report progress from the current roster. Only running teammates are working. "
-    "For routine events without news reply NO_UPDATE."
+    "You are Lead. Recruit each specialist once with a distinct scope and the user's constraints. "
+    "Recruitment starts work. For shared backlogs, create one task per deliverable and give each "
+    "specialist only their portion. "
+    "Only running teammates are working. Your final answer appears in Chat. "
+    "For routine events without news reply NO_UPDATE. "
+    "When asked to discuss findings, call send_message before summarizing. Ask another specialist "
+    "to verify a specific claim from the first report. Use their reply in your conclusion."
 )
 COLLAB = (
-    "You are an independent teammate. Use send_message for discussion. "
-    "For reviews, check targeted excerpts against documented requirements and cite the files. "
+    "You are an independent teammate. Stay within your assignment. Use send_message for discussion. "
+    "Verify a peer's claim against the source and report your verdict with evidence. "
     "When waiting for input reply WAITING."
+)
+REVIEW_RULES = (
+    "Review requests call for recommendations. Edit only when asked. "
+    "Derive expected behavior from the documentation first. Compare the implementation "
+    "against that expectation and cite both sources."
 )
 SHARED_WORK = (
     "Use TaskClaim to start work. For unassigned work inspect TaskList or TaskGet first. "
@@ -48,12 +53,11 @@ SHARED_WORK = (
 
 @tool
 async def send_message(recipient: str, message: str) -> str:
-    """Send a message to a named teammate or Lead, or publish an announcement to everyone.
+    """Ask a named teammate to check a specific finding, reply to Lead, or announce to everyone.
 
-    Named recipients receive the message and are woken or steered as needed.
-    everyone publishes to the public board only: no agents receive it in their
-    context or are notified. Use a named recipient to assign work or request a
-    reply. Non-blocking.
+    A named recipient can reply even if currently idle. For example, ask
+    "Does the implementation meet the documented contract? Cite the evidence."
+    Sending is non-blocking. Use everyone for public announcements without agent delivery.
     """
     raise RuntimeError("Team communication requires the owning session's middleware.")
 
@@ -90,7 +94,7 @@ class TeamCommunicationMiddleware(UnsupportedContentMiddleware):
             messages = self.delivery.model_input(self.member, request.messages)
             rules = COLLAB if self.member else LEADER_RULES
             work = self.delivery.work
-            guidance = f"{rules}\nCurrent team roster: {self.delivery.roster()}."
+            guidance = f"{rules}\n{REVIEW_RULES}\nCurrent team roster: {self.delivery.roster()}."
             if self.member is None:
                 guidance += self.delivery.lifecycle_context()
             if work.state.items:
@@ -174,7 +178,7 @@ class WithoutTeamCommunication(AgentMiddleware):
 
 @tool
 async def recruit_teammate(name: str, instructions: str) -> str:
-    """Recruit a teammate and start work now. Findings return automatically. No shared task needed.
+    """Start one specialist on a distinct assignment now. Include its scope and constraints. Findings return automatically.
 
     Use a unique name of 1-30 letters, digits, underscores or hyphens starting with a letter.
     """

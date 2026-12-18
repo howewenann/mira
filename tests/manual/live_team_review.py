@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import shutil
@@ -24,10 +25,52 @@ REVIEW = (
     "Recruit two teammates to review this repository. Have one look for architectural issues "
     "and the other look for potential bugs. Discuss their findings and give me a consolidated summary."
 )
+INDEPENDENT = (
+    "Recruit two teammates for independent reviews of this repository. Have one look at the architecture "
+    "and the other look for bugs. Give me a consolidated summary."
+)
 BACKLOG = (
     "Create a shared backlog for reviewing the documentation, examples and tests. Divide the work "
     "between two teammates as they become available and give me the most important improvements."
 )
+
+
+def source_snapshot(root):
+    """Compare the user workspace while excluding MIRA's runtime files."""
+    files = {}
+    for entry in root.iterdir():
+        if entry.name == ".mira":
+            continue
+        for path in entry.rglob("*") if entry.is_dir() else [entry]:
+            if path.is_file():
+                files[path.relative_to(root)] = hashlib.sha256(path.read_bytes()).digest()
+    return files
+
+
+def check_review(mail, reviewers, synthesis, *, independent=False):
+    """Check the exchange structurally. Grade its substance from the retained evidence."""
+    delivered = [m for m in mail if m["state"] == "presented" and m["kind"] != "work"]
+    reports = [m for m in delivered if m["sender_key"] in reviewers and m["recipient_key"] == "Lead"]
+    assert {m["sender_key"] for m in reports} == reviewers, "Missing specialist result"
+    assert synthesis > max(m["sequence"] for m in reports), "No synthesis after both reports"
+    for request in delivered:
+        reviewer = request["recipient_key"]
+        sender = request["sender_key"]
+        if reviewer not in reviewers:
+            continue
+        if sender == "Lead":
+            if not any(m["sender_key"] != reviewer and m["sequence"] < request["sequence"] for m in reports):
+                continue  # Initial delegation.
+        elif sender not in reviewers:
+            continue
+        assert not independent, "Unrequested cross-check during independent reviews"
+        for reply in delivered:
+            if (reply["sender_key"] == reviewer and reply["recipient_key"] in {"Lead", sender}
+                    and request["invocation"] and reply["origin"] == request["invocation"]
+                    and request["sequence"] < reply["sequence"] < synthesis):
+                print("Inspect exchange", request["sequence"], reply["sequence"], flush=True)
+                return
+    assert independent, "No answered cross-check before synthesis"
 
 
 def print_usage(directory):
@@ -46,7 +89,9 @@ def print_usage(directory):
                     if isinstance(message, AIMessage) and message.usage_metadata:
                         tokens.append(message.usage_metadata["input_tokens"])
         events = record["events"]
-        tools = sum(e["type"] == "tool_call" for e in events)
+        calls = [e["name"] for e in events if e["type"] == "tool_call"]
+        assert not {"write_file", "edit_file", "delete"}.intersection(calls), "Review attempted a file change"
+        tools = len(calls)
         read_chars = sum(len(e["output"]) for e in events if e.get("name") == "read_file" and "output" in e)
         compactions = sum(e["type"] == "compaction" for e in events)
         total_compactions += compactions
@@ -128,6 +173,7 @@ async def submit(app, pilot, text):
 
 async def review(scenario):
     root = workspace(scenario)
+    original = source_snapshot(root)
     os.environ["MIRA_SESSION_DIR"] = str(root / ".mira" / "_sessions")
     application = await MiraApplication.start(workspace=root)
     try:
@@ -138,7 +184,8 @@ async def review(scenario):
             await submit(app, pilot, "/team ")
             while not lead.team_enabled:
                 await asyncio.sleep(0.1)
-            await submit(app, pilot, BACKLOG if scenario == "backlog" else REVIEW)
+            prompt = {"backlog": BACKLOG, "independent": INDEPENDENT}.get(scenario, REVIEW)
+            await submit(app, pilot, prompt)
             quiet = 0
             question_after = None
             follow_up = False
@@ -203,15 +250,12 @@ async def review(scenario):
             if scenario != "interrupt":
                 assert all(m["id"] in reports for m in members), "Missing specialist result"
                 assert all(m["status"] == "idle" for m in members)
-            if scenario in ("review", "repository"):
+            if scenario in ("review", "repository", "independent"):
                 assert not team.get("work", {}).get("items"), "Ordinary review created redundant shared tasks"
-                names = {p["name"] for p in members}
-                returned = [m["sequence"] for m in team["mail"]["board"]
-                            if m["sender"] in names and m["recipient"] == "Lead"]
-                assert any(m["recipient"] in names and (m["sender"] in names or m["sequence"] > min(returned))
-                           for m in board), "No discussion of findings"
-                assert answers[-1]["sequence"] > max(returned), "No synthesis after both reports"
-                if scenario == "review":
+                check_review(team["mail"]["board"], {m["id"] for m in members}, answers[-1]["sequence"],
+                             independent=scenario == "independent")
+                if scenario != "repository":
+                    assert not compactions, "Small review required compaction"
                     summary = answers[-1]["content"].casefold()
                     assert "sqlite" in summary and ("mutable" in summary or "100" in summary), "Check seeded findings"
             if scenario == "backlog":
@@ -231,11 +275,12 @@ async def review(scenario):
             print("Delivery checks passed. Review accuracy and discussion in the retained session.", flush=True)
     finally:
         await application.shutdown()
+        assert source_snapshot(root) == original, "Review changed the workspace"
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scenario", choices=["review", "progress", "interrupt", "backlog", "repository"])
+    parser.add_argument("scenario", choices=["review", "independent", "progress", "interrupt", "backlog", "repository"])
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
     if args.repeat < 1:
