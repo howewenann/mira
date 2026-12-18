@@ -62,10 +62,11 @@ class WorkRegistry:
         names = self.names()
         if member and not any(member is m for m in self.delivery.recruited_members()):
             raise ValueError("Only a current teammate can access shared work.")
-        validate(actor, name, args)
         text(call_id)
         before = self.state
-        if previous := before.calls.get(actor, {}).get(call_id):
+        previous = before.calls.get(actor, {}).get(call_id)
+        validate(actor, name, args, committed=previous is not None)
+        if previous:
             if previous.name != name or json.dumps(previous.args, sort_keys=True) != json.dumps(args, sort_keys=True):
                 raise ValueError("Committed tool-call ID reused with a different operation.")
             return previous.content
@@ -79,6 +80,11 @@ class WorkRegistry:
                 result, notices = self._shutdown(actor, names, origin, args)
             else:
                 key = draft.change(actor, names, name, args)
+                if name == "TaskComplete":
+                    findings = text(args["result"])
+                    if before.items[key].status != "completed":
+                        report = f"Completed #{key} {draft.items[key].subject}\n{findings}"
+                        self.delivery.mail.stage(published, member, origin, LEAD, report, kind="result")
                 notices = draft.edges(before, actor, origin)
                 result = draft.view(key, names)
             # A ready notice supersedes an unsent assignment with stale blockers.

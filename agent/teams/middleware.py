@@ -29,21 +29,20 @@ if TYPE_CHECKING:
 LEADER_RULES = (
     "You lead a collaborative team. recruit_teammate starts the assignment and returns findings to you "
     "automatically. Give each specialist a focused scope once. Avoid repeating assignments. "
-    "Reserve TaskCreate for a separate shared backlog or dependencies. "
+    "For shared backlogs or dependencies, use TaskCreate once per distinct deliverable. "
     "Your final answer appears in Chat. When asked for discussion, use send_message to have a teammate "
     "cross-check a finding before you synthesize. "
     "Report progress from the current roster. Only running teammates are working. "
     "For routine events without news reply NO_UPDATE."
 )
 COLLAB = (
-    "You are an independent teammate. Perform the assignment and return your findings in your final answer. "
-    "It goes to Lead automatically. Use send_message for discussion. "
-    "For reviews, inspect targeted excerpts and return a few high-confidence findings with file references. "
+    "You are an independent teammate. Use send_message for discussion. "
+    "For reviews, check targeted excerpts against documented requirements and cite the files. "
     "When waiting for input reply WAITING."
 )
 SHARED_WORK = (
-    "TaskClaim starts your assigned work. To take unassigned work, inspect TaskList or TaskGet first. "
-    "Mark finished work with TaskComplete. Check for further eligible work."
+    "Use TaskClaim to start work. For unassigned work inspect TaskList or TaskGet first. "
+    "Report each finished task using TaskComplete with your findings. Lead receives them automatically."
 )
 
 
@@ -98,7 +97,11 @@ class TeamCommunicationMiddleware(UnsupportedContentMiddleware):
                 guidance += f"\nShared work (owner_execution shows activity): {work.summary()}"
                 if self.member:
                     guidance += "\n" + SHARED_WORK
+                    # Keep TaskStart executable for resuming older tool calls only.
+                    request = request.override(tools=[t for t in request.tools if tool_name(t) != "TaskStart"])
             else:
+                if self.member:
+                    guidance += "\nPerform the assignment and return findings in your final answer to Lead."
                 request = request.override(tools=[
                     t for t in request.tools if tool_name(t) not in TOOLS or tool_name(t) == "TaskCreate"
                     or (tool_name(t) == "ShutdownRequest" and self.delivery.recruited_members())
@@ -160,7 +163,7 @@ class TeamCommunicationMiddleware(UnsupportedContentMiddleware):
             if isinstance(message, ToolMessage) and message.name in READ and message.status == "success":
                 if message.additional_kwargs.get("mira_work_read", {}).get(key) == expected:
                     return
-        raise ValueError("Inspect this availability epoch with TaskGet or TaskList before claiming.")
+        raise ValueError("Inspect the current unassigned task with TaskGet or TaskList before claiming it.")
 
 
 class WithoutTeamCommunication(AgentMiddleware):

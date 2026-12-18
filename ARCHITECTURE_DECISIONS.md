@@ -1318,9 +1318,18 @@ session router, thread, member and original tool object. Programmatic tools
 and synchronous forks have no access. Teammates must inspect eligible work
 in a prior TaskGet or TaskList result for the current availability epoch.
 [Transitions](agent/teams/work.py) recheck eligibility while committing the
-claim so concurrent readers cannot both win. For work already assigned to the
-caller, TaskClaim and TaskStart both start the same unblocked item without
-changing ownership or generating another notice.
+claim so concurrent readers cannot both win. TaskClaim also starts unblocked
+work already assigned to the caller. TaskStart stays registered for checkpoint
+recovery and is omitted from the tools shown to the model.
+
+TaskComplete takes a task ID and nonempty findings. The first completion
+stages a task-labelled internal result for Lead in the same transaction as
+the status change and dependency notices. Dispatch follows persistence.
+The result counts as the teammate's reply for that turn, so a closing
+assistant response does not repeat it. Each task has its own result even
+when the same teammate finishes several in one turn. Replaying an old
+committed completion without findings returns its saved response without
+creating mail. New calls require findings.
 
 The first mutation upgrades the active team file to version 2. One
 checksummed replacement covers the roster, board, items, saved tool results,

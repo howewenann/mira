@@ -72,7 +72,7 @@ def _validate(state: WorkState, peers: set[str]) -> None:
         for key, mutation in calls.items():
             text(key)
             text(mutation.checkpoint_id)
-            validate(actor, mutation.name, mutation.args)
+            validate(actor, mutation.name, mutation.args, committed=True)
             if mutation.name in READ or "result" not in json.loads(mutation.content):
                 raise ValueError("Invalid mutation record.")
     seen = set()

@@ -9,7 +9,8 @@ _SCOPE = "Shared work requires a trusted root team invocation."
 
 @tool("TaskCreate")
 async def create(subject: str, description: str, blocked_by: list[str]) -> str:
-    """Create a shared backlog item with existing task IDs as dependencies. Use [] for none.
+    """Create one independently assignable backlog item. Each item has one owner.
+    Use existing task IDs for dependencies or [] for none.
 
     Recruitment already starts ordinary work. Exact duplicates return the current item.
     """
@@ -53,8 +54,8 @@ async def claim(task_id: str) -> str:
 
 
 @tool("TaskComplete")
-async def complete(task_id: str) -> str:
-    """Complete your in-progress task only after performing the work."""
+async def complete(task_id: str, result: str) -> str:
+    """Finish one in-progress task and send its findings to Lead. Include the actual findings in result."""
     raise RuntimeError(_SCOPE)
 
 
@@ -76,9 +77,12 @@ MEMBER_TOOLS = (get, list_tasks, start, claim, complete, respond)
 TOOLS = {spec.name: spec for spec in (*LEAD_TOOLS, *MEMBER_TOOLS)}
 
 
-def validate(actor: str, name: str, args: dict) -> None:
+def validate(actor: str, name: str, args: dict, *, committed: bool = False) -> None:
     spec = TOOLS.get(name)
     if spec is None or spec not in (LEAD_TOOLS if actor == LEAD else MEMBER_TOOLS):
         raise ValueError("Tool is unavailable for this team role.")
+    # Before combined reporting, stored completions contained only the task ID.
+    if committed and name == "TaskComplete" and isinstance(args, dict) and args.keys() == {"task_id"}:
+        return
     if not isinstance(args, dict) or args.keys() != spec.args.keys():
         raise ValueError(f"{name} expects exactly: {', '.join(spec.args) or 'no arguments'}.")

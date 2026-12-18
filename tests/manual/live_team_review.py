@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -32,6 +33,7 @@ BACKLOG = (
 def print_usage(directory):
     """Measure completed model calls, including those removed by compaction."""
     serde = JsonPlusSerializer()
+    total_compactions = 0
     for transcript in sorted(directory.rglob("session.json")):
         record = json.loads(transcript.read_text(encoding="utf-8"))
         path = transcript.with_name("checkpoints.db")
@@ -47,10 +49,12 @@ def print_usage(directory):
         tools = sum(e["type"] == "tool_call" for e in events)
         read_chars = sum(len(e["output"]) for e in events if e.get("name") == "read_file" and "output" in e)
         compactions = sum(e["type"] == "compaction" for e in events)
+        total_compactions += compactions
         model = record["dashboard"]["model"]
         print(record["id"], model, len(tokens), "model calls", tools, "tool calls", sum(tokens), "input tokens",
               read_chars, "read characters", compactions, "compactions", flush=True)
         assert "google/gemma-4-12b" in model and tokens, "Missing live Gemma usage"
+    return total_compactions
 
 
 def workspace(scenario):
@@ -178,7 +182,7 @@ async def review(scenario):
             for message in board:
                 print(message["sender"], message["recipient"], message["content"][:240], flush=True)
             directory = root / ".mira" / "_sessions" / lead.id
-            print_usage(directory)
+            compactions = print_usage(directory)
             team = json.loads((directory / "team.json").read_text(encoding="utf-8"))
             reports = {m["sender_key"] for m in team["mail"]["board"]
                        if m["recipient_key"] == "Lead" and m["kind"] != "work" and m["state"] == "presented"}
@@ -215,8 +219,15 @@ async def review(scenario):
                 assert items and len(items) >= 3, "Missing documentation, example or test backlog item"
                 assert all(row["status"] == "completed" for row in items.values()), "Backlog incomplete"
                 assert {row["owner"] for row in items.values()} == {m["id"] for m in members}
-                assert answers[-1]["sequence"] > max(m["sequence"] for m in team["mail"]["board"]
-                                                     if m["sender_key"] in reports and m["recipient_key"] == "Lead")
+                assert not compactions, "Small backlog required compaction"
+                returned = [m for m in team["mail"]["board"] if m["kind"] == "result"]
+                for key, row in items.items():
+                    prefix = f"Completed #{key} {row['subject']}\n"
+                    result, = [m for m in returned if m["content"].startswith(prefix)]
+                    assert result["sender_key"] == row["owner"] and result["recipient_key"] == "Lead"
+                    assert result["state"] == "presented" and result["content"][len(prefix):].strip()
+                    assert result["id"] not in visible
+                assert answers[-1]["sequence"] > max(m["sequence"] for m in returned)
             print("Delivery checks passed. Review accuracy and discussion in the retained session.", flush=True)
     finally:
         await application.shutdown()
@@ -229,5 +240,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")
-    for attempt in range(args.repeat):
-        asyncio.run(asyncio.wait_for(review(args.scenario), timeout=1200))
+    # Provider clients can reuse connections across otherwise independent apps.
+    with asyncio.Runner() as runner:
+        for attempt in range(args.repeat):
+            started = time.monotonic()
+            try:
+                runner.run(asyncio.wait_for(review(args.scenario), timeout=1200))
+            finally:
+                print(f"Attempt {attempt + 1} took {time.monotonic() - started:.1f}s", flush=True)

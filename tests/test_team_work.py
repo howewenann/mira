@@ -17,6 +17,7 @@ from agent.teams.delivery import TeamDelivery
 from agent.teams.lifecycle import TeamBinding
 from agent.teams.middleware import TeamCommunicationMiddleware
 from agent.teams.registry import TeamRegistry
+from agent.teams.work import Mutation
 from agent.teams.work_store import check_checkpoint, read_work
 from agent.teams.work_tools import LEAD_TOOLS, MEMBER_TOOLS, TOOLS
 from core.execution.recovery import RecoveryError
@@ -177,6 +178,52 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(restored.accepting)
         self.assertEqual(path.read_bytes(), before)
 
+    async def test_completion_commits_one_private_report_per_item_with_rollback(self):
+        for key in ("1", "2"):
+            self.call(None, create("Review " + key))
+            self.call(self.a, tool("TaskClaim", "claim-" + key, task_id=key))
+        self.reject(self.a, tool("TaskComplete", "missing", task_id="1"))
+        for invalid in ("", "  ", None, 3):
+            self.reject(self.a, tool("TaskComplete", "bad", task_id="1", result=invalid))
+        finish = tool("TaskComplete", "done", task_id="1", result="Shared cart")
+        before = self.delivery.path.read_bytes()
+        with patch("agent.teams.delivery.write_json_atomically", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.call(self.a, finish)
+        self.assertEqual(before, self.delivery.path.read_bytes())
+        self.assertFalse(self.mail.board)
+        self.assertFalse(self.mail.pending("Lead"))
+        self.assertEqual(self.work.state.items["1"].status, "in_progress")
+
+        saved = self.call(self.a, finish)
+        self.assertEqual(self.work.state.items["2"].status, "in_progress")
+        self.assertEqual(self.call(self.a, finish), saved)
+        self.call(self.a, tool("TaskComplete", "repeat", task_id="1", result="Replacement"))
+        self.call(self.a, tool("TaskComplete", "second", task_id="2", result="Shared cart"))
+        reports = self.mail.pending("Lead")
+        self.assertEqual([m.content for m in reports],
+                         ["Completed #1 Review 1\nShared cart", "Completed #2 Review 2\nShared cart"])
+        self.assertTrue(all(m.kind == "result" and self.mail.public_entry(m.sequence) is None for m in reports))
+        self.assertTrue(self.mail.has_reply(self.a, "original-turn"))
+        stored = TeamDelivery.read(self.delivery.path)
+        self.assertEqual(read_work(stored, self.delivery.path.parent.name), self.work.state)
+        self.assertEqual(len(stored["mail"]["board"]), 2)
+
+    async def test_legacy_completion_replays_without_creating_a_report(self):
+        self.call(None, create("Review"))
+        self.call(None, tool("TaskAssign", "assign", task_id="1", owner="Ada"))
+        self.call(self.a, tool("TaskStart", "start", task_id="1"))
+        # Reconstruct the former committed mutation with no findings or result mail.
+        legacy = tool("TaskComplete", "old", task_id="1")
+        self.work.state.items["1"].status = "completed"
+        self.work.state.calls[self.a.id]["old"] = Mutation(
+            name="TaskComplete", args=legacy["args"], checkpoint_id="source",
+            content=json.dumps({"result": {"status": "completed"}, "notifications": []}),
+        )
+        self.work.state = read_work(self.delivery._snapshot(), self.delivery.path.parent.name)
+        self.assertEqual(self.call(self.a, legacy)["result"]["status"], "completed")
+        self.assertFalse(self.mail.pending("Lead"))
+
     async def test_transitions_roles_replay_and_cycles(self):
         a, b = self.a, self.b
         self.reject(a, create("one"))
@@ -192,7 +239,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         self.reject(None, tool("TaskClaim", "bad", task_id="1"))
         self.reject(a, tool("TaskClaim", "blocked", task_id="2"))
         self.reject(a, tool("TaskClaim", "steal", task_id="1", owner="Ada"))
-        self.reject(b, tool("TaskComplete", "bad", task_id=1))
+        self.reject(b, tool("TaskComplete", "bad", task_id=1, result="Reviewed"))
         self.call(None, tool("TaskAssign", "assign", task_id="2", owner="ada"))
         self.reject(None, tool("TaskSetDependencies", "late", task_id="2", blocked_by=[]))
         self.reject(a, tool("TaskStart", "blocked", task_id="2"))
@@ -202,13 +249,13 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         won = self.call(b, claim)
         self.assertEqual(won["result"]["status"], "in_progress")
         self.reject(None, tool("TaskAssign", "late", task_id="1", owner="Ada"))
-        self.reject(a, tool("TaskComplete", "steal", task_id="1"))
-        done = self.call(b, tool("TaskComplete", "done", task_id="1"))
+        self.reject(a, tool("TaskComplete", "steal", task_id="1", result="Reviewed"))
+        done = self.call(b, tool("TaskComplete", "done", task_id="1", result="Reviewed"))
         self.assertEqual([n["kind"] for n in done["notifications"]], ["dependency_ready"])
-        self.assertFalse(self.call(b, tool("TaskComplete", "again", task_id="1"))["notifications"])
+        self.assertFalse(self.call(b, tool("TaskComplete", "again", task_id="1", result="Reviewed"))["notifications"])
         self.assertEqual(self.call(b, claim), won)
-        self.reject(b, tool("TaskComplete", "claim", task_id="1"))
-        self.reject(a, tool("TaskComplete", "early", task_id="2"))
+        self.reject(b, tool("TaskComplete", "claim", task_id="1", result="Reviewed"))
+        self.reject(a, tool("TaskComplete", "early", task_id="2", result="Reviewed"))
         self.reject(b, tool("TaskClaim", "mine-completed", task_id="1"))
         started = self.call(a, tool("TaskClaim", "mine", task_id="2"))
         self.assertEqual(started["result"]["status"], "in_progress")
@@ -335,7 +382,7 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
         self.present("Lead")
         self.assertTrue(self.work.acknowledged(self.a.id))
         self.call(self.a, tool("TaskClaim", "claim", task_id="1"))
-        self.call(self.a, tool("TaskComplete", "complete", task_id="1"))
+        self.call(self.a, tool("TaskComplete", "complete", task_id="1", result="Reviewed"))
         self.assertFalse(self.work.acknowledged(self.a.id))
 
 
@@ -419,11 +466,11 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
                     active.set()
                     await release.wait()
                     return answer("Waiting")
-                return answer("", tool("TaskStart", "start", task_id="1"))
+                return answer("", tool("TaskClaim", "start", task_id="1"))
             if ada and "finish" not in done:
                 started.set()
                 await finish.wait()
-                return answer("", tool("TaskComplete", "finish", task_id="1"))
+                return answer("", tool("TaskComplete", "finish", task_id="1", result="Reviewed"))
             if not ada and "Check the backlog" not in repr(prompts):
                 return answer("WAITING")
             if not ada and "too-soon" not in done:
@@ -435,7 +482,7 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
                 return answer("", tool("TaskClaim", "claim", task_id="2"))
             attempts[ada] = done["claim"]
             if done["claim"].status == "success" and "done" not in done:
-                return answer("", tool("TaskComplete", "done", task_id="2"))
+                return answer("", tool("TaskComplete", "done", task_id="2", result="Reviewed"))
             return answer("Finished")
 
         finish = asyncio.Event()
@@ -471,7 +518,8 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
                          ["assigned: #1 first \u2014 first"])
         self.assertFalse(json.loads(results((await state(ta.session))["messages"])["finish"].content)["notifications"])
         self.assertEqual(self.model.tool_names[main.id] & TOOLS.keys(), {t.name for t in LEAD_TOOLS})
-        self.assertEqual(self.model.tool_names[a.session_id] & TOOLS.keys(), {t.name for t in MEMBER_TOOLS})
+        self.assertEqual(self.model.tool_names[a.session_id] & TOOLS.keys(), {t.name for t in MEMBER_TOOLS} - {"TaskStart"})
+        self.assertEqual(set(TOOLS["TaskComplete"].args_schema.model_json_schema()["required"]), {"task_id", "result"})
         self.assertFalse(other._team.delivery.work.state.items)
         self.assertFalse(other._team.delivery.mail.board)
 
@@ -500,17 +548,17 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
             if "assigned:" not in repr(prompts):
                 return answer("Waiting")
             if "start" not in done:
-                return answer("", tool("TaskStart", "start", task_id="1"))
+                return answer("", tool("TaskClaim", "start", task_id="1"))
             if not recovering:
                 paused.set()
                 await asyncio.Future()
             recovered_inputs.append(prompts)
             if "REVIEW NOW" not in repr(prompts):
-                return answer("", tool("TaskComplete", "premature", task_id="1"),
+                return answer("", tool("TaskComplete", "premature", task_id="1", result="Reviewed"),
                               send("Lead", "premature report", "unsafe"),
                               tool("write_file", "write", file_path="/bad.txt", content="unsafe"))
             if "finish" not in done:
-                return answer("", tool("TaskComplete", "finish", task_id="1"))
+                return answer("", tool("TaskComplete", "finish", task_id="1", result="Reviewed"))
             return answer("Complete")
 
         app = await self.start(script)
@@ -559,9 +607,10 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((app.workspace / "bad.txt").exists())
         human, = [m for m in delivery.mail.board if m.deliveries]
         self.assertEqual(human.deliveries[ada.id].state, "presented")
-        self.assertEqual([m.content for m in delivery.mail.board if m.kind == "result"], ["Complete"])
+        self.assertEqual([m.content for m in delivery.mail.board if m.kind == "result"],
+                         ["Completed #1 held\nReviewed"])
         self.assertEqual(delivery.work.state.items["1"].status, "completed")
-        replay = delivery.work.call(ada, "retry", tool("TaskStart", "start", task_id="1"), checkpoint_id="retry")
+        replay = delivery.work.call(ada, "retry", tool("TaskClaim", "start", task_id="1"), checkpoint_id="retry")
         self.assertEqual(replay, done["start"].content)
         self.assertEqual(delivery.work.state.items["1"].status, "completed")
         self.assertTrue(reopened.team_disband_needs_confirmation())

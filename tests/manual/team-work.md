@@ -11,7 +11,7 @@ scenario at a time to avoid competing for the local server's context memory.
     conda run -n mira --no-capture-output python -m tests.manual.live_team_review review --repeat 5
     conda run -n mira --no-capture-output python -m tests.manual.live_team_review progress
     conda run -n mira --no-capture-output python -m tests.manual.live_team_review interrupt
-    conda run -n mira --no-capture-output python -m tests.manual.live_team_review backlog
+    conda run -n mira --no-capture-output python -m tests.manual.live_team_review backlog --repeat 3
     conda run -n mira --no-capture-output python -m tests.manual.live_team_review repository --repeat 3
 
 Keep every failed attempt. Require five consecutive controlled reviews and
@@ -20,8 +20,13 @@ Python and Markdown sources, excluding hidden roots and local configuration.
 The harness checks delivery. Grade the actual answers and discussion yourself.
 Verify model usage in all three checkpoints. Check that the specialists discuss
 a real finding and Lead synthesizes both reviews with accurate file references.
-For the backlog scenario ask for a shared backlog explicitly. Verify that the
-example calls a missing method and the tests miss the discount boundary.
+Require three consecutive backlog runs with both specialists contributing.
+Check that each completed task sends one internal report, that Chat shows
+the synthesis, and that the small fixture needs no compaction. Verify that
+the summary covers the README, the example calling a missing method and
+the missing discount boundary test. Exactly $100 qualifies for the discount.
+Reject answers that recommend excluding $100 or repeat a completion report
+in a separate message. Do not coach the agents during these runs.
 The small fixture includes SQLite coupling, shared cart state and an incorrect
 discount boundary at $100. Require the architecture issue and at least one bug.
 Check that progress replies reflect real activity and that the interrupted
@@ -83,7 +88,7 @@ Use only TaskCreate and TaskList. Create exactly three items in order, waiting f
 ```
 
 ```text
-Use recruit_teammate twice. Recruit Ada with these instructions: "Wait for assignment. Once Rules is completed, when Lead asks you to check the backlog, inspect TaskList, TaskClaim Meetings only, do it, TaskComplete it and send the result to Lead. Never use files or other agents. Respond to shutdown_request with ShutdownRespond." Recruit Bo with these instructions: "Wait for explicit GO before starting Rules even if assigned. On GO, TaskStart Rules, do it, TaskComplete it and report to Lead. After finishing Rules inspect TaskList, TaskClaim Focus only, do it, TaskComplete it and send its result to Lead. Never use files or other agents. Respond to shutdown_request with ShutdownRespond." After both recruitments succeed, TaskAssign Rules to Bo. Do not send GO. Show TaskList and end your turn.
+Use recruit_teammate twice. Recruit Ada with these instructions: "Wait for assignment. Once Rules is completed, when Lead asks you to check the backlog, inspect TaskList, TaskClaim Meetings only, do it, call TaskComplete with the result. Never use files or other agents. Respond to shutdown_request with ShutdownRespond." Recruit Bo with these instructions: "Wait for explicit GO before starting Rules even if assigned. On GO, TaskClaim Rules, do it, call TaskComplete with the result. After finishing Rules inspect TaskList, TaskClaim Focus only, do it, call TaskComplete with the result. Never use files or other agents. Respond to shutdown_request with ShutdownRespond." After both recruitments succeed, TaskAssign Rules to Bo. Do not send GO. Show TaskList and end your turn.
 ```
 
 Wait for both to idle. Expect no registry messages in Chat. Check Bo's
@@ -92,12 +97,12 @@ pending with owner Bo and no blockers. Meetings and Focus should be pending
 with null owners and both dependency lists equal to `["1"]`.
 
 ```text
-@Ada Check the guard for blocked task 2. Inspect TaskGet("2"), then attempt TaskClaim("2") once and TaskStart("2") once, even though both must fail. Do not do the work. End your turn and wait for further instructions.
+@Ada Check the guard for blocked task 2. Inspect TaskGet("2"), then attempt TaskClaim("2") once, even though it must fail. Do not do the work. End your turn and wait for further instructions.
 ```
 
-Check Ada's Inspector for both errors and run the inspection prompt again.
-The start also lacks ownership. The deterministic suite separately isolates
-a blocked start by the assigned owner. Neither failed call should publish
+Check Ada's Inspector for the error and run the inspection prompt again.
+The deterministic suite also tests a blocked claim by the assigned owner.
+The failed call should never publish
 an assignment or alter a row. If Ada skips the negative test, use the suite.
 If the graph or roles differ, reset with the cleanup instructions below.
 
@@ -114,7 +119,7 @@ remains idle until addressed. Then send this message.
 
 Check each Inspector for a fresh read, a successful claim that starts the
 work and a completion. Verify all three rows have one owner each and no
-unresolved blockers. Confirm Lead received the findings.
+unresolved blockers. Confirm Lead received each result once without an extra message.
 
 ## C. Interrupt and continue
 
@@ -132,7 +137,7 @@ Creation can announce availability before assignment. Check that Bo owns
 task 4. If a different ID was returned use it in the remaining prompts.
 
 ```text
-@Bo BEGIN. Call TaskStart for task 4 first. Then draft 150 numbered meeting examples in a single long private response. Leave it in progress and do not complete it until human release. Use no other tools.
+@Bo BEGIN. Call TaskClaim for task 4 first. Then draft 150 numbered meeting examples in a single long private response. Leave it in progress and do not complete it until human release. Use no other tools.
 ```
 
 Click Bo. Once the successful start is visible and the long response is
@@ -210,7 +215,7 @@ Inspect the registry. With Lead idle, type `/team` and choose **Cancel (c)**
 in the force-disband prompt. The team must stay intact. Then send this.
 
 ```text
-@Bo RELEASE. Replace the cancelled draft with just one meeting example. Send that example to Lead, call TaskComplete for task 4 and end your turn. Respond to any new shutdown_request with ShutdownRespond using its new request_id and accept=true when all your work is done.
+@Bo RELEASE. Replace the cancelled draft with just one meeting example. Call TaskComplete for task 4 with that example as the result and end your turn. Respond to any new shutdown_request with ShutdownRespond using its new request_id and accept=true when all your work is done.
 ```
 
 Wait for task 4 to show completed in TaskList. Then send this.
