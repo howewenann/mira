@@ -431,9 +431,10 @@ roles. Historical outer-turn and inspection timings are not available from the
 existing payloads: completed history shows `Completed`, and a newly observed
 live segment explains its local elapsed clock in the summary tooltip.
 
-The approved executable probe and its frozen dependencies remain an uncommitted,
-local UX reference. Production imports no probe code and adapts Phase 2C's actual
-widgets directly. Frozen implementations are excluded from production accounting.
+The Phase 3 executable reference and its frozen dependencies are recorded in
+Git at `79dc3aeaad4f34775bfaae9c4f5fab61c4be881d`. Production adapted the
+Phase 2C widgets directly. The validation report records the comparisons and
+points to commands for exercising the maintained application.
 
 Event identities, native provenance, durable origins and detached inspections
 retain the Phase 2A/2B/2C contracts. Existing callbacks remain an internal UI
