@@ -6,10 +6,11 @@ from pathlib import Path
 from typing import Any
 
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse
+from langchain_anyllm import ChatAnyLLM
 from langchain_core.messages import AIMessage, ToolMessage, convert_to_openai_image_block
 
 
-# DeepAgents 0.7.44 appends this profile for matching Codex model IDs.
+# DeepAgents appends this profile for matching Codex model IDs.
 # Keep its operational guidance while removing the role and communication style.
 _CODEX_PROFILE_PREFIX = "## Codex-Specific Behavior\n\n- "
 _CODEX_PROFILE_ROLE = "You are an autonomous senior engineer. "
@@ -64,6 +65,26 @@ class ModelCompatibilityMiddleware(AgentMiddleware[Any, Any, Any]):
         normalized_messages = []
         profile = getattr(request.model, "profile", None) or {}
         for message in request.messages:
+            if (isinstance(message, AIMessage) and message.invalid_tool_calls
+                    and isinstance(request.model, ChatAnyLLM)):
+                # AnyLLM otherwise sends raw streamed fragments as separate calls.
+                # Include mixed batches so DeepAgents' error results stay paired.
+                calls = [
+                    {"id": call["id"], "name": call["name"] or "unknown", "args": {}, "type": "tool_call"}
+                    for call in message.invalid_tool_calls if call["id"]
+                ]
+                content = message.content
+                if isinstance(content, list):
+                    content = [block for block in content if not (
+                        isinstance(block, dict) and block.get("type") == "invalid_tool_call"
+                    )] or ""
+                extra = dict(message.additional_kwargs)
+                extra.pop("tool_calls", None)
+                message = message.model_copy(update={
+                    "content": content, "additional_kwargs": extra,
+                    "tool_calls": [*message.tool_calls, *calls], "invalid_tool_calls": [],
+                })
+                changed = True
             image_supported = profile.get("image_inputs") is not False and (
                 not isinstance(message, ToolMessage) or profile.get("image_tool_message") is not False
             )

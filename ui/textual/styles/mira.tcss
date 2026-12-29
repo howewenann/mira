@@ -5,6 +5,7 @@ Screen {
 
 #session-sidebar-title {
     width: 1fr;
+    min-width: 0;
     height: 1;
     color: #eef7f8;
     text-style: bold;
@@ -36,13 +37,13 @@ Screen {
 }
 
 .session-label {
-    height: 3;
+    height: 4;
     text-wrap: nowrap;
 }
 
 .session-row-layout {
     width: 1fr;
-    height: 3;
+    height: 4;
 }
 
 .session-text-column,
@@ -52,14 +53,14 @@ Screen {
     width: 1fr;
     min-width: 0;
     max-width: 100%;
-    height: 3;
+    height: 4;
 }
 
 .session-actions {
     width: 3;
     min-width: 3;
     max-width: 3;
-    height: 3;
+    height: 4;
     margin-left: 2;
 }
 
@@ -106,8 +107,18 @@ Button.session-pin-action.pinned:focus {
     color: #eef7f8;
 }
 
-.session-rename-spacer,
+.session-team {
+    height: 1;
+    margin-top: 1;
+    color: #5bb8b1;
+}
+
 .session-rename-timestamp {
+    height: 2;
+    color: #aeb8be;
+}
+
+.session-rename-spacer {
     width: 1fr;
     height: 1;
 }
@@ -617,13 +628,30 @@ MCPPanelScreen {
     tint: transparent;
 }
 
-#inspector-log {
+#inspector-log, #lead-log {
     width: 1fr;
     height: 1fr;
     padding: 0 1;
     border: none;
     scrollbar-color: #5bb8b1;
     scrollbar-background: #122023;
+}
+
+#teammate-inspector-header {
+    display: none;
+    height: auto;
+    padding: 0 1;
+    color: #ece7ff;
+}
+
+#teammate-inspector-status {
+    width: 1fr;
+    height: auto;
+    padding: 1 0;
+}
+
+.team-notice:hover, .team-notice:focus {
+    text-style: underline;
 }
 
 PromptBox {
@@ -870,13 +898,17 @@ PromptBox {
     background: transparent;
 }
 
-#prompt-panel {
+#prompt-panel, .teammate-prompt {
     width: 100%;
     height: auto;
     max-height: 90%;
     padding: 1;
     background: #11181b;
     border: solid #d2a957;
+}
+
+.teammate-prompt {
+    max-height: 65%;
 }
 
 #prompt-panel-title {
@@ -1044,6 +1076,7 @@ Button.steering-cancel {
     border: solid #5BB8B1;
 }
 
+
 .message.mcp-activity {
     border: solid #4f7894;
     color: #e8edef;
@@ -1081,6 +1114,36 @@ Button.steering-cancel {
 
 .assistant-body-switcher {
     height: auto;
+}
+
+.team-board-title,
+.team-board-timestamp {
+    height: 1;
+}
+
+.team-board-timestamp {
+    text-align: right;
+}
+
+.team-board-message .assistant-actions {
+    margin-top: 0;
+}
+
+.team-reply-preview {
+    width: 1fr;
+    height: 1;
+    color: #98A5AC;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
+
+.team-reply-preview:hover, .team-reply-preview:focus {
+    color: #e8edef;
+    text-style: underline;
+}
+
+.team-board-message.reply-source {
+    background: #17313a;
 }
 
 .workflow-value-body {
@@ -1532,7 +1595,8 @@ Button.goal-action:focus {
     text-style: bold;
 }
 
-.settings-toggle.on {
+.settings-toggle.on,
+#team-panel .team-enable {
     color: #e8fffb;
     background: #14524f;
     border: none;
@@ -1992,6 +2056,11 @@ Button.settings-access-back:hover {
 
 .tool-args-collapsible > Contents {
     padding: 0 0 0 3;
+}
+
+.team-task-board {
+    margin-top: 1;
+    height: auto;
 }
 
 .tool-args-editor {

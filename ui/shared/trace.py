@@ -69,9 +69,9 @@ class TraceStream:
         """Trace context compaction start."""
         self._emit("compaction_started")
 
-    def compaction_finished(self) -> None:
+    def compaction_finished(self, *, success: bool = True) -> None:
         """Trace context compaction completion."""
-        self._emit("compaction_finished")
+        self._emit("compaction_finished", success=success)
 
     def tool_call(self, name: str, args: Any) -> None:
         """Trace a tool call."""

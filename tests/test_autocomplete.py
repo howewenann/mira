@@ -142,10 +142,10 @@ class AutocompleteModelTests(unittest.TestCase):
         self.assertIsNone(completion_fragment("/help text", 3))
         self.assertIsNone(completion_fragment("Review /he", 10))
 
-    def test_file_filtering_is_case_insensitive_alphabetical_and_capped(self) -> None:
+    def test_file_filtering_is_case_insensitive_and_alphabetical(self) -> None:
         paths = [f"src/Auth{index:02}.py" for index in range(12)] + ["SRC/auth.py"]
         items = file_items(paths, "aUtH")
-        self.assertEqual(len(items), 5)
+        self.assertEqual(len(items), 13)
         self.assertEqual(
             [item.display for item in items],
             sorted((item.display for item in items), key=lambda value: (value.casefold(), value)),
@@ -174,6 +174,33 @@ class AutocompleteModelTests(unittest.TestCase):
             ["README.md", "src/auth.py", "src/building.py"],
         )
         self.assertEqual(backend.requests, ["/", "/src"])
+
+    def test_discovery_skips_generated_caches_but_keeps_workspace_files(self) -> None:
+        backend = TreeBackend({
+            "/": [{"path": "/.mira/", "is_dir": True}, {"path": "/src/", "is_dir": True}],
+            "/.mira": [
+                {"path": "/.mira/cache/", "is_dir": True},
+                {"path": "/.mira/settings.yml", "is_dir": False},
+                {"path": "/.mira/skills/", "is_dir": True},
+            ],
+            "/.mira/skills": [{"path": "/.mira/skills/example.md", "is_dir": False}],
+            "/src": [
+                {"path": "/src/.pytest_cache/", "is_dir": True},
+                {"path": "/src/cache/", "is_dir": True},
+            ],
+            "/src/cache": [{"path": "/src/cache/store.py", "is_dir": False}],
+        })
+        self.assertEqual(asyncio.run(discover_project_files(backend)),
+                         [".mira/settings.yml", ".mira/skills/example.md", "src/cache/store.py"])
+        self.assertNotIn("/.mira/cache", backend.requests)
+        self.assertNotIn("/src/.pytest_cache", backend.requests)
+
+    def test_windows_file_queries_keep_portable_insertions(self) -> None:
+        paths = ["src/design notes.md"]
+        self.assertEqual(file_items(paths, r"src\design"), file_items(paths, "src/design"))
+        for query in [r"src\design", r".\SRC\design", r'"src\design']:
+            item, = attachment_items(paths, [], query)
+            self.assertEqual(item.insertion, '@"src/design notes.md"')
 
     def test_paths_with_spaces_use_quoted_insertion(self) -> None:
         item = file_items(["docs/design notes.md"], "notes")[0]
@@ -222,8 +249,24 @@ class AutocompleteModelTests(unittest.TestCase):
         )
         self.assertEqual(attachment_items([], [], "rfl", tools=tools), [])
 
+    def test_team_completions_preserve_canonical_names_and_explicit_files(self) -> None:
+        resource = MCPResource(token="mcp__dev__notes", server="dev", uri="dev://notes",
+                               name="Notes", description="")
+        sources = dict(teammates=("Lead", "Developer"), tools=[{"name": "development"}],
+                       subagents=[{"name": "DevOps"}])
+        matches = attachment_items(["Developer"], [resource], "dev", **sources)
+        self.assertEqual({item.kind for item in matches}, {"team", "file", "mcp_resource", "tool", "subagent"})
+        self.assertEqual(attachment_items(["Developer"], [resource], "DEV", **sources), matches)
+        self.assertEqual(attachment_items(["Developer"], [resource], "Dev", **sources), matches)
+        self.assertEqual(matches[0].insertion, "@Developer")
+        self.assertEqual(next(item.insertion for item in matches if item.kind == "file"), '@"Developer"')
+        self.assertEqual([item.insertion for item in attachment_items(["Developer"], [], '"dev', **sources)],
+                         ['@"Developer"'])
+        self.assertEqual(attachment_items(["README"], [], "", after_addresses=True)[0].insertion, '@"README"')
+
     def test_completion_rows_use_exact_label_styles_without_coloring_content(self) -> None:
         expected = {
+            "team": ("TEAM", "#E58FAA"),
             "tool": ("TOOL", "#78d5cf"),
             "mcp_resource": ("RSRC", "#c7a0e8"),
             "file": ("FILE", "#aeb8be"),
@@ -235,7 +278,8 @@ class AutocompleteModelTests(unittest.TestCase):
         for kind, (label, color) in expected.items():
             with self.subTest(kind=kind):
                 row = _completion_row(CompletionItem(kind, "identifier", "value", "description"))
-                self.assertEqual(row.plain, f"{label}  identifier  description")
+                display = "@identifier" if kind == "team" else "identifier"
+                self.assertEqual(row.plain, f"{label}  {display}  description")
                 self.assertTrue(row.no_wrap)
                 self.assertEqual(row.overflow, "ellipsis")
                 self.assertEqual(str(row.spans[0].style), f"bold {color}")

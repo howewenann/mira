@@ -88,7 +88,7 @@ class FakeSummarization:
     def _partition_messages(self, messages: list[Any], cutoff: int) -> tuple[list[Any], list[Any]]:
         return messages[:cutoff], messages[cutoff:]
 
-    async def _aoffload_to_backend(self, backend: Any, messages: list[Any], session_id: str) -> str:
+    async def _aoffload_to_backend(self, backend: Any, messages: list[Any], session_id: str, *, create: bool = False) -> str:
         self.thread_ids.append(session_id)
         self.offloaded.append(messages)
         return "/.mira/conversation_history/thread-1.md"

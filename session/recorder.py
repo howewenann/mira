@@ -10,6 +10,7 @@ from inspect import Parameter, signature
 from typing import Any
 
 from agent.middleware.context_overflow import pop_context_overflow_notice
+from agent.teams.messages import CoordinationStream
 from core.application.artifacts import (
     prepare_artifact_review,
     resolve_artifact_review,
@@ -30,13 +31,16 @@ class SessionRecorder:
 
     def __init__(
         self, record: dict[str, Any], store: Any, mode: str, *,
-        turn_id: str = "", recovering: bool = False,
+        turn_id: str = "", recovering: bool = False, team_coordination: bool = False,
     ) -> None:
         self.record = record
         self.store = store
         self.mode = mode
         self.turn_id = turn_id
         self.recovering = recovering
+        self.team_coordination = team_coordination
+        self._stream_saved_at = 0.0
+        self._stream_dirty = False
         self._assistant_id: int | None = None
         self._assistant_text = ""
         self._assistant_seen = False
@@ -51,6 +55,14 @@ class SessionRecorder:
 
     def save(self) -> None:
         self.store.save(self.record)
+        self._stream_dirty = False
+
+    def _save_stream(self) -> None:
+        self._stream_dirty = True
+        now = time.monotonic()
+        if now - self._stream_saved_at >= 0.25:
+            self.save()
+            self._stream_saved_at = now
 
     def _append_event(self, event: dict[str, Any]) -> dict[str, Any]:
         if self.turn_id:
@@ -133,15 +145,21 @@ class SessionRecorder:
         if self._assistant_id is not None and self._event(self._assistant_id) is None:
             self._assistant_id = None
         if self._assistant_id is None:
-            event = self._append_event({"type": "assistant", "mode": self.mode, "text": ""})
+            event = self._append_event(self._assistant_event(""))
             self._assistant_id = int(event["id"])
             self._last_assistant_id = self._assistant_id
             self._assistant_text = ""
             self._assistant_seen = True
         self._assistant_text += str(delta)
         update_event_text(self.record, self._assistant_id, self._assistant_text)
-        self.save()
+        self._save_stream()
         return self._event(self._assistant_id)
+
+    def _assistant_event(self, text: str) -> dict[str, Any]:
+        event = {"type": "assistant", "mode": self.mode, "text": text}
+        if self.team_coordination:
+            event["team_coordination"] = True
+        return event
 
     def reasoning_delta(self, delta: str) -> dict[str, Any] | None:
         if not delta:
@@ -159,7 +177,7 @@ class SessionRecorder:
             self._reasoning_text = ""
         self._reasoning_text += str(delta)
         update_event_text(self.record, self._reasoning_id, self._reasoning_text)
-        self.save()
+        self._save_stream()
         return self._event(self._reasoning_id)
 
     def tool_call(self, name: str, args: Any, call_id: str = "") -> dict[str, Any]:
@@ -499,10 +517,12 @@ class SessionRecorder:
             self.save()
             return
         if not self._assistant_seen:
-            self._append_event({"type": "assistant", "mode": self.mode, "text": text})
+            self._append_event(self._assistant_event(text))
             self.save()
 
     def finish_main(self) -> None:
+        if self._stream_dirty:
+            self.save()
         self._close_reasoning_phase()
         self._close_assistant_phase()
 
@@ -638,6 +658,7 @@ class SessionEventEmitter:
         self._clock = clock
         self.semantic_state = semantic_state
         self._context_notice_rendered = False
+        self._coordination = CoordinationStream() if recorder.team_coordination else None
         self._open_idless_tool_calls: list[tuple[int, str]] = []
         self._tool_timer_sequence = 0
         self._tool_timers: dict[int, dict[str, Any]] = {}
@@ -798,6 +819,7 @@ class SessionEventEmitter:
             await callback()
 
     def reasoning_delta(self, delta: str, **frontend_identity: Any) -> None:
+        self._flush_coordination_prefix()
         event = self.recorder.reasoning_delta(delta)
         call_renderer(
             self.renderer.reasoning_delta,
@@ -813,14 +835,22 @@ class SessionEventEmitter:
 
     def text_delta(self, delta: str, **frontend_identity: Any) -> None:
         event = self.recorder.text_delta(delta)
-        call_renderer(
-            self.renderer.text_delta,
-            delta,
-            **self.recorder.frontend_identity(event, **frontend_identity),
-        )
+        identity = self.recorder.frontend_identity(event, **frontend_identity)
+        if self._coordination is not None:
+            visible = self._coordination.push(self.recorder._assistant_text, delta, identity)
+            if visible is None:
+                return
+            delta, identity = visible
+        call_renderer(self.renderer.text_delta, delta, **identity)
+
+    def _flush_coordination_prefix(self) -> None:
+        if self._coordination is not None and (visible := self._coordination.flush()):
+            text, identity = visible
+            call_renderer(self.renderer.text_delta, text, **identity)
 
     def model_stream_finished(self, **frontend_identity: Any) -> None:
         """Close the durable message phase just as the live frontend does."""
+        self._flush_coordination_prefix()
         event = self.recorder._event(self.recorder._assistant_id or self.recorder._reasoning_id)
         callback = getattr(self.renderer, "model_stream_finished", None)
         if callable(callback):
@@ -834,6 +864,7 @@ class SessionEventEmitter:
         call_id: str = "",
         **frontend_identity: Any,
     ) -> None:
+        self._flush_coordination_prefix()
         timer_token = self._start_tool_timer(name, call_id, preparing=False)
         event = self.recorder.tool_call(name, args, call_id=call_id)
         self._tool_timers[timer_token]["event_id"] = int(event["id"])
@@ -1427,6 +1458,7 @@ class SessionEventEmitter:
         self.renderer.compaction_finished()
 
     def finish_main(self) -> None:
+        self._flush_coordination_prefix()
         self.renderer.finish_main()
         self.recorder.finish_main()
 

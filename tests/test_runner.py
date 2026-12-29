@@ -24,7 +24,7 @@ from core.context.observation import context_usage_scope
 from core.execution import runner
 from core.execution.inspection.live import LiveInspectionStore
 from core.execution.inspection.subagents import SubagentInspectionCoordinator
-from core.execution.streams.messages import consume_messages
+from core.execution.streams.messages import CompactionObserver, consume_messages
 from core.execution.streams.message_metadata import MessageInvocationMetadata, MessageInvocationMetadataTransformer
 from core.execution.streams.output import final_text
 from core.execution.streams.subagents import consume_subagent, consume_subagents
@@ -673,7 +673,43 @@ class FakeBackend:
 
 
 class RunnerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_hidden_compaction_callback_only_tracks_own_summaries(self):
+        from unittest.mock import Mock
+
+        renderer = Mock()
+        observer = CompactionObserver(renderer, "main")
+        metadata = {"thread_id": "main", "lc_source": "summarization"}
+        for tags, meta in (([], metadata), (["nostream"], {"thread_id": "main"}),
+                           (["nostream"], dict(metadata, thread_id="other"))):
+            await observer.on_chat_model_start({}, [], run_id="other", metadata=meta, tags=tags)
+        renderer.compaction_started.assert_not_called()
+        for run_id in ("a", "b"):
+            await observer.on_chat_model_start({}, [], run_id=run_id, metadata=metadata, tags=["nostream"])
+        renderer.compaction_started.assert_called_once()
+        await observer.on_llm_end(None, run_id="other")
+        await observer.on_llm_end(None, run_id="a")
+        renderer.compaction_finished.assert_not_called()
+        await observer.on_llm_error(asyncio.CancelledError(), run_id="b")
+        await observer.on_llm_end(None, run_id="b")
+        renderer.compaction_finished.assert_called_once_with(success=False)
+
     """Tests for runner event handling."""
+
+    async def test_approval_guard_preserves_batch_order_and_rechecks_edited_target(self):
+        blocked = {"name": "write_file", "args": {"file_path": "/busy", "content": "x"}}
+        allowed = {"name": "write_file", "args": {"file_path": "/other", "content": "y"}}
+        interrupt = {"action_requests": [blocked, allowed]}
+        agent = FakeAgent([FakeStream(output={"messages": []}, interrupts=[interrupt]),
+                           FakeStream(output={"messages": []})])
+        renderer = RunTurnRenderer(decisions=[{"type": "edit", "edited_action": blocked}])
+
+        def guard(action):
+            return "File busy" if action["args"]["file_path"] == "/busy" else None
+
+        await runner.run_turn(agent, "write files", renderer, "thread-1", approval_guard=guard)
+        self.assertEqual(renderer.approvals, [[{"action_requests": [allowed]}]])
+        rejection = {"type": "reject", "message": "File busy"}
+        self.assertEqual(agent.payloads[1].resume, {"decisions": [rejection, rejection]})
 
     async def test_run_turn_asks_approval_for_stream_interrupts(self) -> None:
         interrupt = {

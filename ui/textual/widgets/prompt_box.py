@@ -56,7 +56,6 @@ class PromptBox(TextArea):
         if running and self.id == "prompt":
             hint += " · Alt+Q to stop"
         self.placeholder = hint
-        self.tooltip = hint if running else None
 
     @property
     def value(self) -> str:

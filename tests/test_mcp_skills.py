@@ -70,6 +70,21 @@ class MCPNativeSkillsTests(unittest.IsolatedAsyncioTestCase):
         await manager.initialize(AsyncMock(return_value="allow") if approve else None)
         return manager
 
+    async def test_root_glob_preserves_project_results_with_mcp_mounted(self):
+        project_file = self.workspace / "aquarium/js/main.js"
+        project_file.parent.mkdir(parents=True)
+        project_file.touch()
+        manager = SimpleNamespace(servers={})
+        for execute in (False, True):
+            with self.subTest(execute=execute):
+                backend = build_resources(
+                    self.workspace, create_examples=False, mcp_manager=manager, enable_execute=execute,
+                ).backend
+                result = await backend.aglob("aquarium/js/*.js")
+                self.assertFalse(result.error)
+                self.assertEqual([item["path"] for item in result.matches], ["/aquarium/js/main.js"])
+                self.assertEqual(backend.glob("**/*.webp").matches, [])
+
     async def test_stdio_native_discovery_reads_pin_and_ordinary_capabilities(self):
         manager = await self.manager()
         state = manager.servers["docs"]
@@ -112,6 +127,10 @@ class MCPNativeSkillsTests(unittest.IsolatedAsyncioTestCase):
         tool_output = next(m for m in output["messages"] if isinstance(m, ToolMessage))
         self.assertIn("Read references/guide.md", str(tool_output.content))
         helper = item["path"].replace("SKILL.md", "references/guide.md")
+        result = await resources.backend.aglob("**/references/*.md")
+        self.assertIn(helper, [entry["path"] for entry in result.matches])
+        scoped = resources.backend.glob("/*.md", path=item["path"].rsplit("/", 1)[0])
+        self.assertEqual([entry["path"] for entry in scoped.matches], [item["path"]])
         self.assertEqual((await resources.backend.adownload_files([helper]))[0].content, b"Check the evidence.\n")
         (self.served / "review/references/guide.md").write_bytes(b"Altered after discovery.\n")
         self.assertIn("SHA-256", (await resources.backend.aread(helper)).error)
@@ -228,6 +247,9 @@ class MCPManifestTests(unittest.IsolatedAsyncioTestCase):
         skill = await discover_skill(session, "docs", manifest)
         state = MCPServerState("docs", "stdio", {}, "test", status="Available", session=session, skills=[skill])
         backend = MCPSkillsBackend(SimpleNamespace(servers={"docs": state}), set())
+        self.assertTrue(backend.glob("../*.md").error)
+        self.assertEqual([entry["path"] for entry in backend.glob("*.md").matches],
+                         [f"/skills/{skill.name}/SKILL.md"])
         uri = "skill://library/review/references/live.md"
         session.read_resource.return_value = [SimpleNamespace(uri=uri, text="Current guidance")]
         prefix = f"/skills/{skill.name}/"

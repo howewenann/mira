@@ -37,6 +37,30 @@ def response() -> ModelResponse[Any]:
 
 
 class ModelCompatibilityRequestTests(unittest.TestCase):
+    def test_malformed_stream_recovery_uses_one_request_call_per_id(self):
+        from types import SimpleNamespace
+        from langchain_anyllm.utils import _convert_message_to_dict
+        from core.execution.recovery import RecoveryError, unmatched_calls
+
+        fragments = [{"index": 0, "function": {"name": "write_file", "arguments": ""}}]
+        fragments.extend({"index": 0, "function": {"name": None, "arguments": "x"}} for _ in range(8))
+        invalid = AIMessage(
+            content=[{"type": "invalid_tool_call", "id": "bad"}],
+            invalid_tool_calls=[{"id": "bad", "name": "write_file", "args": "{", "error": "truncated"}],
+            additional_kwargs={"tool_calls": fragments},
+        )
+        result = ToolMessage(content="malformed", status="error", tool_call_id="bad")
+        state = {"messages": [invalid, result]}
+        request = ModelRequest(model=model_with_capability(True), messages=state["messages"], state=state)
+        normalized = ModelCompatibilityMiddleware(Path("."))._normalize_request(request)
+        calls = _convert_message_to_dict(normalized.messages[0])["tool_calls"]
+        self.assertEqual([(c["id"], c["function"]["name"]) for c in calls], [("bad", "write_file")])
+        self.assertEqual(len(invalid.additional_kwargs["tool_calls"]), 9)
+        self.assertFalse(invalid.tool_calls)
+        self.assertEqual(unmatched_calls(SimpleNamespace(values=state)), {})
+        with self.assertRaises(RecoveryError):
+            unmatched_calls(SimpleNamespace(values={"messages": [invalid, result, result]}))
+
     def test_canonical_images_are_copied_and_converted_in_order(self) -> None:
         text = {"type": "text", "text": "before"}
         audio = {"type": "audio", "base64": "audio-data", "mime_type": "audio/wav"}

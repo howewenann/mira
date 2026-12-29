@@ -22,10 +22,12 @@ from deepagents.backends.protocol import (
     EditResult,
     FileDownloadResponse,
     FileUploadResponse,
+    GlobResult,
     LsResult,
     ReadResult,
     WriteResult,
 )
+from deepagents.backends.utils import InvalidGlobPatternError, compile_grep_include_glob
 from fastmcp.skills.models import MCPSkill as SkillManifest, SkillResource
 
 from agent.mcp.errors import sanitized_error
@@ -168,19 +170,39 @@ class MCPSkillsBackend(BackendProtocol):
                 return state, skill, relative
         raise ValueError("Skill is unavailable or file is not in its manifest")
 
+    def _file_paths(self) -> Iterator[str]:
+        """List only discovered files, without fetching remote resources."""
+        for _, skill in self._skills():
+            for relative in sorted(set(skill.files) | {"SKILL.md"}):
+                yield f"/skills/{skill.name}/{relative}"
+
     def ls(self, path: str) -> LsResult:
         prefix = path.rstrip("/") + "/"
         entries = {}
-        for _, skill in self._skills():
-            for relative in set(skill.files) | {"SKILL.md"}:
-                target = f"/skills/{skill.name}/{relative}"
-                if target.startswith(prefix):
-                    child, _, rest = target[len(prefix):].partition("/")
-                    entries[prefix + child] = {"path": prefix + child, "is_dir": bool(rest)}
+        for target in self._file_paths():
+            if target.startswith(prefix):
+                child, _, rest = target[len(prefix):].partition("/")
+                entries[prefix + child] = {"path": prefix + child, "is_dir": bool(rest)}
         return LsResult(entries=list(entries.values()))
 
     async def als(self, path: str) -> LsResult:
         return self.ls(path)
+
+    def glob(self, pattern: str, path: str | None = None) -> GlobResult:
+        try:
+            matches = compile_grep_include_glob(pattern)
+        except InvalidGlobPatternError as error:
+            return GlobResult(error=str(error))
+
+        prefix = (path or "/").rstrip("/") + "/"
+        return GlobResult(matches=[
+            {"path": target, "is_dir": False}
+            for target in self._file_paths()
+            if target.startswith(prefix) and matches(target[len(prefix):])
+        ])
+
+    async def aglob(self, pattern: str, path: str | None = None) -> GlobResult:
+        return self.glob(pattern, path)
 
     def download_files(self, paths: list[str]) -> list[FileDownloadResponse]:
         results = []

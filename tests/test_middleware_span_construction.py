@@ -174,7 +174,9 @@ async def _capture_mira_trace(mode: str) -> _TraceCapture:
                 }],
             }
             resources = replace(
-                resources, skills=[], memory=[], subagents=[], tools=[double], metadata=metadata,
+                resources, skills=[], memory=[], tools=[double], metadata=metadata,
+                subagents=[{"name": "general-purpose", "description": "Trace a compiled subagent",
+                            "system_prompt": "Report your status."}],
             )
             with (
                 patch.object(mira_factory, "get_llm", return_value=model),

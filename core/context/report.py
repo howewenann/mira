@@ -92,16 +92,21 @@ def format_skills_prompt(
     skills: Sequence[Mapping[str, Any]],
     sources: Sequence[str],
     errors: Sequence[str] = (),
+    *,
+    backend: Any = None,
 ) -> str:
     """Reconstruct the exact DeepAgents progressive-disclosure Skills fragment."""
     from deepagents.middleware.skills import SkillsMiddleware
 
-    middleware = SkillsMiddleware(backend=object(), sources=list(sources))  # type: ignore[arg-type]
-    return middleware.system_prompt_template.format(
-        skills_locations=middleware._format_skills_locations(),  # noqa: SLF001
-        skills_load_warnings=middleware._format_skills_load_warnings(list(errors)),  # noqa: SLF001
-        skills_list=middleware._format_skills_list(list(skills)),  # noqa: SLF001
+    from langchain.agents.middleware import ModelRequest
+
+    middleware = SkillsMiddleware(backend=backend, sources=list(sources))
+    request = ModelRequest(
+        model=None,
+        messages=[],
+        state={"skills_metadata": list(skills), "skills_load_errors": list(errors)},
     )
+    return middleware.modify_request(request).system_prompt or ""
 
 
 def build_context_report(
@@ -229,6 +234,7 @@ async def build_agent_context_report(
                 skills,
                 skill_sources,
                 skill_errors if isinstance(skill_errors, list) else (),
+                backend=getattr(agent, "mira_backend", None),
             )
             if isinstance(skills, list)
             else None

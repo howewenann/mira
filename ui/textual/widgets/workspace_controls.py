@@ -38,7 +38,6 @@ class ActionTab(Tab):
         self._shown = False
         super().__init__(Text(title + "     "), id=f"head-{group}-{key}")
         self._set_actions(False)
-        self.tooltip = "Click tab to select; hover for Dock and Close actions"
 
     @property
     def dock_x(self) -> int:
@@ -129,11 +128,6 @@ class DragDivider(Static):
         super().__init__("", classes="workspace-divider", **kwargs)
         self.purpose = purpose
         self.dragging = False
-        self.tooltip = (
-            "Drag this line to resize the history / files sidebar"
-            if purpose == "sidebar"
-            else "Drag this line to resize the right dock"
-        )
 
     def render(self) -> str:
         # The CSS background is the only hover indicator. Render no glyphs.

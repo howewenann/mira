@@ -171,8 +171,11 @@ class ActivityTurn(Vertical):
     """A user interaction's presentation, with messages kept between activities."""
 
     def __init__(self, turn_id: str, pause: Callable[[], None],
-                 reveal: Callable[[ActivityDetail, bool], None], *, historical: bool = False) -> None:
+                 reveal: Callable[[ActivityDetail, bool], None], *, historical: bool = False,
+                 show_summary: bool = True) -> None:
         self.summary = ActivitySummary()
+        self.show_summary = show_summary
+        self.summary.display = show_summary
         self.body = Vertical(classes="activity-body")
         super().__init__(self.summary, self.body, classes="activity-turn")
         self.turn_id, self.pause, self.reveal = turn_id, pause, reveal
@@ -183,7 +186,7 @@ class ActivityTurn(Vertical):
         self.state = "completed" if historical else "running"
         self.started_at = None if historical else time.monotonic()
         self.duration_ms: int | None = None
-        self.expanded = not historical
+        self.expanded = not historical or not show_summary
         self.frame = 0
 
     @staticmethod
@@ -244,13 +247,15 @@ class ActivityTurn(Vertical):
         self.state = "waiting" if required else state
         if self.started_at is not None:
             self.duration_ms = round((time.monotonic() - self.started_at) * 1000)
-        self.expanded = self.state != "completed"
+        self.expanded = not self.show_summary or self.state != "completed"
         for item in required:
             item.collapsed = False
         self._visibility()
         self.refresh_summary()
 
     def toggle(self) -> None:
+        if not self.show_summary:
+            return
         self.pause()
         if self.state == "waiting" or any(
             isinstance(item, ActivityDetail) and item.describe().state == "waiting" for item in self.items
@@ -275,6 +280,8 @@ class ActivityTurn(Vertical):
                 child.display = False
 
     def refresh_summary(self) -> None:
+        if not self.show_summary:
+            return
         counts = Counter(item.category if isinstance(item, ActivityDetail) else "Messages"
                          for item in self.items if item is not self.final or self.state not in {"completed", "failed", "cancelled"})
         symbol, color = STATUS.get(self.state, (SPINNER_FRAMES[self.frame % len(SPINNER_FRAMES)], "#5BB8B1"))

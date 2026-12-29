@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from deepagents import FilesystemPermission, create_deep_agent
 from deepagents.middleware import FilesystemMiddleware
@@ -46,6 +46,7 @@ from agent.planning.policy import (
 from agent.resources import build_resources
 from agent.subagents.compilation import compile_dynamic_subagents
 from agent.subagents.discovery import resolve_subagent_tool_allowlists
+from agent.teams.construction import TeamConstruction
 from agent.tools.specs import backend_supports_delete, collect_tool_specs, tool_name
 from agent.tools.skill_validation import VALIDATE_SKILL_TOOL
 from agent.workflows.agents import WorkflowAgentRegistry
@@ -77,6 +78,9 @@ from config.settings import (
 )
 from tracing.middleware_spans import middleware_span_policy
 
+if TYPE_CHECKING:
+    from agent.teams.lifecycle import TeamBinding
+
 SETTINGS_INTERRUPTS = "__mira_settings_interrupts__"
 ACTION_EXCLUDED_TOOLS = (
     PREPARE_PLAN_TOOL,
@@ -106,6 +110,8 @@ def build_agent(
     metadata: ModelMetadata | None = None,
     mcp_manager: Any | None = None,
     resources: Any | None = None,
+    *,
+    team: TeamBinding | None = None,
 ) -> Any:
     """Build the normal action agent with read/write filesystem access."""
     agent = _build_agent(
@@ -122,6 +128,7 @@ def build_agent(
         mcp_manager=mcp_manager,
         planning=False,
         resources=resources,
+        team=team,
     )
     return agent
 
@@ -133,6 +140,8 @@ def build_plan_agent(
     metadata: ModelMetadata | None = None,
     mcp_manager: Any | None = None,
     resources: Any | None = None,
+    *,
+    team: TeamBinding | None = None,
 ) -> Any:
     """Build the planning agent with project write tools hidden and denied."""
     agent = _build_agent(
@@ -159,6 +168,7 @@ def build_plan_agent(
         mcp_manager=mcp_manager,
         planning=True,
         resources=resources,
+        team=team,
     )
     return agent
 
@@ -179,6 +189,7 @@ def _build_agent(
     mcp_manager: Any | None = None,
     planning: bool = False,
     resources: Any | None = None,
+    team: TeamBinding | None = None,
 ) -> Any:
     """Create a DeepAgents agent from shared MIRA wiring.
 
@@ -242,13 +253,16 @@ def _build_agent(
         and (not planning or _local_tool_available_in_plan(config, local_metadata, tool_name(tool)))
     ]
     tools.extend(mcp_tools)
+    team_build = TeamConstruction(team, planning=planning)
+    if team_build.teammate:
+        tools = [tool for tool in tools if tool_name(tool) not in excluded_tools]
     builtin_tool_names = {
         name
         for tool in FilesystemMiddleware(backend=backend).tools
         if (name := tool_name(tool)) is not None
     }
     subagents, subagent_tool_issues = resolve_subagent_tool_allowlists(
-        resources.subagents,
+        [] if team_build.teammate else resources.subagents,
         tools,
         builtin_tool_names,
         resources.subagent_discovery,
@@ -273,17 +287,21 @@ def _build_agent(
                 max_iterations=rubric_max_iterations(config),
             )
         )
+    communication = team_build.communication
     extra_middleware = [
         *(extra_middleware or []),
         *rubric_middleware,
         *([ProjectToolErrorMiddleware(project_tool_names)] if project_tool_names else []),
-        ModelToolVisibilityMiddleware(excluded_tools),
+        ModelToolVisibilityMiddleware(
+            excluded_tools, guard=communication.tool_error if communication else None,
+        ),
     ]
     subagents = subagents_with_project_tool_errors(subagents, project_tool_names)
     subagents = subagents_with_model_compatibility(subagents, Path(workspace))
     subagents = subagents_with_execution_context(subagents)
     subagents = subagents_with_repeated_tool_call_guard(subagents, config.get("settings"))
     workflow_subagents = tuple(subagents)
+    subagents = team_build.configure(subagents, extra_middleware)
     settings = (config or {}).get("settings")
     with middleware_span_policy(middleware_span_mode(settings)):
         if dynamic_subagents_enabled(settings) and not dynamic_subagent_response_schema_enabled(settings):
@@ -310,6 +328,7 @@ def _build_agent(
                 excluded_tools,
             ),
             extra_middleware=[ExecutionContextMiddleware(), *extra_middleware],
+            enable_eval=not team_build.teammate,
         )
 
         agent = create_deep_agent(
@@ -339,7 +358,7 @@ def _build_agent(
             for spec in subagents
             if (name := _subagent_name(spec))
         ) if "task" in executable_tools else ()
-        _attach_execution_context(agent, executable_tools, subagent_names, Path(workspace))
+        _attach_execution_context(agent, team_build.context_tools(executable_tools), subagent_names, Path(workspace))
         _attach_workflow_agents(
             agent,
             WorkflowAgentRegistry(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from langchain.agents.middleware.types import AgentMiddleware
@@ -18,9 +19,11 @@ class ModelToolVisibilityMiddleware(AgentMiddleware[Any, Any, Any]):
         excluded_tools: tuple[str, ...] = (),
         *,
         allowed_tools: tuple[str, ...] | None = None,
+        guard: Callable[[Any], ToolMessage | None] | None = None,
     ) -> None:
         self.excluded_tools = set(excluded_tools)
         self.allowed_tools = set(allowed_tools) if allowed_tools is not None else None
+        self.guard = guard
 
     def wrap_model_call(self, request: Any, handler: Any) -> Any:
         return handler(self._filter_request(request))
@@ -45,6 +48,10 @@ class ModelToolVisibilityMiddleware(AgentMiddleware[Any, Any, Any]):
         if not isinstance(call, dict):
             return None
         name = str(call.get("name") or "")
+        if self.guard is not None:
+            error = self.guard(request)
+            if error is not None:
+                return error
         if self._is_available(name):
             return None
         return ToolMessage(

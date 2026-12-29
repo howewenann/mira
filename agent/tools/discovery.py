@@ -135,7 +135,7 @@ def tools_from_file(
 
     get_tools = getattr(module, "get_tools", None)
     if callable(get_tools):
-        created = get_tools(project_backend)
+        created = get_tools(project_backend) if discover_project_tools else get_tools(project_backend, settings=settings)
         if not isinstance(created, list | tuple):
             raise TypeError(f"{path} get_tools() must return a list")
         tools.extend(tool for tool in created if not is_project_tool_callable(tool))

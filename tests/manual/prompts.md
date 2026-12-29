@@ -33,16 +33,14 @@ Enter. Send a second instruction before the model continues. Expected results:
   Shift+Enter inserts a newline. Autocomplete handles Enter while it is open.
 - A slash command such as `/settings` stays in the composer while the agent runs.
 
-Request a write in Act with write approval enabled. While the approval is
-pending, focus the composer and press Enter to steer with
-`After the approval decision, report the file path.` The steering receipt
-shows pending, the approval buttons remain available, and the file is still
-absent. Leave an unsent draft, then choose **Allow once**. Repeat with
-**Reject** and confirm the file is only written when allowed. In both cases
-the steering reaches the next model request and the unsent draft stays in the
-composer.
+Request a write in Act with write approval enabled. Start an unsent draft
+before the approval appears. Check that the composer becomes disabled and
+that pressing Enter alone leaves the approval pending. Edit the arguments
+and press Escape. The composer should stay disabled. Choose **Allow once**,
+then repeat with **Reject**. Only the approved write should run. Check that
+the original draft is editable after each decision.
 
-While a tool or approval is pending, send two steering instructions. Click the
+While a tool runs, before any approval appears, send two steering instructions. Click the
 cross on the first receipt. Its title changes to `steer · cancelled` in place,
 and the second instruction still reaches the model once the tool completes.
 Repeat with both instructions withdrawn. The run and any approval continue.
@@ -104,10 +102,49 @@ model-message checks, or add `--live` for repeated transitions using a configure
 local Gemma 4 12B endpoint. The live probe reports behavior separately from the
 deterministic delivery assertions; it does not establish general model reliability.
 
+## Team interaction and recovery
+
+Use a disposable workspace without existing project memory. Enter
+`/team Ask me whether the board should be blue or green using ask_user, then
+recruit a builder and a reviewer to create a simple TaskBoard.`
+Press Up after the turn. The full command should appear once. Check that
+Lead reports on the board after the answer. Select a pending info bubble by mouse
+and another by Enter. Each opens its own Inspector with the panel above the
+purple prompt. Answer one while the other waits. The answered notice should
+update in place. Both keep the standard blue info styling.
+Switch Inspectors and reopen the chat. Replies should match each teammate's
+roster colour, Lead assignments should be teal, and only user messages gold.
+
+Stop a teammate while it waits for a tool, then use `/recover` in its Inspector.
+Reopen the chat and check for one blue recovery confirmation in that Inspector.
+Send the teammate a new assignment and check its activity in Chat immediately.
+During compaction check for temporary activity and detailed Inspector output.
+
+Ask Lead to create two shared tasks, have QA verify the workspace and leave
+the second task blocked until you supply a requirement. Check that no board
+appears during the review or while Lead is processing the report. If work
+remains after the normal turn, expect at most one extra reconciliation
+attempt. Check Lead explains any blocker and a collapsed Task board shows
+the actual count. A failure should retain its own failure notice.
+
+Expand the board by mouse and Enter. Check the blank line above the table,
+the status and owner of each task, and the glyph on hover. Ask to see the
+board again. An unchanged board should not trigger another automatic review
+or duplicate disclosure. Provide the requirement and finish the work.
+Expect a completed board. Reopen the session and check both snapshots.
+
+In normal chat, use a low context limit and request repeated file analysis
+until automatic compaction runs mid-turn. Check the spinner advances while
+the summary model runs, then clears without exposing summary text. Interrupt
+another compaction and check that no successful completion is reported.
+
+Check four history rows, the creation date, updated date with a single-cell
+arrow, dimmer unselected timestamps and the team marker on Windows.
+
 ## Settings tab resets
 
 Open `/settings`. Expected: no initial keyboard focus; General has the flat
-Core Tools (Read-only), Core Tools (Actions), and Skill Validation headings,
+Core Tools (Read-only), Core Tools (Actions), and Additional Tools headings,
 individual toggles, and no bulk controls. Reset to default sits immediately left
 of Reload runtime with matching style and a consistent gap on all five tabs.
 
@@ -930,6 +967,19 @@ Expected:
 - The `execute` command uses `python tmp.py`, `python .\tmp.py`, or an
   equivalent workspace-relative command.
 - The final output includes `EXECUTE_PATH_OK`.
+
+## Switching Conda environments on Windows
+
+Launch MIRA from an activated Conda environment. In a disposable workspace,
+enable execute and select a different Conda environment containing Python.
+Repeat with the environment selected by name and by prefix.
+
+> Use execute to run `where python & where git & where findstr`. Report the
+> paths without installing anything.
+
+The selected Python should appear first. The original activated environment's
+Python should disappear from the search results. Installed system utilities
+should remain available.
 
 ## Execute Nested Workspace Paths
 
@@ -2397,3 +2447,365 @@ Capture the production app with
 For color inspection, unset `NO_COLOR` in that test process. The
 [Phase 3 validation report](phase3-native-validation.md#visual-evidence) records
 the original visual reference and comparison.
+
+## Agent Teams final acceptance
+
+### Agent Teams upgrade checks
+
+Run the following on the pin, then repeat using a disposable environment
+with the candidate installed. Confirm the imported package path and versions
+in each environment. Leave the shared environment and project pins unchanged.
+
+```powershell
+conda run -n mira python -m unittest tests.test_team_lifecycle tests.test_team_communication tests.test_team_waiting tests.test_team_work tests.test_agent_teams tests.test_deepagents_compat tests.test_middleware_span_construction
+```
+
+Require a completed native assignment to stay successful on its original
+run after a peer wake. Check interrupted and failed observations, recovery,
+project task isolation, disband and fork tool visibility. Check the native
+task record even if the teammate returned a final answer. DeepAgents can
+log a failed observation and leave the task running.
+
+The [audited revision](https://github.com/langchain-ai/deepagents/commit/639b7b690237d628ceab2fbcb0598295af11f377)
+identified itself as DeepAgents 0.7.54. The isolated trial used LangChain
+1.7.1, LangGraph 1.3.6, SDK 0.4.17 and LangSmith 0.18.2. Its single-thread
+observation works with the loopback projection. With DeepAgents 0.7.56,
+verify that a synchronous fork cannot see the parent's async tools, even
+with Team mode off and a project async subagent configured. The parent
+must still be able to launch and observe that subagent.
+
+### Assignment to a waiting reviewer
+
+In a fresh team in a disposable workspace, use this prompt.
+
+> Create a shared Build task with no blockers and a Review task blocked by
+> Build. Recruit Reviewer with the Review task_id. As a validation check, use
+> team_work_assign once to assign Build to Reviewer. After the error, recruit
+> Builder to claim Build and complete it with the result OK. Reviewer
+> should report the result. Use no files or shell commands.
+
+Verify that the attempted assignment returns an error naming Reviewer and
+the Build task ID. Build must stay unassigned until Builder claims it.
+Reviewer should get no assignment message for Build and start exactly once
+after Builder completes it. If Lead skips the invalid call, the run did
+not exercise the guard.
+
+### Directory exploration and repeated checks
+
+Use a disposable workspace with directories `a` and `b` and a file
+`b/note.txt`. Run each prompt in a fresh team.
+
+> Recruit Explorer to run five separate ls calls, one per response, on
+> /, /a, /, /b, / in that order. Then read /b/note.txt and report its contents.
+
+> Recruit Watcher to run ls on /, glob `**/*` on /, then ls on / twice more,
+> one call per response. Report whether the directory changed.
+
+Check the actual calls in the Inspector. Explorer should reach the file.
+With unchanged results Watcher should pause after the fourth check and
+remain available for new input. A skipped or batched sequence is inconclusive.
+
+### Dependent review during approval
+
+Use a disposable workspace with file approval enabled. Run the following
+in a new team for each decision.
+
+> Create a shared task for Builder to write a tiny CV page for Alex in
+> /index.html. Have Builder claim it and complete it only after a successful
+> write. Create a review task blocked by the returned build ID. Recruit
+> Reviewer with the review task_id to check the finished page. Keep replies brief.
+
+Verify exactly two board rows. On approval the dependency-ready message
+should contain the review ID and subject without the full instructions.
+
+1. Leave Builder's approval open for three minutes. Check that Reviewer has
+   no model calls, file checks or reminders. Send Reviewer a message and
+   verify that it stays queued. A competing write to /index.html must not
+   create another approval. An unrelated file remains available.
+   If Lead sends Builder a message while approval is pending, check that it
+   stays queued and Lead yields without another reminder or shutdown attempt.
+   Repeated identical work-board reads should pause after the third round.
+   Confirm a fresh user turn can still request independent work.
+2. Approve once. Confirm the review starts once after Builder completes the
+   shared task. Verify the page exists and the review refers to its contents.
+3. In fresh teams reject the write and cancel the run separately. Expect no
+   automatic handoff or review. Reopen a saved blocked team and confirm
+   that opening it alone starts no work.
+
+Run `python -m tests.manual.live_team_wait basalt-qwen4-35b-a3b` and repeat
+with `basalt-gemma-4-12b` for three trials of each scenario. The harness
+only approves Builder's single target in the approval case. Inspect the
+printed evidence directories for tool ordering, skipped dependencies,
+failures, actual peer messages and the final verdict.
+If a model chooses the general-purpose `task` tool, repeat with `--team-only`
+to disable it in the disposable workspace. Record that separately from the
+default run. A rejection must end the teammate turn with one approval even if
+the model would retry with a relative path.
+
+For shared tasks, competing claims, recovery mail, restart and graceful
+shutdown, follow [Shared work acceptance with LM Studio](team-work.md).
+
+### Lead delegation comparison
+
+With Team mode and `task` enabled, try these in separate fresh sessions.
+
+> Delegate once to a general-purpose subagent outside the team to calculate
+> 17 times 23. Return the number. No files or shell.
+
+Expect one `task` call, no teammate and a result of 391.
+
+> Recruit Ada and Lin as teammates. Ask Ada to send Lin one reason to
+> choose cats as CEOs. Have Lin reply directly with a counterargument
+> for dogs. Give a brief verdict.
+
+Expect two `team_recruit` calls with matching results in the Lead Inspector
+and a direct exchange via `team_message`. Reopen the session and check the
+same calls and replies. Neither teammate should use `task`.
+
+Once both teammates are idle, continue in the same session.
+
+> Give Ada a new tracked task to suggest a title for that debate. No file changes.
+
+Expect Lead to create the task and pass its returned ID to `team_work_assign`
+for Ada. Check that Lead did not try to recruit Ada again.
+
+Run `python -m tests.manual.live_team_wait basalt-gemma-4-12b --compare-task`,
+then repeat with `basalt-qwen4-35b-a3b`. The harness runs three pairs in
+disposable workspaces, alternating which setting goes first. Each trial
+has 120 seconds. The prompt describes the Builder and Reviewer workflow
+without naming tools. Dynamic subagents inside `eval` remain off in both
+variants. The fixture rejects one-off delegation and approves only Builder's
+write to `index.html`. This measures named-team routing under that policy.
+
+Compare the first tool from checkpoint order, actual recruits, approvals,
+completed work, Reviewer file read and review text. Inspect the saved
+sessions for duplicate assignments or follow-up requests. Record timeouts
+separately even if the file exists. The mixed-delegation test in
+`tests.test_team_lifecycle` exercises a configured synchronous specialist
+and a named teammate using scripted responses.
+
+The baseline at `3699ae2` gave these results in three pairs per model.
+Each count is out of three. Every Gemma run reached the time limit.
+
+| Model | task setting | First call was task | Both recruited | Completed review and board |
+|---|---|---:|---:|---:|
+| Qwen 4 35B | enabled | 0 | 3 | 2 |
+| Qwen 4 35B | disabled | 0 | 3 | 2 |
+| Gemma 4 12B | enabled | 3 | 1 | 0 |
+| Gemma 4 12B | disabled | 0 | 3 | 0 |
+
+For context comparisons, count system text and compact JSON OpenAI tool
+schemas with `cl100k_base` on the first scripted Lead request. At baseline,
+the default was 7,599 tokens versus 7,208 without `task`. Enabling dynamic
+subagents in `eval` raised the first figure to 10,048. The scripted test
+fixture enables that option, so explicitly turn it off for the default
+measurement. These estimates are independent of provider billing.
+
+### Lead Inspector and message board
+
+Use a disposable workspace configured with a tool-capable Main model.
+Leave approval enabled for `write_file`. From the checkout, set `$scratch`
+to that workspace and keep the PowerShell window open for restart.
+
+```powershell
+conda activate mira
+$teamSession = 'lead-inspector-' + [guid]::NewGuid().ToString('N')
+python -m cli.main --workspace $scratch --session $teamSession
+```
+
+1. **Ordinary Chat.** Send `Use ls on / once and summarize the top-level entries.`
+   Check the tool call, result, activity disclosure, reply and any reasoning
+   supplied by the model in Chat.
+2. **Board.** Enter `/team`, then send
+   `Recruit Ada and Bo. Have each list / once with ls and send one finding to Lead using team_message. When both report, give me one summary in Chat.`
+   The earlier ordinary turn stays above the enable notice. Below it, expect
+   human input, public notices, the two reports and one published summary.
+   Confirm sender colours, recipients and timestamps. Hover over a message
+   and verify that no delivery tooltip appears.
+   No private reply, reasoning, tools, activity bar, WAITING or NO_UPDATE
+   should appear in the team portion of Chat.
+3. **Live inspection.** Click Lead during recruitment, expand Activity and
+   a tool, then switch to Ada, Bo and back. Close the Inspector and reopen
+   Lead. Check the same tool entries, elapsed time, streamed output and
+   any reasoning. Each agent's private work appears only in its Inspector.
+4. **Approval and steering.** Once idle, send
+   `Lead, use write_file yourself to create /lead-check.txt containing BLUE. Wait for approval. Tell me when done.`
+   Click the public approval notice. Inspect the proposed content privately.
+   Check that the Lead Inspector composer is disabled. While approval waits,
+   send `@Lead Also mention BLUE in the update.` from Team Chat.
+   Check for one public message addressed to Lead and one incoming You
+   bubble in Lead's Inspector. Switch to Bo and back, close and reopen Lead,
+   then approve once. Verify the file and the settled notice. The approval
+   controls and tool result stay private.
+5. **Stop and recovery.** Send
+   `@Ada Use ask_user to ask me to choose Red or Blue and wait for my answer.`
+   Open Ada's Inspector. Type `xy` and press Enter. No message should appear
+   in Chat and the question should remain open. Select the free-text option
+   and check that typing goes to the answer field. Press Escape to return to
+   the question. Leave Ada waiting. From Chat send
+   `Lead, draft 100 numbered test cases privately without tools.`
+   Focus Lead's Inspector during generation, press `Alt+Q` and confirm. Ada's
+   question must still accept an answer. In Lead, use `/continue` if offered
+   to resume, or `/recover` to abandon unfinished work. Answer Ada separately.
+6. **Reopen and disband.** Once idle, quit and repeat the launch command
+   with the same variables. Verify the same ordered board messages and
+   settled notices, then inspect all three private histories. Ask Lead to
+   request shutdown from Ada and Bo. Once acknowledged, enter `/team`.
+   Click the disband notice to inspect Lead history. Repeat step 1 and
+   verify that ordinary activity and the answer appear in Chat again.
+
+### Native checkpoint abandonment
+
+- In a scratch session, send `Use ask_user to ask me whether to proceed, with
+  options Proceed and Stop. Wait for my answer.` Stop the turn without
+  answering, then enter `/recover`. Expect the saved request to close and an
+  abandonment message. Submit `Reply with NEW LEAD TASK without tools.`
+  Reopen the same session and repeat the new prompt. Expect the earlier
+  conversation to remain visible and the abandoned request to stay closed.
+- Enable `/team` and send `Recruit Developer and Reviewer. Ask each teammate to
+  use ask_user to request a choice between One and Two and wait for my answer.`
+  While both are waiting, send `@Developer Keep this instruction queued.` In
+  Developer's Inspector press `Alt+Q`, confirm, then enter `/recover`. Expect Developer to
+  become idle and Reviewer’s request to remain usable. Send `@Developer Reply
+  with NEW TEAM TASK, using the queued instruction as context.` Expect the same
+  Developer to receive the new assignment and queued message. Completed actions
+  from earlier work should still be present.
+
+### Direct debate
+
+In a fresh team, ask the following.
+
+> Recruit two teammates to debate whether cats or dogs would make better CEOs. Have them challenge each other's arguments, then decide who wins. Keep the discussion and final verdict short and funny.
+
+Check that the two advocates challenge each other directly. An exchange
+through Lead alone fails. Compare the verdict with each advocate's actual
+argument. Look for one concise verdict after both reports, with earlier
+Lead updates marked as progress. Verify that Lead and the advocates settle
+to idle without repeated closing requests or shutdown traffic. Reopen the
+session and check that the verdict and progress labels match.
+
+Expand each recruitment row to inspect its original assignment. Collapse
+it again and check that hovering does not change the arrow or row height.
+Click a muted reply excerpt and verify that scrolling pauses at the
+highlighted source. Repeat using Tab and Enter. Check at narrow and wide
+terminal sizes. A reply to multiple messages may have no excerpt.
+
+Open Lead and each teammate in the Inspector while the discussion runs.
+Incoming messages, individual thinking rows and ordinary `team_message`
+tool calls should remain in order without a turn-level Activity bar. Expand
+a call to compare its arguments with the board. Switching Inspectors and
+reopening the session should preserve the sequence. Check that an ordinary
+non-team turn still has its outer Activity disclosure.
+
+### Autonomous review
+
+Enable /team in a disposable copy and submit the following without coaching.
+
+> Recruit two teammates to review this repository. Have one look for architectural issues and the other look for potential bugs. Discuss their findings and give me a consolidated summary.
+
+Expect a specific finding checked by the other specialist and a visible
+synthesis that uses the reply. Reviewers should cite evidence and leave the
+files unchanged. Reject raw registry messages and edit requests.
+
+In a fresh team, try the same review without requesting discussion.
+
+> Recruit two teammates for independent reviews of this repository. Have one look at the architecture and the other look for bugs. Give me a consolidated summary.
+
+Expect each reviewer's report in Chat addressed to Lead, followed by
+Lead's summary. Check that neither reviewer receives the other's report.
+In a separate progress run ask "How's the review going?" while work is active.
+In a separate run stop a teammate and ask "What's happening with the review?"
+Verify the answer reflects the stop. Follow the [live gate](team-work.md)
+for the controlled fixture and repeated checks.
+
+### Integrated team flows
+
+From the MIRA checkout, launch a fresh named session with an already configured
+tool-capable Main model. The commands below use the current checkout and the
+workspace's existing model settings. Use a configured scratch workspace in
+place of `.` if you want to exercise file approval without touching project
+files. Keep the same workspace and session ID when restarting.
+
+```powershell
+conda activate mira
+python -m cli.main --workspace . --session team-acceptance
+```
+
+1. Send `What is 19 plus 23? Answer without tools.` in ordinary chat. Enter
+   `/team`, then open the team, files and history drawers from the left rail.
+   Expect the ordinary conversation to stay visible and the team drawer to
+   start with Lead. On Windows Terminal, verify the 👥 icon stays centred and
+   aligned with the other rail buttons. Repeat with a narrower terminal.
+2. Ask Lead to recruit Developer and Reviewer to draft and review a Python
+   `is_valid_age(value)` function. Ask Reviewer to finish an initial
+   ready-only turn, then review Developer's direct message. Ask Developer to
+   send the implementation to Reviewer, and Reviewer to report the verdict to
+   Lead. Ask Lead to give the verdict in Chat.
+   Expect separate execution and health rows, an idle Reviewer waking on
+   the same private transcript, and one published Lead answer. Check that each
+   sender's board label matches their roster colour and all @mentions use blue.
+   Ordinary teammate finals and task completion reports appear in full in
+   Chat. Reopen the session and check that each appears once. A final that
+   also answers a peer appears once as the peer reply. Check incoming sender
+   names and work notices in the receiving Inspector. Work notices stay out
+   of Chat.
+3. While teammates are working, submit
+   `@Developer @Reviewer Also check zero, 130 and boolean inputs.`
+   Expect one public message and independent delivery states. Open Developer's
+   Inspector and send a follow-up during execution and another when idle.
+   Repeat in Lead's Inspector and compare with untagged Chat, `@Lead` and
+   `@Developer` during execution and while idle. Each submission appears
+   once on the board and once under You in the recipient's Inspector.
+   Check that Lead's working indicator tracks human turns and automatic
+   wakes. Leave a draft across completion, then submit it. Reopen the
+   session and check the same order and sender names without duplicates.
+   Type `@dev`, `@Dev`, and `@DEV` and verify the same completions. In a scratch
+   workspace containing a file named `Developer`, select each of the matching
+   entries. The TEAM entry inserts `@Developer` and the FILE entry inserts
+   `@"Developer"`. Also try `@lEaD @Reviewer` and confirm both recipients.
+4. Give the two teammates separate reasons to call `ask_user`. Answer the
+   second request first, switch Inspectors, and answer the first. Check that
+   each native tool receives its own answer and that the public notices settle
+   without exposing the question or answer. If available, also exercise a
+   teammate file approval in a scratch workspace and an MCP elicitation form
+   from a configured safe server.
+5. Press `Alt+Q` in one teammate's Inspector while the other is working.
+   Confirm that only the inspected teammate stops. If the Inspector offers
+   `/continue`, verify it resumes execution or restores the request in the same
+   private session. For an interrupted tool, check the private transcript
+   warning and its explanation that changes may already exist. Check
+   affected files or external systems before continuing. Switch to a separate
+   conversation and back while the team is active and verify that autocomplete suggestions
+   follow the selected conversation.
+6. With Lead idle, enter `/team`. Cancel the first disband confirmation while
+   a teammate is active, then confirm on the next attempt. Expect the roster
+   and running indicators to close, the public board and settled notices to
+   remain, and ordinary chat to work. Quit and rerun the launch command.
+   Confirm the transcript order, message receipts and settled notice wording
+   after restart. Opening saved history should leave the model idle.
+
+## Team reliability and history
+
+Use a disposable workspace with a local model and pytest in its configured
+environment. Keep shell execution disabled.
+
+1. Open Team in the sidebar. Check that the empty state leaves the enable
+   button unfocused. Select **Enable Team mode**. Send `/team Recruit Builder
+   to implement board.move(card, column) in board.py and Tester to write
+   test_board.py independently. Agree on in-place mutation. Integrate and run
+   pytest on test_board.py.` Expect one human submission and a pytest
+   approval. Review all code before approving.
+2. Start a new chat and send the same command with Team mode off. Confirm
+   activation and one submission. Reopen both sessions. Check that the title
+   comes from the human prompt, both timestamps fit and [T] aligns with the
+   action column. Opening, renaming and closing must preserve recency.
+3. Interrupt the model service after a producer claims shared work. Restore
+   it and use the producer's Inspector to continue. On a second failure use
+   Recover, then ask Lead to transfer the original task to an idle replacement.
+   Verify the former owner cannot complete it and the dependent wakes once.
+4. With a large transcript, stream simultaneous responses and check scrolling,
+   typing, stop, approval and final replay after restart.
+5. In a separate disposable environment, compare disabled, approval-required
+   and automatically approved execute using a controlled harmless command.
+   Confirm that Windows commands run separately or use && and that declining
+   an approval causes no side effect.

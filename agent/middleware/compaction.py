@@ -100,9 +100,9 @@ def prepare_summarization_engine(summarization: Any) -> None:
     if callable(offload):
 
         @wraps(offload)
-        def wrapped_offload(backend: Any, messages: list[Any], session_id: str) -> Any:
-            _check_archive_read(backend.download_files([summarization._get_history_path(session_id)]))
-            return offload(backend, sanitize_messages_for_archive(messages), session_id)
+        def wrapped_offload(backend: Any, messages: list[Any], session_id: str, *, create: bool = False) -> Any:
+            missing = _archive_missing(backend.download_files([summarization._get_history_path(session_id)]))
+            return offload(backend, sanitize_messages_for_archive(messages), session_id, create=create and missing)
 
         setattr(summarization, "_offload_to_backend", wrapped_offload)
 
@@ -110,9 +110,9 @@ def prepare_summarization_engine(summarization: Any) -> None:
     if callable(aoffload):
 
         @wraps(aoffload)
-        async def wrapped_aoffload(backend: Any, messages: list[Any], session_id: str) -> Any:
-            _check_archive_read(await backend.adownload_files([summarization._get_history_path(session_id)]))
-            return await aoffload(backend, sanitize_messages_for_archive(messages), session_id)
+        async def wrapped_aoffload(backend: Any, messages: list[Any], session_id: str, *, create: bool = False) -> Any:
+            missing = _archive_missing(await backend.adownload_files([summarization._get_history_path(session_id)]))
+            return await aoffload(backend, sanitize_messages_for_archive(messages), session_id, create=create and missing)
 
         setattr(summarization, "_aoffload_to_backend", wrapped_aoffload)
 
@@ -137,7 +137,7 @@ def prepare_summarization_engine(summarization: Any) -> None:
     setattr(summarization, "_mira_compaction_prepared", True)
 
 
-def _check_archive_read(responses: Any) -> None:
+def _archive_missing(responses: Any) -> bool:
     """Refuse an append when DeepAgents could mistake a read error for a new file."""
     if not responses or len(responses) != 1:
         raise RuntimeError("Could not read conversation history before compaction")
@@ -146,6 +146,7 @@ def _check_archive_read(responses: Any) -> None:
         raise RuntimeError(f"Could not read conversation history: {response.error}")
     if response.error is None and response.content is None:
         raise RuntimeError("Could not read conversation history before compaction")
+    return response.error == FILE_NOT_FOUND
 
 
 def sanitize_messages_for_archive(messages: list[Any]) -> list[Any]:

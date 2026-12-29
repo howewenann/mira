@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from langchain_core.messages import BaseMessage, HumanMessage
 
+from agent.teams.messages import is_team_mail
 
 STEERING_ID_PREFIX = "mira-steer-"
 STEERING_NOTICE = "mira_steering_notice"
@@ -65,6 +66,7 @@ class SteeringInbox:
     def can_cancel(self, message_id: str) -> bool:
         message = self._pending.get(message_id)
         return (self.active and message is not None and message_id not in self._handed_off
+                and not is_team_mail(message_id)
                 and STEERING_NOTICE not in message.additional_kwargs)
 
     def cancel(self, message_id: str) -> bool:
@@ -143,6 +145,7 @@ class SteeringRouter:
     on_child_active: Callable[[str], None] | None = field(default=None, repr=False)
     on_boundary: Callable[[str, list[HumanMessage]], None] | None = field(default=None, repr=False)
     on_handoff: Callable[[str, tuple[str, ...]], None] | None = field(default=None, repr=False)
+    suppressed_inputs: frozenset[str] = field(default_factory=frozenset, init=False, repr=False)
     _inboxes: dict[str, SteeringInbox] = field(default_factory=dict, init=False)
     _closing: bool = field(default=False, init=False)
 

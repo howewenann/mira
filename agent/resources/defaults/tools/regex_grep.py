@@ -11,7 +11,7 @@ from langchain.tools import tool
 OutputMode = Literal["files_with_matches", "content", "count"]
 
 
-def get_tools(project_backend: object) -> list[object]:
+def get_tools(project_backend: object, *, settings=None) -> list[object]:
     """Return tools bound to the project filesystem backend."""
 
     @tool(

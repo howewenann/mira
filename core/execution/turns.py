@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import replace
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import HumanMessage
 
 from agent.execution.context import MiraContext
+from agent.execution.steering import SteeringRouter
 from agent.middleware.context_overflow import mark_context_notice_rendered, pop_context_overflow_notice
 from agent.planning.policy import (
     APPROVED_PLAN_EXECUTION_INSTRUCTIONS,
@@ -129,12 +131,15 @@ async def run_user_turn(
     turn_runner: Any | None = None,
     rubric_override: str | None = None,
     persist_always_allow: Any | None = None,
+    approval_guard: Any | None = None,
     persist_graph_state: Any | None = None,
     synchronize_conversation: Any | None = None,
     recovery: dict[str, Any] | None = None,
     turn_id: str = "",
     inspections: LiveInspectionStore | None = None,
     steering: SteeringTurn | None = None,
+    on_steering_ready: Callable[[SteeringRouter], None] | None = None,
+    team_coordination: bool = False,
 ) -> TurnResult:
     """Run one submitted MIRA interaction across all immediate native phases."""
     emitter = FrontendEmitter(
@@ -225,7 +230,7 @@ async def run_user_turn(
             for index, message in enumerate(messages):
                 if isinstance(message, HumanMessage):
                     extra = dict(message.additional_kwargs)
-                    extra["mira_mcp_attachments"] = all_attachments
+                    extra["mira_mcp_attachments"] = [*all_attachments, *extra.get("mira_mcp_attachments", ())]
                     messages[index] = message.model_copy(update={"additional_kwargs": extra})
                     break
         return messages
@@ -249,7 +254,7 @@ async def run_user_turn(
 
         phase_recorder = SessionRecorder(
             session, store, phase_mode, turn_id=emitter.turn_id,
-            recovering=recovery is not None,
+            recovering=recovery is not None, team_coordination=team_coordination and phase_agent is agent,
         )
         recording_emitter = PersistentSubagentRuns(
             SessionEventEmitter(
@@ -293,6 +298,7 @@ async def run_user_turn(
                         "inspections": inspections,
                         "always_allowed_tools": always_allowed_tools,
                         "persist_always_allow": persist_always_allow,
+                        "approval_guard": approval_guard,
                         "resume_interrupts": (
                             recovery["interrupts"]
                             if recovery is not None
@@ -318,11 +324,14 @@ async def run_user_turn(
                     if transition and transition.get("thread_id") == thread_id:
                         execution_context = replace(execution_context, mode_transition=dict(transition))
                     if steering is not None and isinstance(execution_context, (MiraContext, PlanningToolContext)):
-                        execution_context = replace(
-                            execution_context, steering=steering.start(
-                                phase_recorder, emitter, thread_id, inspections, recovering=resuming,
-                            ),
+                        router = steering.start(
+                            phase_recorder, emitter, thread_id, inspections, recovering=resuming,
                         )
+                        execution_context = replace(
+                            execution_context, steering=router,
+                        )
+                        if on_steering_ready is not None and phase_agent is agent:
+                            on_steering_ready(router)
                 phase_result = await selected_runner(
                     agent=phase_agent,
                     text=request_text,

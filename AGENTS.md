@@ -17,6 +17,30 @@
   confirmed. Keep any fallback narrow, documented by tests, and out of the
   normal path.
 
+## Architecture and Modularity
+
+- Organise agent features into dedicated packages under `agent/`, following
+  `rubric/`, `planning/`, `mcp/`, `skills/`, `subagents/`, `workflows/` and
+  `teams/`.
+- Keep feature-specific implementation in its dedicated package. Shared
+  application, session, execution and factory modules must integrate through
+  imports, construction, delegation and clearly defined interfaces.
+- Respect architectural layers. Keep presentation in `ui/`, configuration in
+  `config/`, persistence integration in `session/` and shared interface
+  contracts in `core/interface/`. Avoid dependencies that undermine these
+  boundaries.
+- Encapsulate feature-owned state. Unrelated modules must not manipulate
+  feature internals directly.
+- Design features for removal. Removing a feature should require deleting its
+  implementation package and removing its associated imports, integration
+  calls, UI, configuration, persistence integration, tests and documentation
+  without reconstructing unrelated runtime behaviour.
+- Prefer simple, readable Python composition and delegation. Do not introduce
+  generic plugin frameworks or elaborate abstractions solely for modularity.
+- When implementing or extending a feature, verify its architectural
+  boundaries and functional correctness. Passing functional tests alone does
+  not establish architectural compliance.
+
 ## Example Code
 
 - Code under `examples/` is developer-facing teaching documentation. Optimize

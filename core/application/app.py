@@ -21,6 +21,8 @@ from agent.planning.policy import (
     SHOW_GOAL_TOOL,
     SHOW_PLAN_TOOL,
 )
+from agent.teams import lifecycle
+from agent.teams.lifecycle import TeamBinding
 from agent.tools.specs import mira_environment_label
 from config.settings import MAIN_MODEL, model_assignment, rubric_enabled, rubric_max_iterations
 from core.interface import Frontend, FrontendEmitter, MCPApprovalRequest, NullFrontend
@@ -31,6 +33,7 @@ from session.plans import current_plan
 
 if TYPE_CHECKING:
     from core.application.session import MiraSession
+    from session.store import SessionStore
 
 
 DEFAULT_TOOL_SPECS = [
@@ -74,6 +77,7 @@ class MiraApplication:
         self._policy_refresh_generation = 0
         self._policy_refreshed_generation = 0
         self._agent_refresh_lock = asyncio.Lock()
+        self._session_lifecycle_lock = asyncio.Lock()
         from core.application.mcp import MiraMCP
 
         self.mcp = MiraMCP(self)
@@ -181,6 +185,29 @@ class MiraApplication:
 
     async def open_session(self, session_id: str | None = None, resume: bool = False) -> MiraSession:
         """Load one MIRA session; its ID remains distinct from graph thread IDs."""
+        async with self._session_lifecycle_lock:
+            return await self._open_session(session_id, resume)
+
+    def active_team_session(self, session_id: str) -> MiraSession | None:
+        """Reattach a view without closing a live Lead and its owned team."""
+        session = self._sessions.get(session_id)
+        if session is not None and session.team_enabled and session.runtime_state != "closed":
+            return session
+        return None
+
+    async def _open_team_session(self) -> MiraSession:
+        """Internal opt-in for a new Lead session with a durable team."""
+        async with self._session_lifecycle_lock:
+            session = await self._open_session(self.new_session_id())
+            await session.enable_team()
+            return session
+
+    async def _open_session(
+        self, session_id: str | None = None, resume: bool = False, *,
+        private_store: SessionStore | None = None,
+        team: TeamBinding | None = None,
+        frontend: Frontend | None = None,
+    ) -> MiraSession:
         import aiosqlite
 
         from core.application.session import MiraSession
@@ -191,7 +218,17 @@ class MiraApplication:
             raise RuntimeError("MIRA application is shut down")
         if self._runtime_transition:
             raise RuntimeError("MIRA runtime configuration is changing")
-        record = self.store.load(session_id, resume=resume, workspace=self.workspace)
+        store = self.store if private_store is None else private_store
+        if private_store is None:
+            candidate_id = session_id
+            if not candidate_id and resume and hasattr(store, "database_path"):
+                latest = store.latest()
+                candidate_id = latest.parent.name if latest is not None else None
+            if lifecycle.is_private(self, candidate_id):
+                raise FileNotFoundError("Session is unavailable.")
+            if previous := self._sessions.get(candidate_id):
+                await previous.close()
+        record = store.load(session_id, resume=resume, workspace=self.workspace)
         original_artifacts = (record.get("current_plan"), record.get("current_goal"))
         previous = self._sessions.get(str(record["id"]))
         if previous is not None:
@@ -202,15 +239,19 @@ class MiraApplication:
             context_limit_tokens=self.context_limit_tokens,
             context_limit_source=self.context_limit_source,
         )
-        if not hasattr(self.store, "database_path"):
+        if not hasattr(store, "database_path"):
             session = MiraSession(self, record)
             FrontendEmitter(self.frontend, session_id=session.id).session_state(
                 "opened", {"resume": bool(session_id or resume)}
             )
             return session
-        connection = await aiosqlite.connect(str(self.store.database_path(str(record["id"]))))
+        saved_team = {}
+        if team is None:
+            team, saved_team = lifecycle.prepare_open(self, record)
+        connection = await aiosqlite.connect(str(store.database_path(str(record["id"]))))
         checkpointer = AsyncSqliteSaver(connection)
         try:
+            lifecycle.prepare_graphs(self, str(record["id"]), team, saved_team)
             if self.agent is not None and getattr(self, "action_resources", None) is not None:
                 agent, plan_agent = build_agent_pair(
                     config=self.config,
@@ -219,26 +260,38 @@ class MiraApplication:
                     metadata=self.agent_metadata,
                     mcp_manager=self.mcp_manager,
                     action_resources=self.action_resources,
+                    team=team,
                 )
             else:
                 agent, plan_agent = self.agent, self.plan_agent
         except BaseException:
             await connection.close()
+            if team.lead:
+                await team.lead.close(persist=False)
             raise
         session = MiraSession(
             self, record, agent=agent, plan_agent=plan_agent,
             checkpointer=checkpointer, semantic_graph=make_session_graph(checkpointer),
+            private_store=private_store, frontend=frontend,
+            team=team,
         )
         try:
             await session.restore_graph_state()
+            if team.lead:
+                session._transitioning = True
+                try:
+                    await lifecycle.restore(session, saved_team)
+                finally:
+                    session._transitioning = False
         except BaseException:
             await session.close(persist=False)
             self._sessions.pop(session.id, None)
             raise
-        self.agent, self.plan_agent, self.checkpointer = agent, plan_agent, checkpointer
+        if team.ordinary:
+            self.agent, self.plan_agent, self.checkpointer = agent, plan_agent, checkpointer
         if (record.get("current_plan"), record.get("current_goal")) != original_artifacts:
-            self.store.save_metadata(record)
-        FrontendEmitter(self.frontend, session_id=session.id).session_state(
+            store.save_metadata(record)
+        FrontendEmitter(session.frontend, session_id=session.id).session_state(
             "opened",
             {"resume": bool(session_id or resume)},
         )
@@ -246,7 +299,7 @@ class MiraApplication:
 
     def session_exists(self, session_id: str) -> bool:
         """Return whether an explicit durable session already exists."""
-        if not session_id:
+        if not session_id or lifecycle.is_private(self, session_id):
             return False
         try:
             return self.store.path(session_id).is_file()
@@ -255,22 +308,31 @@ class MiraApplication:
 
     def list_sessions(self) -> list[dict[str, Any]]:
         """List detached history summaries without transcript or checkpoint contents."""
+        from session.context import user_prompts
+
         summaries = []
+        private_ids = lifecycle.private_ids(self)
         for path in self.store.session_paths():
             try:
                 record = self.store.read(path)
             except (OSError, ValueError):
                 continue
+            if str(record.get("id")).casefold() in private_ids:
+                continue
+            team_session = lifecycle.session_history(record, path.parent)
             summary = {key: deepcopy(record.get(key)) for key in (
                 "id", "title", "custom_title", "pinned", "workspace", "created_at", "updated_at", "turns", "dashboard",
             )}
-            summary["latest_user_prompt"] = next((str(item.get("text") or "") for item in reversed(record.get("events", ()))
-                if isinstance(item, dict) and item.get("type") == "user" and item.get("text")), "")
+            prompts = user_prompts(record)
+            summary["latest_user_prompt"] = prompts[-1] if prompts else ""
+            summary["team_session"] = team_session
             summaries.append(summary)
         return summaries
 
     def update_session(self, session_id: str, *, title: str | None = None, pinned: bool | None = None) -> None:
         """Rename or pin a saved conversation without changing its recency."""
+        if lifecycle.is_private(self, session_id):
+            raise FileNotFoundError("Session is unavailable.")
         session = self._sessions.get(session_id)
         record = session.record if session is not None and session.runtime_state != "closed" else self.store.read(self.store.path(session_id))
         if title is not None:
@@ -281,16 +343,25 @@ class MiraApplication:
 
     async def delete_session(self, session_id: str) -> bool:
         """Close a live checkpoint connection before deleting its files."""
-        session = self._sessions.get(session_id)
-        if session is not None:
-            await session.close()
-        return self.store.delete(session_id)
+        async with self._session_lifecycle_lock:
+            if lifecycle.is_private(self, session_id):
+                return False
+            session = self._sessions.get(session_id)
+            if session is None and hasattr(self.store, "session_directory"):
+                directory = self.store.session_directory(session_id)
+                session = next((owner for owner in self._sessions.values() if owner._private_store is None
+                                and self.store.root / owner.id == directory), None)
+            if session is not None:
+                await session.close()
+            return self.store.delete(session_id)
 
     async def clear_sessions(self) -> int:
-        """Close every checkpoint connection before deleting saved sessions."""
-        for session in tuple(self._sessions.values()):
-            await session.close()
-        return self.store.clear_all()
+        """Close public sessions and their teams before deleting saved history."""
+        async with self._session_lifecycle_lock:
+            for session in tuple(self._sessions.values()):
+                if session._private_store is None:
+                    await session.close()
+            return self.store.clear_all()
 
     def settings(self) -> dict[str, Any]:
         """Return detached workspace settings for an editor."""
@@ -496,6 +567,8 @@ class MiraApplication:
             yield
         finally:
             self._runtime_transition = False
+            for session in self._sessions.values():
+                session._team.available()
 
     def _require_idle(self) -> None:
         if self._closed:
@@ -504,6 +577,8 @@ class MiraApplication:
             raise RuntimeError("MIRA runtime configuration is already changing")
         if any(session.runtime_state in {"running", "cancelling"} or session._transitioning for session in self._sessions.values()):
             raise RuntimeError("Finish the active operation before changing runtime configuration")
+        if any(session._team.busy for session in self._sessions.values()):
+            raise RuntimeError("Finish the active team operation before changing runtime configuration")
 
     async def apply_settings(self, settings: dict[str, Any], *, reset_mcp: bool = False) -> tuple[bool, str]:
         """Persist a configuration change and transactionally rebuild native agents."""
@@ -607,18 +682,28 @@ class MiraApplication:
 
     async def shutdown(self, *, persist_sessions: bool = True) -> None:
         """Close sessions and shared external resources."""
-        if self._closed:
-            return
-        for session in tuple(self._sessions.values()):
-            if session.runtime_state != "closed":
-                await session.close(persist=persist_sessions)
-        mcp_manager = getattr(self, "mcp_manager", None)
-        if mcp_manager is not None:
-            await mcp_manager.shutdown()
         from tracing.bootstrap import shutdown_tracing
 
-        shutdown_tracing()
-        self._closed = True
+        async with self._session_lifecycle_lock:
+            if self._closed:
+                return
+            self._closed = True
+            errors = []
+            try:
+                for session in tuple(self._sessions.values()):
+                    if session.runtime_state != "closed":
+                        try:
+                            await session.close(persist=persist_sessions)
+                        except Exception as exc:
+                            errors.append(exc)
+                if errors:
+                    raise errors[0]
+            finally:
+                try:
+                    if manager := getattr(self, "mcp_manager", None):
+                        await manager.shutdown()
+                finally:
+                    shutdown_tracing()
 
 
 def build_agent_pair(
@@ -629,11 +714,15 @@ def build_agent_pair(
     metadata: Any,
     mcp_manager: Any,
     action_resources: Any,
+    team: TeamBinding | None = None,
 ) -> tuple[Any, Any]:
     """Build the shared Act/Plan pair without touching live MCP connections."""
     from agent.factory import build_agent, build_plan_agent
     from agent.resources import build_resources
+    from agent.teams.construction import team_config
 
+    team = team or TeamBinding()
+    config = team_config(team, config)
     plan_resources = build_resources(
         workspace,
         create_examples=False,
@@ -651,8 +740,8 @@ def build_agent_pair(
         "mcp_manager": mcp_manager,
     }
     return (
-        build_agent(resources=action_resources, **common),
-        build_plan_agent(resources=plan_resources, **common),
+        build_agent(resources=action_resources, team=team, **common),
+        build_plan_agent(resources=plan_resources, team=team, **common),
     )
 
 

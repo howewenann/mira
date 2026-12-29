@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import datetime, timezone
+from time import monotonic
 from typing import Any
 
 from core.context.usage import item_context_source, positive_int, select_context_usage
@@ -88,7 +88,6 @@ def apply_turn_usage(
         context["limit_tokens"] = positive_int(context_limit_tokens)
 
     context["percent"] = context_percent(context["used_tokens"], context["limit_tokens"])
-    update_duration(record)
     return record["dashboard"]
 
 
@@ -119,7 +118,6 @@ def apply_context_usage(
         dashboard["context"]["used_tokens"],
         dashboard["context"]["limit_tokens"],
     )
-    update_duration(record)
     return record["dashboard"]
 
 
@@ -143,25 +141,33 @@ def ensure_dashboard(
         )
 
     record["dashboard"] = dashboard
-    update_duration(record)
     return record["dashboard"]
 
 
-def update_duration(record: dict[str, Any], now: datetime | None = None) -> int:
-    """Update and return the dashboard duration in whole seconds."""
-    dashboard = normalize_dashboard(record.get("dashboard"))
-    created_at = parse_datetime(record.get("created_at"))
-    if created_at is None:
-        duration = dashboard["duration_seconds"]
-    else:
-        current = now or datetime.now(timezone.utc)
-        if current.tzinfo is None:
-            current = current.replace(tzinfo=timezone.utc)
-        duration = max(0, int((current - created_at).total_seconds()))
+class ExecutionClock:
+    """Count overlapping turns once and preserve fractional seconds across turns."""
 
-    dashboard["duration_seconds"] = duration
-    record["dashboard"] = dashboard
-    return duration
+    def __init__(self, record: dict[str, Any]) -> None:
+        self.record = record
+        self.elapsed = float((record.get("dashboard") or {}).get("duration_seconds", 0))
+        self.active = 0
+        self.started = 0.0
+
+    def start(self) -> None:
+        if not self.active:
+            self.started = monotonic()
+        self.active += 1
+
+    def update(self) -> None:
+        if self.active:
+            now = monotonic()
+            self.elapsed += now - self.started
+            self.started = now
+            self.record["dashboard"]["duration_seconds"] = int(self.elapsed)
+
+    def stop(self) -> None:
+        self.update()
+        self.active -= 1
 
 
 def result_usage(result: Any) -> dict[str, Any]:
@@ -198,19 +204,3 @@ def should_apply_context_usage(current_tokens: int, new_tokens: int, source: str
 def is_estimated_context_source(source: str) -> bool:
     """Return whether a context source is a local estimate rather than provider usage."""
     return str(source or "").startswith("langchain_approx")
-
-
-def parse_datetime(value: Any) -> datetime | None:
-    """Parse a session timestamp into an aware datetime."""
-    text = str(value or "")
-    if not text:
-        return None
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)

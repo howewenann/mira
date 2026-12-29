@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from langchain_core.messages import HumanMessage
 
 from agent.execution.steering import STEERING_NAMESPACE, STEERING_NOTICE, SteeringRouter, SteeringStatus
+from agent.teams.messages import is_team_mail
 from core.execution.inspection.live import InspectionEvent, LiveInspectionStore
 from session.context import agent_state, append_event
 
@@ -46,6 +47,8 @@ class SteeringTurn:
     ) -> SteeringRouter:
         def record(message: HumanMessage, status: SteeringStatus) -> None:
             message_id = str(message.id)
+            if is_team_mail(message_id):
+                return
             notice = message.additional_kwargs.get(STEERING_NOTICE)
             event = next((item for item in reversed(recorder.record.get("events", ()))
                           if item.get("message_id") == message_id
@@ -108,6 +111,9 @@ class SteeringTurn:
             inspections.steering_changed(namespace)
 
         def boundary(namespace: str, messages: list[HumanMessage]) -> None:
+            messages = [message for message in messages if not is_team_mail(str(message.id))]
+            if not messages:
+                return
             ids = [str(message.id) for message in messages]
             if namespace:
                 item = inspections.for_namespace(namespace) if inspections is not None else None
@@ -217,4 +223,4 @@ async def restore_steering_status(session: MiraSession) -> None:
             event[field] = status
             changed = True
     if changed:
-        session.application.store.save(session.record)
+        session.store.save(session.record)

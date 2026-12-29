@@ -67,7 +67,7 @@ async def capture(destination: Path):
         inspector = app.query_one(Inspector)
         inspector._inspection = lambda _: inspection
         inspector.open("capture")
-        await app._open_inspector_tab(inspector.query_one(ChatLog))
+        await app._open_inspector_tab(inspector)
         await pilot.pause()
         child = inspector.query_one(ChatLog)
         child.query_one(ActivityTurn).summary.action_toggle()

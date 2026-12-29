@@ -24,7 +24,7 @@ from core.execution.inspection.subagents import (
     SubagentInspectionCoordinator,
     native_inspection_hint,
 )
-from core.execution.streams.messages import consume_messages
+from core.execution.streams.messages import CompactionObserver, consume_messages
 from core.execution.streams.message_metadata import MessageInvocationMetadata, MessageInvocationMetadataTransformer
 from core.execution.streams.output import (
     capture_output,
@@ -650,6 +650,7 @@ async def run_turn(
     pinned_skills: list[str] | None = None,
     always_allowed_tools: set[str] | None = None,
     persist_always_allow: Callable[[Any, dict[str, Any]], None] | None = None,
+    approval_guard: Callable[[dict], str | None] | None = None,
     resume_interrupts: list[Any] | None = None,
     resume_incomplete: bool = False,
     inspections: LiveInspectionStore | None = None,
@@ -739,7 +740,7 @@ async def run_turn(
         inspection.message_metadata = message_metadata
         stream = await agent.astream_events(
             payload,
-            config=config,
+            config={**config, "callbacks": [CompactionObserver(event_renderer, thread_id)]},
             version="v3",
             **({"context": planning_context} if planning_context is not None else {}),
             transformers=[
@@ -763,8 +764,9 @@ async def run_turn(
         if callable(waiting_started):
             waiting_started()
 
+        consumers = None
         try:
-            await asyncio.gather(
+            consumers = asyncio.gather(
                 consume_live_tool_errors(
                     stream,
                     event_renderer,
@@ -801,7 +803,17 @@ async def run_turn(
                 ),
                 capture_output(stream.output(), output),
             )
+            await asyncio.shield(consumers)
         except BaseException as exc:
+            # Finish native stream cancellation and its checkpoint writes before
+            # the session discovers recovery or releases the turn to a new owner.
+            try:
+                if abort := getattr(stream, "abort", None):
+                    await abort()
+            finally:
+                if consumers is not None:
+                    consumers.cancel()
+                    await asyncio.gather(consumers, return_exceptions=True)
             render_projected_tool_errors(
                 projected_tool_errors,
                 event_renderer,
@@ -997,6 +1009,7 @@ async def run_turn(
                 agent,
                 always_allowed_tools,
                 persist_always_allow,
+                approval_guard,
             )
             render_edited_tool_calls(
                 decisions,
@@ -1014,6 +1027,7 @@ async def resolve_approval_decisions(
     agent: Any,
     always_allowed_tools: set[str],
     persist_always_allow: Callable[[Any, dict[str, Any]], None] | None,
+    approval_guard: Callable[[dict], str | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Collect MIRA decisions and translate them to native LangGraph values."""
     actions = [
@@ -1021,15 +1035,16 @@ async def resolve_approval_decisions(
         for interrupt in interrupts
         for action in interrupt_value(interrupt).get("action_requests", [])
     ]
-    pending = [
-        index
-        for index, action in enumerate(actions)
-        if str(action.get("name") or "") not in always_allowed_tools
-    ]
-    decisions: list[dict[str, Any] | None] = [
-        {"type": "approve"} if index not in pending else None
-        for index in range(len(actions))
-    ]
+    pending = []
+    decisions: list[dict[str, Any] | None] = []
+    for index, action in enumerate(actions):
+        if approval_guard and (reason := approval_guard(action)):
+            decisions.append({"type": "reject", "message": reason})
+        elif str(action.get("name") or "") in always_allowed_tools:
+            decisions.append({"type": "approve"})
+        else:
+            pending.append(index)
+            decisions.append(None)
 
     if pending:
         prompt_interrupts = interrupts
@@ -1054,6 +1069,8 @@ async def resolve_approval_decisions(
                 decisions[index] = native
             elif kind == "edit":
                 decisions[index] = dict(decision)
+                if approval_guard and (reason := approval_guard(decision["edited_action"])):
+                    decisions[index] = {"type": "reject", "message": reason}
             else:
                 raise RuntimeError(f"unsupported MIRA approval decision: {kind or '<empty>'}")
     return [decision for decision in decisions if decision is not None]

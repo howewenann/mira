@@ -57,7 +57,7 @@ class SkillDiscoveryTests(unittest.TestCase):
             resources = build_resources(workspace, create_examples=False)
 
         names = {item["name"] for item in resources.metadata["skills"]}
-        self.assertEqual(names, {"skill-creator", "workflow-creator", "workflow-exporter"})
+        self.assertEqual(names, {"agent-teams", "skill-creator", "workflow-creator", "workflow-exporter"})
         self.assertEqual(resources.skills, ["/mira-defaults/skills"])
 
     def test_project_skill_overrides_default_and_propagates_metadata(self) -> None:

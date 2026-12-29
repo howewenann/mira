@@ -125,6 +125,7 @@ class AgentIdentityTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("Do not communicate an upfront plan", messages)
             self.assertIn("# Agent Instructions", messages)
             self.assertIn("# Software Development", messages)
+            self.assertIn("python app/main.py", messages)
             self.assertIn("Use this workflow for software changes", messages)
             self.assertIn("/mira-defaults/memories/software-development.md", messages)
         self.assertIn("You are operating in Plan mode", json.dumps(plan["messages"]))

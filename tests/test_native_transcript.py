@@ -43,7 +43,7 @@ async def activity_viewport(app, pilot, inspected):
     inspector._inspection = lambda _: inspection
     inspector.open(inspection.id)
     log = inspector.query_one(ChatLog)
-    await app._open_inspector_tab(log)
+    await app._open_inspector_tab(inspector)
     await pilot.pause()
     return log
 
@@ -305,7 +305,8 @@ class NativeTranscriptTests(unittest.IsolatedAsyncioTestCase):
                 "review_configs": [{"action_name": "write_file", "allowed_decisions": ["approve", "edit", "reject"]}],
             }
             task = asyncio.create_task(frontend.request(ApprovalRequest((interrupt,))))
-            await wait_until(lambda: app.query_one(PromptPanel).active and str(getattr(app.focused, "id", "")).startswith("prompt-choice"))
+            panel = app.query_one(PromptPanel)
+            await wait_until(lambda: panel.active and panel.has_focus)
             await pilot.pause()
             chat = app.query_one(ChatLog)
             turn = chat.query_one(ActivityTurn)
@@ -318,7 +319,7 @@ class NativeTranscriptTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(turn.expanded)
             await pilot.press("escape")
             self.assertFalse(task.done())
-            await wait_until(lambda: str(getattr(app.focused, "id", "")).startswith("prompt-choice"))
+            await wait_until(lambda: panel.has_focus)
             await pilot.press("a")
             self.assertEqual(await asyncio.wait_for(task, timeout=2), [{"type": "allow_once"}])
             self.assertEqual(turn.state, "running")

@@ -191,7 +191,7 @@ def build_backends(
             workspace=workspace,
         )
         if execute_enabled
-        else FilesystemBackend(root_dir=workspace, virtual_mode=True)
+        else ProjectFilesystemBackend(root_dir=workspace, virtual_mode=True)
     )
     defaults_backend = FilesystemBackend(root_dir=DEFAULTS_ROOT, virtual_mode=True)
     combined_backend = CompositeBackend(
@@ -211,6 +211,9 @@ def execute_env(
     """Return the small host environment exposed to execute commands."""
     env_settings = execute_env_settings(settings)
     names = [*DEFAULT_EXECUTE_ENV_KEYS, *env_settings.get("allow", [])]
+    # Conda needs the active prefix and stack depth to replace its entries in PATH.
+    if conda_command_prefix(settings) and os.environ.get("CONDA_PREFIX") and os.environ.get("CONDA_SHLVL"):
+        names.extend(("CONDA_PREFIX", "CONDA_SHLVL"))
     env = {key: os.environ[key] for key in names if os.environ.get(key)}
     env["MIRA_PYTHON"] = sys.executable
     if env_settings.get("mode") == "venv":
@@ -218,7 +221,23 @@ def execute_env(
     return env
 
 
-class ProjectShellBackend(LocalShellBackend):
+class ProjectFilesystemBackend(FilesystemBackend):
+    """Retry only the native path check for a transient Windows namespace mismatch."""
+
+    def _resolve_path(self, key: str) -> Path:
+        try:
+            return super()._resolve_path(key)
+        except ValueError as exc:
+            if (os.name != "nt" or not self.virtual_mode
+                    or not str(exc).startswith("Path:\\\\?\\")
+                    or not str(exc).endswith(f" outside root directory: {self.cwd}")):
+                raise
+            # Re-resolve the transient extended path before file I/O. Leave both
+            # containment and symlink checks to the native backend.
+            return super()._resolve_path(key)
+
+
+class ProjectShellBackend(LocalShellBackend, ProjectFilesystemBackend):
     """Local shell backend with project execute environment selection."""
 
     def __init__(

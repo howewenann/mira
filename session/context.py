@@ -104,6 +104,8 @@ def normalize_events(value: Any) -> list[dict[str, Any]]:
             if not text.strip():
                 continue
             event["text"] = text if event_type in {"steering", "steering_notice"} else text.strip()
+            if event_type == "assistant" and item.get("team_coordination") is True:
+                event["team_coordination"] = True
             if event_type == "user":
                 attachments = normalize_mcp_attachments(item.get("attachments"))
                 if attachments:
@@ -114,6 +116,8 @@ def normalize_events(value: Any) -> list[dict[str, Any]]:
                     status if status in ("pending", "incorporated", "undelivered", "cancelled", "unconfirmed")
                     else "unconfirmed"
                 )
+        elif event_type == "team_message" and event.get("message_id"):
+            pass
         elif event_type == "steering_boundary":
             event["message_ids"] = [str(key) for key in item.get("message_ids") or ()]
         elif event_type == "plan":
@@ -345,14 +349,21 @@ def update_event_text(record: dict[str, Any], event_id: int, text: str) -> None:
             return
 
 
+def user_prompts(record: dict[str, Any]) -> list[str]:
+    """History previews only. Team references must never become graph messages."""
+    prompts = []
+    for event in record.get("events", ()):
+        if event.get("type") == "user":
+            prompt = event.get("text")
+        else:
+            prompt = (event.get("metadata") or {}).get("human_preview")
+        if prompt:
+            prompts.append(prompt)
+    return prompts
+
+
 def update_title(record: dict[str, Any]) -> None:
-    title = title_from_messages(normalize_messages(record.get("events")))
-    record["title"] = title or UNTITLED_SESSION
-
-
-def title_from_messages(messages: list[dict[str, Any]]) -> str:
-    recent = [message["content"] for message in messages if message["role"] == "user"][-TITLE_MESSAGE_LIMIT:]
-    return safe_title(" ".join(reversed(recent)))
+    record["title"] = safe_title(" ".join(reversed(user_prompts(record)[-TITLE_MESSAGE_LIMIT:])))
 
 
 async def sync_deepagents_compaction(record: dict[str, Any], agent: Any, thread_id: str) -> bool:

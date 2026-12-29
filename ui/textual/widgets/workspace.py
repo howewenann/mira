@@ -81,8 +81,8 @@ class WorkspacePane(Vertical):
             tabs = [ActionTab("Chat", group="main", key="chat")] if group == "main" else []
             yield ScrollableHeaderTabs(*tabs, id=f"{group}-header-tabs", classes="workspace-header-tabs")
             with Horizontal(classes="workspace-header-scroll"):
-                yield Button("‹", id=f"{group}-scroll-left", tooltip="Scroll tabs left")
-                yield Button("›", id=f"{group}-scroll-right", tooltip="Scroll tabs right")
+                yield Button("‹", id=f"{group}-scroll-left")
+                yield Button("›", id=f"{group}-scroll-right")
                 yield Button("⋯", id=f"{group}-overflow", tooltip="All tabs")
 
 

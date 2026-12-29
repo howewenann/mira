@@ -6,6 +6,9 @@ import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
+from langchain_core.callbacks import AsyncCallbackHandler
+from langgraph.constants import TAG_NOSTREAM
+
 from agent.execution.steering import STEERING_ID_PREFIX
 from agent.middleware.code_interpreter import EVAL_SUBAGENT_ROW_METADATA
 from agent.middleware.correction import CORRECTION_SOURCE
@@ -325,9 +328,40 @@ def streamed_message_deltas(value: Any) -> tuple[str, str]:
     return "".join(reasoning), visible_message_text(message)
 
 
+class CompactionObserver(AsyncCallbackHandler):
+    """Observe only native summaries excluded from LangGraph's message stream."""
+
+    run_inline = True
+
+    def __init__(self, renderer: Any, thread_id: str) -> None:
+        self.renderer = renderer
+        self.thread_id = thread_id
+        self.active = set()
+
+    async def on_chat_model_start(self, serialized, messages, *, run_id, metadata=None, tags=None, **kwargs):
+        if (TAG_NOSTREAM in (tags or ()) and metadata and metadata.get("lc_source") == "summarization"
+                and metadata.get("thread_id") == self.thread_id):
+            if not self.active:
+                call_renderer(self.renderer, "compaction_started")
+            self.active.add(run_id)
+
+    def _finish(self, run_id, success: bool) -> None:
+        if run_id in self.active:
+            self.active.remove(run_id)
+            if not self.active:
+                call_renderer(self.renderer, "compaction_finished", success=success)
+
+    async def on_llm_end(self, response, *, run_id, **kwargs):
+        self._finish(run_id, True)
+
+    async def on_llm_error(self, error, *, run_id, **kwargs):
+        self._finish(run_id, False)
+
+
 async def _consume_compaction_message(message: Any, renderer: Any) -> None:
     """Drain a live compaction message without recording reasoning or text."""
     call_renderer(renderer, "compaction_started")
+    success = False
     try:
         if is_raw_message_stream(message):
             async for _ in message:
@@ -338,8 +372,9 @@ async def _consume_compaction_message(message: Any, renderer: Any) -> None:
                 async for _ in _text_deltas(reasoning):
                     pass
             await _drain_message_text(message)
+        success = True
     finally:
-        call_renderer(renderer, "compaction_finished")
+        call_renderer(renderer, "compaction_finished", success=success)
 
 
 async def _drain_message_text(message: Any) -> None:

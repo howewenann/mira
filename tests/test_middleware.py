@@ -102,33 +102,14 @@ class ReviewCompletionRule:
 class MiddlewareTests(unittest.TestCase):
     """Custom middleware behavior."""
 
-    def test_mira_execute_description_keeps_deepagents_guidance(self) -> None:
-        """MIRA's prompt should stay close to the original execute guidance."""
-        self.assertIn("Executes a shell command", MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn("Before executing the command, please follow these steps:", MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn("1. Directory Verification:", MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn("3. Command Execution:", MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn('cd "/Users/name/My Documents" (correct', MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn("Usage notes:", MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn('execute(command="make build", timeout=300)', MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn("Bad examples", MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn("cat file.txt", MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn("find . -name '*.py'", MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn("grep -r 'pattern' .", MIRA_EXECUTE_TOOL_DESCRIPTION)
+    def test_mira_execute_description_describes_host_shell(self) -> None:
+        self.assertIn("not sandboxed", MIRA_EXECUTE_TOOL_DESCRIPTION)
+        self.assertIn("Windows cmd.exe uses &&", MIRA_EXECUTE_TOOL_DESCRIPTION)
+        self.assertNotIn("';'", MIRA_EXECUTE_TOOL_DESCRIPTION)
 
     def test_mira_execute_description_hardens_virtual_workspace_paths(self) -> None:
-        """The execute prompt should make virtual path conversion explicit."""
-        self.assertIn("2. Workspace Path Handling:", MIRA_EXECUTE_TOOL_DESCRIPTION)
         self.assertIn("File tools use virtual workspace paths", MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn("commands run in the host shell from the project workspace", MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn("use `python tmp.py` or", MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn("not `python /tmp.py`", MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn('execute(command="python tmp.py")', MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn('execute(command="python .\\tmp.py")', MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn('execute(command="python /tmp.py")', MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn('execute(command="python scripts/check_path.py")', MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertIn('execute(command="python /scripts/check_path.py")', MIRA_EXECUTE_TOOL_DESCRIPTION)
-        self.assertNotIn('    - execute(command="python /path/to/script.py")', MIRA_EXECUTE_TOOL_DESCRIPTION)
+        self.assertIn("python scripts/check.py", MIRA_EXECUTE_TOOL_DESCRIPTION)
 
     def test_execute_prompt_middleware_rewrites_only_execute_tool(self) -> None:
         """Only the visible execute tool description should be replaced."""
@@ -146,6 +127,9 @@ class MiddlewareTests(unittest.TestCase):
 
         updated_tools = captured["request"].tools
         self.assertEqual(updated_tools[0]["description"], MIRA_EXECUTE_TOOL_DESCRIPTION)
+        self.assertIn("Prefer project-local dependencies.", updated_tools[0]["description"])
+        self.assertIn("Do not install or modify global packages unless explicitly requested by the user.",
+                      updated_tools[0]["description"])
         self.assertEqual(updated_tools[1], grep_tool)
         self.assertEqual(execute_tool["description"], "old execute")
 

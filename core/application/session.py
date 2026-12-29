@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from contextlib import suppress
 from pathlib import Path
@@ -10,20 +11,31 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from agent.planning.policy import PLANNING_STAGE_GOAL_RESEARCH, PLANNING_STAGE_PLAN_RESEARCH
+from agent.teams import lifecycle, views
+from agent.teams.lifecycle import TeamBinding
 from core.execution.handoff import synchronize_conversation
 from core.execution.inspection.live import InspectionUpdate, LiveInspection, LiveInspectionStore
 from core.execution.inspection.persistence import inspection_from_run
+from core.execution.recovery import (
+    RecoveryError, abandon_checkpoint, interrupted_tool_warning, needs_tool_repair, pending_interrupts, protected_history,
+)
 from core.execution.steering import SteeringTurn, restore_steering_status
 from core.execution.turns import plan_thread_id, run_user_turn
-from core.interface import FrontendEmitter, SessionSnapshot
+from core.interface import Frontend, FrontendEmitter, SessionSnapshot
 from core.interface.events import RuntimeEvent
-from session.dashboard import ensure_dashboard, normalize_dashboard, update_duration
+from session.dashboard import ExecutionClock, ensure_dashboard, normalize_dashboard
 from session.goals import clear_current_goal, current_goal, pause_current_goal, start_goal_attempt
 from session.plans import clear_current_plan, current_plan, pause_current_plan, start_plan_attempt
+from session.recorder import SessionRecorder
 from session.subagent_runs import clear_runs
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
     from core.application.app import MiraApplication
+    from core.interface.requests import SessionRequest
+    from core.interface.teams import TeammateInspection, TeammateRequest
+    from session.store import SessionStore
 
 
 class MiraSession:
@@ -37,21 +49,28 @@ class MiraSession:
         "goal_context_thread_id",
         "mode_transition",
         "turn_id",
+        "checkpoint_abandonment",
     )
 
     def __init__(
         self, application: MiraApplication, record: dict[str, Any],
         *, agent: Any = None, plan_agent: Any = None, checkpointer: Any = None,
         semantic_graph: Any = None,
+        private_store: SessionStore | None = None, frontend: Frontend | None = None,
+        team: TeamBinding | None = None,
     ) -> None:
         from core.application.app import initial_mode
 
         self.application = application
         self.record = record
+        self._clock = ExecutionClock(record)
         self.agent = agent if agent is not None else application.agent
         self.plan_agent = plan_agent if plan_agent is not None else application.plan_agent
         self.checkpointer = checkpointer
         self.semantic_graph = semantic_graph
+        self._team = team or TeamBinding()
+        self._private_store = private_store
+        self._frontend = frontend
         self.mode = initial_mode(
             self.agent,
             self.plan_agent,
@@ -65,9 +84,19 @@ class MiraSession:
         self._active_task: asyncio.Task[Any] | None = None
         self._steering = SteeringTurn()
         self._transitioning = False
+        self._close_lock = asyncio.Lock()
         self.recovery: dict[str, Any] | None = None
+        self.team_background_turn = ""
         self._inspections = LiveInspectionStore(self._inspection_updated)
         application._sessions[self.id] = self
+
+    @property
+    def store(self) -> SessionStore:
+        return self.application.store if self._private_store is None else self._private_store
+
+    @property
+    def frontend(self) -> Frontend:
+        return self.application.frontend if self._frontend is None else self._frontend
 
     def inspection(self, inspection_id: str) -> LiveInspection | None:
         """Retrieve a detached live or historical transcript by inspection or run ID."""
@@ -79,7 +108,7 @@ class MiraSession:
             snapshot.steerable = self.can_steer(inspection_id)
             return snapshot
         try:
-            saved = self.application.store.read(self.application.store.path(self.id))
+            saved = self.store.read(self.store.path(self.id))
         except FileNotFoundError:
             return None
         runs = saved.get("runs", ())
@@ -99,7 +128,7 @@ class MiraSession:
 
     def _inspection_updated(self, inspection_id: str, update: InspectionUpdate) -> None:
         # Only the changed item crosses the event boundary, never the transcript.
-        self.application.frontend.emit(RuntimeEvent(
+        self.frontend.emit(RuntimeEvent(
             kind="inspection", state=update.operation, session_id=self.id,
             turn_id=str(self.mode.get("turn_id") or "") if self._active_task else "",
             detail={"inspection_id": inspection_id, "update": deepcopy(update)},
@@ -110,7 +139,7 @@ class MiraSession:
         clear_runs(self.record)
         self._inspections.clear()
 
-    async def restore_graph_state(self) -> None:
+    async def restore_graph_state(self, *, verified_thread: str = "") -> None:
         """Restore application semantics and discover saved graph work without running it."""
         await restore_steering_status(self)
         if self.semantic_graph is None:
@@ -119,6 +148,7 @@ class MiraSession:
             {"configurable": {"thread_id": f"{self.id}:session"}}
         )
         saved = snapshot.values.get("mira_session") if isinstance(snapshot.values, dict) else None
+        self.mode["checkpoint_abandonment"] = None
         if isinstance(saved, dict):
             self.record["current_plan"] = deepcopy(saved.get("current_plan"))
             self.record["current_goal"] = deepcopy(saved.get("current_goal"))
@@ -133,15 +163,24 @@ class MiraSession:
             self.record["current_goal"] = None
             self.mode["current_plan"] = None
             self.mode["current_goal"] = None
-        self.recovery = None
-        for agent, thread_id in (
+        abandonment = self.mode.get("checkpoint_abandonment") or {}
+        threads = (
             (self.agent, self.id),
             (self.plan_agent, str(self.mode.get("plan_thread_id") or plan_thread_id(self.record))),
             (self.plan_agent, str((self.mode.get("goal_staging") or {}).get("thread_id") or "")),
-        ):
-            if agent is None or not hasattr(agent, "aget_state") or not thread_id:
+        )
+        recovery = None
+        for agent, thread_id in sorted(threads, key=lambda pair: pair[1] != abandonment.get("thread_id")):
+            if not thread_id:
                 continue
-            state = await agent.aget_state({"configurable": {"thread_id": thread_id}})
+            state = (await agent.aget_state({"configurable": {"thread_id": thread_id}})
+                     if callable(getattr(agent, "aget_state", None)) else None)
+            if thread_id == abandonment.get("thread_id") and thread_id != verified_thread:
+                recovery = {"agent": agent, "thread_id": thread_id, "interrupts": [],
+                            "incomplete": True, "abandon_only": True, "turn_id": abandonment["turn_id"]}
+                break
+            if state is None:
+                continue
             transition = self.mode.get("mode_transition") or {}
             if transition.get("thread_id") == thread_id and not state.next and any(
                 message.id == transition.get("message_id")
@@ -153,16 +192,22 @@ class MiraSession:
                 stage = state.values.get("planning_stage")
                 if isinstance(stage, str):
                     self.mode["planning_stage"] = stage
-            if state.config is None or not state.next:
+            interrupts = pending_interrupts(state)
+            abandon_only = not state.next and needs_tool_repair(state)
+            if not (state.next or interrupts or abandon_only):
                 continue
-            interrupts = [interrupt for task in state.tasks for interrupt in task.interrupts]
-            self.recovery = {
+            recovery = {
                 "agent": agent, "thread_id": thread_id,
                 "interrupts": interrupts, "incomplete": not bool(interrupts),
+                "abandon_only": abandon_only,
                 "turn_id": str(self.mode.get("turn_id") or ""),
             }
+            if self._private_store is not None and not interrupts:
+                # Give the private warning the checkpoint evidence for interrupted tool work.
+                recovery["interrupted_tool"] = "tools" in state.next or needs_tool_repair(state)
             break
-        if self.recovery is None and (
+        self.recovery = recovery
+        if recovery is None and (
             self.mode.get("executing_plan") or self.mode.get("executing_goal")
         ):
             self.pause_active_artifacts()
@@ -185,8 +230,16 @@ class MiraSession:
     def id(self) -> str:
         return str(self.record.get("id") or "")
 
+    @property
+    def pending_recovery(self) -> str:
+        if self.mode.get("checkpoint_abandonment") or (self.recovery or {}).get("abandon_only"):
+            return "abandon"
+        if self.recovery is None:
+            return "none"
+        return "incomplete" if self.recovery["incomplete"] else "interaction"
+
     def can_steer(self, inspection_id: str = "") -> bool:
-        """Report whether Main or the selected native execution accepts steering."""
+        """Report whether Lead or the selected native execution accepts steering."""
         if self.runtime_state != "running":
             return False
         if not inspection_id:
@@ -197,12 +250,15 @@ class MiraSession:
             and item.status in {"RUNNING", "WAITING"} and self._steering.active(item.namespace)
         )
 
-    def steer(self, text: str, *, inspection_id: str = "") -> str | None:
-        """Submit to the main agent or one active native Inspector execution."""
+    def steer(self, text: str, *, inspection_id: str = "", private: bool = False) -> str | None:
+        """Submit steering. Private team steering keeps the final response in the Inspector."""
         if self.runtime_state != "running":
             return None
         if not inspection_id:
-            return self._steering.submit(text)
+            receipt = self._steering.submit(text)
+            if receipt and private:
+                self._team.mark_private(self)
+            return receipt
         if self.can_steer(inspection_id):
             return self._steering.submit(text, self._inspections.get(inspection_id).namespace)
         return None
@@ -228,17 +284,14 @@ class MiraSession:
             raise RuntimeError("MIRA session or runtime is changing; retry after the transition")
         if self._active_task is not None and not self._active_task.done():
             raise RuntimeError("MIRA session already has an active turn")
+        if self.pending_recovery == "abandon":
+            raise RecoveryError("The previous operation requires /recover before new work can begin.")
         if self.recovery is not None:
             if self.recovery["incomplete"]:
                 if not kwargs.get("continue_incomplete"):
-                    raise RuntimeError(
-                        "The previous operation was interrupted before its result was checkpointed. "
-                        "External side effects may already have occurred. Resolve the underlying issue "
-                        "and review any possible side effects, then type /continue in the Textual app "
-                        "to resume the interrupted operation."
-                    )
+                    raise RuntimeError(interrupted_tool_warning())
             if "recovery" not in kwargs:
-                raise RuntimeError("Answer the pending request before submitting another message.")
+                raise RuntimeError("Answer the pending request or use /recover before submitting another message.")
         if self.agent is None:
             raise RuntimeError(self.application.agent_unavailable_message or "Main model is not configured.")
         current = asyncio.current_task()
@@ -253,7 +306,7 @@ class MiraSession:
                     self._inspections.restore(deepcopy(inspection))
         self.mode["turn_id"] = str(recovery.get("turn_id") or uuid4().hex)
         emitter = FrontendEmitter(
-            self.application.frontend, session_id=self.id, turn_id=self.mode["turn_id"],
+            self.frontend, session_id=self.id, turn_id=self.mode["turn_id"],
         )
         model_name = str(kwargs.pop("model_name", self.application.model_name) or "")
         context_limit_tokens = kwargs.pop("context_limit_tokens", self.application.context_limit_tokens)
@@ -261,17 +314,32 @@ class MiraSession:
             kwargs.pop("context_limit_source", self.application.context_limit_source) or "unknown"
         )
         kwargs.pop("continue_incomplete", None)
+        automatic = self._team.prepare_turn(self, kwargs)
+        background = automatic and self._team.lead is not None
+        if background:
+            self.team_background_turn = emitter.turn_id
         turn_error: BaseException | None = None
+        result = None
+        delivery = self._team.delivery
+        lead = delivery.main if delivery and self._team.member else None
+        self._clock.start()
+        if lead:
+            lead._clock.start()
         try:
+            if delivery is not None:
+                delivery.turn_started(self, automatic=automatic)
             await self.application._refresh_model(self)
             # Save before invoking the graph so cold recovery keeps this interaction.
             await self.persist_graph_state()
-            emitter.session_state("turn_started", {"steering": True})
+            detail = {"steering": True}
+            if background:
+                detail["team_background"] = True
+            emitter.session_state("turn_started", detail)
             result = await run_user_turn(
                 agent=self.agent,
                 plan_agent=self.plan_agent,
-                frontend=self.application.frontend,
-                store=self.application.store,
+                frontend=self.frontend,
+                store=self.store,
                 session=self.record,
                 mode=self.mode,
                 text=text,
@@ -286,6 +354,8 @@ class MiraSession:
                 steering=self._steering,
                 **kwargs,
             )
+            await self.persist_graph_state()
+            return result
         except (Exception, asyncio.CancelledError) as exc:
             from langchain_core.exceptions import ContextOverflowError
             from agent.middleware.context_overflow import context_notice_rendered, mark_context_notice_rendered, pop_context_overflow_notice
@@ -303,9 +373,6 @@ class MiraSession:
                     self.mode["planning_stage"] = PLANNING_STAGE_PLAN_RESEARCH
             await self.persist_graph_state()
             raise
-        else:
-            await self.persist_graph_state()
-            return result
         finally:
             try:
                 await self.application.refresh_agents_for_policy()
@@ -315,11 +382,20 @@ class MiraSession:
                         f"tool policy refresh failed: {refresh_error}", kind="error"
                     )
                 else:
+                    turn_error = refresh_error
                     raise
             finally:
+                self._clock.stop()
+                if lead:
+                    lead._clock.stop()
                 self._active_task = None
                 self.runtime_state = "ready"
+                self.team_background_turn = ""
                 emitter.session_state("ready")
+                if delivery is not None:
+                    delivery.turn_finished(self, result.final_text if result is not None else None,
+                                           turn_error, automatic=automatic)
+                self.store.save_metadata(self.record)
 
     async def resume_pending(self) -> Any:
         """Redisplay a checkpointed interactive request and resume after its answer."""
@@ -328,29 +404,209 @@ class MiraSession:
             return None
         result = await self.prompt("", record_user=False, recovery=recovery)
         self.recovery = None
+        self._team.available()
         return result
 
     async def continue_incomplete(self) -> Any:
         """Explicitly retry a saved incomplete graph, which may repeat side effects."""
+        if self.pending_recovery == "abandon":
+            raise RecoveryError("Use /recover to finish abandoning this checkpoint.")
         if self.recovery is None or not self.recovery["incomplete"]:
             return None
         result = await self.prompt(
             "", record_user=False, recovery=self.recovery, continue_incomplete=True
         )
         self.recovery = None
+        self._team.available()
         return result
+
+    async def abandon_pending(self, *, settle: Callable[[], None] | None = None) -> bool:
+        """Abandon the actual interrupted thread while this session owns the checkpoint."""
+        if (self.runtime_state != "ready" or self._transitioning or self._close_lock.locked()
+                or self.application._runtime_transition or self.application._closed
+                or (self._active_task is not None and not self._active_task.done())):
+            raise RecoveryError("Recovery requires an idle session. Wait for the active operation to settle.")
+        async with self._close_lock:
+            self._transitioning = True
+            try:
+                return await self._abandon_pending(settle)
+            finally:
+                self._end_transition()
+
+    async def _abandon_pending(self, settle: Callable[[], None] | None) -> bool:
+        recovery = self.recovery or {}
+        intent = self.mode.get("checkpoint_abandonment")
+        thread_id = (intent or {}).get("thread_id") or recovery.get("thread_id") or self.id
+        graph = self.agent if thread_id == self.id else self.plan_agent
+        if graph is None or not hasattr(graph, "aget_state"):
+            if recovery or intent is not None:
+                raise RecoveryError("The affected native graph is unavailable.")
+            return False
+        config = {"configurable": {"thread_id": thread_id}}
+        before = await graph.aget_state(config)
+        if intent is None and not (before.next or pending_interrupts(before) or needs_tool_repair(before)):
+            return False
+        turn_id = str((intent or {}).get("turn_id") or recovery.get("turn_id") or self.mode.get("turn_id") or "")
+
+        async def preserve(history: dict) -> None:
+            previous = self.mode.get("checkpoint_abandonment")
+            marker = {"thread_id": thread_id, "turn_id": turn_id, "history": history}
+            if previous != marker:
+                self.mode["checkpoint_abandonment"] = marker
+                await self.persist_graph_state()
+
+        try:
+            history = intent["history"] if intent is not None else protected_history(before)
+            self.mode["checkpoint_abandonment"] = {"thread_id": thread_id, "turn_id": turn_id, "history": history}
+            await self.persist_graph_state()
+            await abandon_checkpoint(graph, config, before, history, preserve)
+            await self.restore_graph_state(verified_thread=thread_id)
+            if self.recovery is not None and self.recovery["thread_id"] == thread_id:
+                raise RecoveryError("MIRA still detects interrupted work on the recovered checkpoint.")
+            self._reconcile_abandoned_mode(thread_id)
+            if self._team.lead:
+                self._team.lead.main_abandoned(turn_id)
+            if settle is not None:
+                settle()
+            marker = self.mode.pop("checkpoint_abandonment")
+            try:
+                await self.persist_graph_state()
+            except (Exception, asyncio.CancelledError):
+                self.mode["checkpoint_abandonment"] = marker
+                raise
+            if self.recovery is not None:
+                raise RecoveryError("Another thread still has interrupted work. Recover that thread before new work.")
+            if self.team_enabled or self._team.member:
+                notice = SessionRecorder(self.record, self.store, "action", turn_id=turn_id).info(
+                    "✓ Recovered · Ready for a new message"
+                )
+                FrontendEmitter(self.frontend, session_id=self.id, turn_id=turn_id).system_message(
+                    notice["text"], kind="info", event_id=notice["id"], created_at=notice["created_at"],
+                )
+            return True
+        except (Exception, asyncio.CancelledError):
+            with suppress(Exception):
+                await self.restore_graph_state()
+            raise
+
+    def _reconcile_abandoned_mode(self, thread_id: str) -> None:
+        """Close only the formal review or mode handoff owned by the abandoned turn."""
+        from core.application.artifacts import update_artifact_event_status
+
+        if (self.mode.get("mode_transition") or {}).get("thread_id") == thread_id:
+            self.mode["mode_transition"] = None
+        if thread_id == self.id:
+            return
+        goal_thread = (self.mode.get("goal_staging") or {}).get("thread_id")
+        plan_thread = self.mode.get("plan_thread_id") or plan_thread_id(self.record)
+        pending = self.mode.get("pending_artifact")
+        if pending and thread_id == (goal_thread if pending["kind"] == "goal" else plan_thread):
+            update_artifact_event_status(self.record, pending["kind"], pending["artifact"]["id"], "cancelled")
+            self.mode["pending_artifact"] = None
+            self.store.save(self.record)
+        if goal_thread == thread_id:
+            self.mode.update(goal_staging=None, goal_revision=None)
+        elif plan_thread == thread_id:
+            self.mode["plan_revision"] = None
+        self.mode["planning_stage"] = PLANNING_STAGE_PLAN_RESEARCH if self.mode.get("planning") else None
 
     async def cancel(self) -> None:
         """Cancel the active MIRA operation for this session."""
         task = self._active_task
         if task is None or task.done() or task.cancelling():
             return
+        if self._team.lead:
+            self._team.lead.main_stopping()
         self.runtime_state = "cancelling"
         FrontendEmitter(
-            self.application.frontend, session_id=self.id,
+            self.frontend, session_id=self.id,
             turn_id=str(self.mode.get("turn_id") or ""),
         ).session_state("cancelling")
         task.cancel()
+
+    async def enable_team(self) -> None:
+        """Install team capabilities on this Lead's existing checkpoint connection."""
+        await lifecycle.enable(self)
+
+    def team_disband_needs_confirmation(self) -> bool:
+        return lifecycle.needs_confirmation(self)
+
+    async def disband_team(self, *, confirmed: bool | None = None) -> None:
+        async with self._close_lock:
+            await lifecycle.disband(self, confirmed)
+
+    @property
+    def team_enabled(self) -> bool:
+        return self._team.enabled
+
+    def team_recipient_names(self) -> tuple[str, ...]:
+        return self._team.lead.teammate_names() if self.team_enabled else ()
+
+    def route_team_prompt(
+        self, text: str, *, recipient: str = "", default_lead: bool = False,
+    ) -> tuple[bool, Awaitable[None] | None]:
+        return self._team.route_prompt(text, recipient=recipient, default_lead=default_lead)
+
+    def team_inspector_mail(self, member_id: str, sequence: int | None = None) -> tuple[dict, ...]:
+        return views.team_inspector_mail(self, member_id, sequence)
+
+    def _build_pair(self, team: TeamBinding):
+        from core.application.app import build_agent_pair
+
+        app = self.application
+        if self.agent is None:
+            return None, None
+        return build_agent_pair(config=app.config, workspace=app.workspace, checkpointer=self.checkpointer,
+                                metadata=app.agent_metadata, mcp_manager=app.mcp_manager,
+                                action_resources=app.action_resources, team=team)
+
+    def _install_pair(self, pair, team: TeamBinding) -> None:
+        from core.application.app import refresh_agent_specs
+
+        if self.recovery is not None:
+            agent, plan_agent = pair
+            self.recovery["agent"] = plan_agent if self.recovery["agent"] is self.plan_agent else agent
+        self.agent, self.plan_agent = pair
+        self._team = team
+        refresh_agent_specs(self.mode, *pair)
+
+    def team_snapshot(self, *, include_board: bool = True) -> dict[str, Any]:
+        return views.team_snapshot(self, include_board=include_board)
+
+    def team_pending_requests(self) -> tuple[str, ...]:
+        return views.team_pending_requests(self)
+
+    def lead_request_notice(self, request: SessionRequest) -> AbstractContextManager[None]:
+        return views.lead_request_notice(self, request)
+
+    def team_public_message(self, sequence: int) -> dict | None:
+        return views.team_public_message(self, sequence)
+
+    def teammate_history(self, session_id: str) -> tuple[dict, ...]:
+        return views.teammate_history(self, session_id)
+
+    def teammate_inspection(
+        self, member_id: str, *, include_transcript: bool = True,
+    ) -> TeammateInspection | None:
+        return views.teammate_inspection(self, member_id, include_transcript=include_transcript)
+
+    def steer_teammate(self, member_id: str, run_id: str | None, text: str) -> str | None:
+        return views.steer_teammate(self, member_id, run_id, text)
+
+    def teammate_steering_cancel_action(self, member_id: str, message_id: str) -> Callable[[], bool] | None:
+        return views.teammate_steering_cancel_action(self, member_id, message_id)
+
+    def respond_to_teammate(self, pending: TeammateRequest, response: Any) -> bool:
+        return views.respond_to_teammate(self, pending, response)
+
+    async def stop_teammate(self, member_id: str, *, run_id: str | None = None) -> bool:
+        return await views.stop_teammate(self, member_id, run_id=run_id)
+
+    async def recover_teammate(self, member_id: str, *, run_id: str | None = None) -> bool:
+        return await views.recover_teammate(self, member_id, run_id=run_id)
+
+    async def abandon_teammate(self, member_id: str, *, run_id: str | None = None) -> bool:
+        return await views.abandon_teammate(self, member_id, run_id=run_id)
 
     async def set_mode(self, mode: str) -> None:
         """Select ACT or PLAN without conflating the session and graph thread."""
@@ -374,18 +630,22 @@ class MiraSession:
                 await synchronize_conversation(source_agent, source_id, target_agent, target_id)
             self.mode.update(proposed)
             await self.persist_graph_state()
-            self.application.store.save(self.record)
+            self.store.save_metadata(self.record)
         finally:
-            self._transitioning = False
+            self._end_transition()
 
     def _begin_transition(self) -> None:
         if self.runtime_state == "closed":
             raise RuntimeError("MIRA session is closed")
         if self._transitioning or self.application._runtime_transition or (self._active_task is not None and not self._active_task.done()):
             raise RuntimeError("MIRA session already has an active operation")
-        if self.recovery is not None:
+        if self.pending_recovery != "none":
             raise RuntimeError("Answer the pending checkpoint request before changing modes")
         self._transitioning = True
+
+    def _end_transition(self) -> None:
+        self._transitioning = False
+        self._team.available()
 
     async def begin_goal(self, objective: str) -> None:
         """Stage an explicit Goal request on an isolated planning thread."""
@@ -413,7 +673,7 @@ class MiraSession:
             }
             await self.persist_graph_state()
         finally:
-            self._transitioning = False
+            self._end_transition()
 
     async def begin_artifact_revision(self, kind: str, artifact: dict[str, Any], feedback: str) -> None:
         """Stage revision of the exact retained formal artifact."""
@@ -421,7 +681,7 @@ class MiraSession:
         try:
             await self._begin_artifact_revision(kind, artifact, feedback)
         finally:
-            self._transitioning = False
+            self._end_transition()
 
     async def _begin_artifact_revision(self, kind: str, artifact: dict[str, Any], feedback: str) -> None:
         if kind == "plan":
@@ -464,7 +724,7 @@ class MiraSession:
         try:
             return deepcopy(await self._start_artifact(kind))
         finally:
-            self._transitioning = False
+            self._end_transition()
 
     async def _start_artifact(self, kind: str) -> dict[str, Any] | None:
         if (current_plan(self.record) if kind == "plan" else current_goal(self.record)) is None:
@@ -487,8 +747,8 @@ class MiraSession:
         if kind == "goal":
             self.mode["planning_stage"] = None
         await self.persist_graph_state()
-        self.application.store.save(self.record)
-        FrontendEmitter(self.application.frontend, session_id=self.id).artifact(kind, "active", started)
+        self.store.save(self.record)
+        FrontendEmitter(self.frontend, session_id=self.id).artifact(kind, "active", started)
         return started
 
     async def clear_artifact(self, kind: str) -> dict[str, Any] | None:
@@ -497,7 +757,7 @@ class MiraSession:
         try:
             return deepcopy(await self._clear_artifact(kind))
         finally:
-            self._transitioning = False
+            self._end_transition()
 
     async def _clear_artifact(self, kind: str) -> dict[str, Any] | None:
         value = clear_current_plan(self.record) if kind == "plan" else clear_current_goal(self.record)
@@ -505,9 +765,9 @@ class MiraSession:
         if kind == "goal":
             self.mode["goal_context_thread_id"] = None
         await self.persist_graph_state()
-        self.application.store.save(self.record)
+        self.store.save(self.record)
         if value is not None:
-            FrontendEmitter(self.application.frontend, session_id=self.id).artifact(kind, "clear", value)
+            FrontendEmitter(self.frontend, session_id=self.id).artifact(kind, "clear", value)
         return value
 
     def pause_active_artifacts(self) -> None:
@@ -518,14 +778,14 @@ class MiraSession:
         if self.mode.get("executing_plan"):
             self.mode["current_plan"] = pause_current_plan(self.record)
             self.mode["executing_plan"] = False
-        self.application.store.save(self.record)
+        self.store.save(self.record)
 
     def snapshot(self, *, include_transcript: bool = True) -> SessionSnapshot:
         """Return the consumer projection of current authoritative state."""
         from core.application.app import available_tools, mcp_snapshot
 
         resources = self.mode.get("resources") if isinstance(self.mode.get("resources"), dict) else {}
-        update_duration(self.record)
+        self._clock.update()
         mcp_state = mcp_snapshot(getattr(self.application, "mcp_manager", None))
         snapshot = SessionSnapshot(
             session_id=self.id,
@@ -559,7 +819,7 @@ class MiraSession:
                 "max_iterations": int(self.mode.get("rubric_max_iterations") or 3),
             },
             mcp=mcp_state,
-            pending=("incomplete" if self.recovery.get("incomplete") else "interaction") if self.recovery else "none",
+            pending=self.pending_recovery,
             execution={
                 "planning": bool(self.mode.get("planning")),
                 "executing_plan": bool(self.mode.get("executing_plan")),
@@ -570,28 +830,42 @@ class MiraSession:
                 "plan_revision": bool(self.mode.get("plan_revision")),
             },
             history={key: self.record.get(key) for key in ("created_at", "updated_at", "custom_title", "pinned")},
+            team=self.team_snapshot() if include_transcript else {},
         )
         return deepcopy(snapshot)
 
     async def close(self, *, persist: bool = True) -> None:
         """Persist duration and close this consumer session projection."""
-        if self.runtime_state == "closed":
-            return
-        task = self._active_task
-        if task is not None and not task.done() and task is not asyncio.current_task():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        if persist:
-            update_duration(self.record)
-            self.application.store.save(self.record)
-        if self.checkpointer is not None:
-            await self.checkpointer.conn.close()
-        self.runtime_state = "closed"
-        self._inspections.clear()
-        FrontendEmitter(self.application.frontend, session_id=self.id).session_state("closed")
+        async with self._close_lock:
+            if self.runtime_state == "closed":
+                return
+            self._transitioning = True
+            if self._team.lead:
+                self._team.lead.begin_close()
+            task = self._active_task
+            try:
+                if task is not None and not task.done() and task is not asyncio.current_task():
+                    if not task.cancelling():
+                        task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                if self._team.lead:
+                    await self._team.lead.close(persist=persist)
+                if persist:
+                    self._clock.update()
+                    self.store.save_metadata(self.record)
+            finally:
+                if self.checkpointer is not None:
+                    await self.checkpointer.conn.close()
+                self.runtime_state = "closed"
+                self._transitioning = False
+                self._inspections.clear()
+                if self._private_store is not None:
+                    self.application._sessions.pop(self.id, None)
+                FrontendEmitter(self.frontend, session_id=self.id).session_state("closed")
 
     async def clear(self) -> None:
         """Clear this conversation's transcript, inspections and native threads."""
+        self._team.require_clearable()
         self._begin_transition()
         try:
             if self.checkpointer is not None:
@@ -601,14 +875,15 @@ class MiraSession:
                 ):
                     await self.checkpointer.adelete_thread(thread_id)
             self.record.update(title="Untitled session", turns=0, events=[], dashboard=normalize_dashboard(None))
+            self._clock = ExecutionClock(self.record)
             ensure_dashboard(self.record, model_name=self.application.model_name,
                              context_limit_tokens=self.application.context_limit_tokens,
                              context_limit_source=self.application.context_limit_source)
             self._clear_inspections()
-            self.application.store.save(self.record)
+            self.store.save(self.record)
             await self.persist_graph_state()
         finally:
-            self._transitioning = False
+            self._end_transition()
 
     async def dismiss_artifact(self, kind: str) -> None:
         """Retain formal work while marking its historical controls closed."""
@@ -619,9 +894,9 @@ class MiraSession:
             artifact = current_plan(self.record) if kind == "plan" else current_goal(self.record)
             if artifact is not None:
                 update_artifact_event_status(self.record, kind, artifact["id"], "closed")
-                self.application.store.save(self.record)
+                self.store.save(self.record)
         finally:
-            self._transitioning = False
+            self._end_transition()
 
     async def revise_artifact(self, kind: str, feedback: str) -> Any:
         """Revise the retained artifact through its native preparation pipeline."""
@@ -668,9 +943,9 @@ class MiraSession:
                 if synchronize and agent is not None:
                     with suppress(Exception):
                         if await sync_deepagents_compaction(self.record, agent, thread_id):
-                            self.application.store.save(self.record)
+                            self.store.save(self.record)
             finally:
-                self._transitioning = False
+                self._end_transition()
 
     async def context_report(self) -> Any:
         """Return the existing detached context accounting report for this session."""
@@ -712,12 +987,14 @@ class MiraSession:
 
     async def run_workflow(self, invocation: str, *, inputs: dict[str, Any] | None = None, record_user: bool = True) -> Any:
         """Validate and execute an existing registered workflow command."""
+        from agent.workflows import MiraWorkflowAPI
         from agent.workflows.discovery import validate_runtime_graph, validate_workflow_input
         from core.execution.workflows import execute_workflow
         from session.workflows import PersistentWorkflowHistory
 
         self._begin_transition()
         try:
+            workflows = self.application.workflows if self._private_store is None else MiraWorkflowAPI(lambda: self.agent)
             demo = invocation in {"/workflow-demo", "/workflow-demo-phase2"}
             if invocation == "/workflow-demo":
                 from core.execution.workflow_demo import build_workflow_demo
@@ -728,7 +1005,7 @@ class MiraSession:
             elif invocation == "/workflow-demo-phase2":
                 from core.execution.workflow_demo_phase2 import build_workflow_demo_phase2
 
-                child = self.application.workflows.agent(name="workflow-demo-agent", tools=[],
+                child = workflows.agent(name="workflow-demo-agent", tools=[],
                     system_prompt="Reply in one short sentence confirming that the Workflow demo agent ran.")
                 graph = build_workflow_demo_phase2(child)
                 inputs = inputs if inputs is not None else {"messages": [{"role": "user", "content": "Confirm that the Workflow Phase 2 demo is running."}]}
@@ -745,31 +1022,31 @@ class MiraSession:
                     if spec is None:
                         raise ValueError(f"unknown workflow command: {command}")
                     parsed = inputs
-                graph = spec.factory(self.application.workflows)
+                graph = spec.factory(workflows)
                 model = validate_runtime_graph(spec, graph)
                 inputs = inputs if inputs is not None else parsed
                 validate_workflow_input(model, inputs, spec.usage)
                 workflow_name = spec.name
         except BaseException:
-            self._transitioning = False
+            self._end_transition()
             raise
         self._transitioning = False
         self._active_task = asyncio.current_task()
         self.runtime_state = "running"
         self.mode["turn_id"] = uuid4().hex
-        emitter = FrontendEmitter(self.application.frontend, session_id=self.id, turn_id=self.mode["turn_id"])
+        emitter = FrontendEmitter(self.frontend, session_id=self.id, turn_id=self.mode["turn_id"])
         history = None
         try:
             if not demo:
-                history = PersistentWorkflowHistory(self.application.frontend, self.record,
-                    self.application.store, command=invocation, record_user=record_user)
+                history = PersistentWorkflowHistory(self.frontend, self.record,
+                    self.store, command=invocation, record_user=record_user)
                 emitter = FrontendEmitter(history, session_id=self.id, turn_id=self.mode["turn_id"])
             emitter.session_state("turn_started")
             return await execute_workflow(
                 graph, inputs, emitter=emitter, session=self,
                 workflow_id=f"workflow-{workflow_name}:{uuid4()}", workflow_name=workflow_name,
                 config={"configurable": {"thread_id": f"workflow:{workflow_name}:{uuid4()}"}},
-                context=None if demo else self.application.workflows.context, action_agent=self.agent,
+                context=None if demo else workflows.context, action_agent=self.agent,
                 inspection_title="workflow-demo-agent" if invocation == "/workflow-demo-phase2" else "",
                 persist_always_allow=self.application.persist_tool_always_allow,
             )
@@ -779,6 +1056,7 @@ class MiraSession:
             self._active_task = None
             self.runtime_state = "ready"
             emitter.session_state("ready")
+            self._team.available()
 
     async def upload_files(self, paths: list[Path]) -> tuple[list[str], list[str]]:
         """Import selected local files through the active project backend."""
@@ -788,7 +1066,7 @@ class MiraSession:
         try:
             return await ingest_local_files(paths, self.application.project_backend, self.id)
         finally:
-            self._transitioning = False
+            self._end_transition()
 
     async def clear_uploads(self) -> bool:
         """Remove this conversation's imported files through the project backend."""
@@ -798,7 +1076,7 @@ class MiraSession:
         try:
             return await clear_local_uploads(self.application.project_backend, self.id)
         finally:
-            self._transitioning = False
+            self._end_transition()
 
 
 __all__ = ["MiraSession"]

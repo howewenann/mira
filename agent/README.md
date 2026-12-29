@@ -14,10 +14,12 @@ The domain packages have focused ownership:
 - `tools/` contains tool specs, discovery, project-runtime tooling, and failures.
 - `resources/` contains backends, memories, skills, and bundled defaults.
 - `mcp/` contains MCP integration.
+- `teams/` owns Agent Teams construction, delivery, shared work, team metadata,
+  private session integration and the local async transport.
 
 ## Does not own
 
-Application orchestration, persistence, or presentation.
+Shared application and session infrastructure, storage primitives or presentation.
 
 ## Depends on
 

@@ -17,7 +17,8 @@ class SessionSnapshot:
     ``current_plan`` contain at most one retained formal artifact; ``transcript``
     is the tuple of persisted event mappings; and the remaining mappings project
     dashboard usage, model metadata, tools, resources, Rubric settings, and MCP
-    state. Nested payloads are detached copies; mutating them cannot change
+    state. Full snapshots also carry the public team board and roster in
+    ``team``. Nested payloads are detached copies; mutating them cannot change
     authoritative state. Snapshot creation copies the complete transcript;
     streaming consumers should use events rather than repeatedly taking snapshots.
     """
@@ -40,6 +41,7 @@ class SessionSnapshot:
     pending: str = "none"
     execution: Mapping[str, Any] = field(default_factory=dict)
     history: Mapping[str, Any] = field(default_factory=dict)
+    team: Mapping[str, Any] = field(default_factory=dict)
 
 
 __all__ = ["SessionSnapshot"]

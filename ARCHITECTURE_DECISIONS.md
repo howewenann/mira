@@ -463,17 +463,25 @@ LangGraph used to handle, or when a workaround becomes part of the normal path.
 
 ### Runtime policies and built-in tools
 
+The bundled `pytest` tool belongs to Testing. It uses the configured project
+Python interpreter and argument-list execution independently of the shell
+backend. Its default approval applies even when shell execution is disabled
+because pytest imports workspace code. Direct arguments limit accidental
+shell operations but provide no isolation. The Windows project backend
+rechecks a transient extended-path containment mismatch once before file I/O.
+Both checks use the native resolver and persistent mismatches fail closed.
+
 General Settings and Access share the hierarchy in
 [ui/shared/tool_groups.py](ui/shared/tool_groups.py): Core Tools keeps Read-only before
 Actions using existing policy definitions (`grep` and `eval` remain Core).
-MIRA Tools groups only explicitly configurable bundled features. A bundled tool
+Additional Tools lists explicitly configurable features. A bundled tool
 module declares `TOOL_GROUP = "Feature name"`; discovery carries this metadata
 through resource display items, including disabled tools and project overrides.
-Groups and tools sort alphabetically without ordering configuration. Internal
+Settings and Access flatten these groups into one alphabetical list. Internal
 Plan/Goal tools have no group declaration and stay out of these settings.
 
-Settings presents a flat sequence of Core Read-only, Core Actions, and MIRA
-feature groups with individual toggles. The shared footer resets only the active
+Settings presents a flat sequence of Core Read-only, Core Actions, and Additional
+Tools with individual toggles. The shared footer resets only the active
 tab after one confirmation. `reset_tab_settings()` in
 [config/settings.py](config/settings.py) restores owned fields from canonical
 defaults and removes dynamic policy overrides to use existing default behavior;
@@ -503,9 +511,10 @@ or edit skills. Group metadata changes its presentation without changing these
 privileges. The override and safe-access regression lives in
 [tests/test_skill_validation.py](tests/test_skill_validation.py).
 
-**Decision:** MIRA pins DeepAgents 0.7.44, LangChain 1.5.2, and
-`langchain-quickjs` 0.4.0, with the LangChain Core, LangGraph, and LangSmith
-minimums required by DeepAgents. MIRA supplies capabilities, execution
+**Decision:** MIRA pins DeepAgents 0.7.56, LangChain 1.7.1, and
+`langchain-quickjs` 0.4.3. LangGraph stays below 1.4 until the runner and
+workflows migrate off the deprecated v3 event stream.
+MIRA supplies capabilities, execution
 infrastructure, and engineering discipline. Users define the agent's identity,
 personality, and purpose through project memory. Action and planning prompts set
 operating rules, and DeepAgents owns the filesystem, delegation, streaming, and
@@ -693,7 +702,10 @@ path context for standard locations such as `%SystemDrive%`, `%ProgramData%`,
 `%AppData%`, and `%LocalAppData%`, but avoids exposing the full user environment
 or secrets. Extra variables in `.mira/settings.yml` are names only; values are
 read from the current process environment at runtime. Conda modes wrap commands
-with `conda run`, and venv mode prepares `PATH` and `VIRTUAL_ENV` for the local
+with `conda run`. When available, the shared launch environment for execute,
+pytest and project tools passes `CONDA_PREFIX` and `CONDA_SHLVL` together so
+Conda can replace the active environment's entries in `PATH`. System tools
+remain reachable. Venv mode prepares `PATH` and `VIRTUAL_ENV` for the local
 shell backend. MIRA adds custom execute-tool prompt guidance so file-tool
 virtual paths such as `/tmp.py` are run from the project shell as
 workspace-relative paths instead of host-root absolute paths.
@@ -1102,6 +1114,12 @@ message ID identifies that response across exit hooks and resumes. Structured
 responses, terminal tools, and explicit stops retain their completion behavior.
 The current approval or review still needs its own answer.
 
+In Textual an interaction panel temporarily disables the composer on its
+own surface. Approval choices start with focus on the panel so Enter alone
+cannot authorize a tool. The Inspector routes free-text, JSON and form input
+to the selected request. Other conversations remain available, and the
+session steering API and queued receipts keep their usual behavior.
+
 LangChain runs after hooks in reverse registration order. Main graphs and
 MIRA-owned subagent specs register steering before continuation hooks so
 Correction and Rubric can route back to the model with the inbox still open.
@@ -1131,6 +1149,383 @@ restore outstanding automatic notifications for the interrupted turn.
 [ordered invocation metadata](core/execution/streams/message_metadata.py), and
 [session steering lifecycle](core/execution/steering.py).
 
+### Agent Teams delivery
+
+[Agent Teams](agent/teams/) owns team policy and coordination. Each session
+has a [binding](agent/teams/lifecycle.py) that identifies its role and keeps
+retired thread IDs and suppressed inputs available after disband. The
+application opens and registers sessions, owns SQLite connections and rebuilds
+agent pairs. The session retains its lifecycle lock and native turn, stop and
+recovery operations. Both delegate team decisions to the package, including
+private ID checks, restart preparation, disband eligibility and graph scope.
+[Construction](agent/teams/construction.py) applies role and fork restrictions
+at the factory's existing middleware positions. Tool visibility calls the
+team recovery guard before executing a tool, including a resumed tools node.
+
+[Delivery](agent/teams/delivery.py) accepts a transport. The work registry uses
+committed membership and the same mail transaction for all transports.
+[Local session wiring](agent/teams/sessions.py) binds the SDK transport and
+validates the active router, thread, root namespace and turn before admitting
+native team operations. The [loopback transport](agent/teams/transport.py)
+owns native run associations, private session access and teammate checkpoint
+checks. The Lead still runs through its own MIRA session. A transport without
+local sessions cannot offer native recruitment, private inspection or local
+recovery. The deterministic transport in [shared work tests](tests/test_team_work.py)
+exercises coordination only. There is no remote execution adapter.
+
+Native task observation uses the same public thread summary for both
+`threads.get` and the single-ID `threads.search` projection used by newer
+DeepAgents. The latter returns only status, thread ID, interrupts and a
+synthetic last message. Unknown or uncommitted IDs have no search result.
+During recruitment observation the summary follows the initial run even
+when later inbox work has reactivated the teammate. MIRA still needs its
+local client binding and task partitioning for restored, retired and project
+tasks. See the [upgrade checks](tests/manual/prompts.md#agent-teams-upgrade-checks).
+
+[Team views](agent/teams/views.py) project public and owner-only data.
+[Interface types](core/interface/teams.py) carry detached inspection and
+request details through [mira.teams](mira/teams.py). The headless teammate
+frontend owns each live waiter. [Textual](ui/textual/teams.py) owns the team
+drawer and commands, and the [Inspector](ui/textual/widgets/teammate_inspection.py)
+mounts and detaches controls without transferring ownership of the request.
+
+An enabled Lead session owns the team registry and public message board.
+Lead retains the configured synchronous `task` tool for one-off project
+delegation alongside `team_recruit` for independent sessions. Disabling
+`task` also disables dynamic subagents inside `eval`. That optional feature
+has its own prompt cost and defaults to off. Compare both settings separately
+when [measuring delegation](tests/manual/prompts.md#lead-delegation-comparison).
+
+MIRA prefixes its Team tools with `team_` so models can distinguish persistent
+collaboration from a one-off `task`. The private native launch uses the same
+`team_recruit` name as its public call so the Inspector can pair it with its
+result. Project async tools retain their native names. Recovery recognizes
+historical work records and inspection receipts without exposing old names
+to the model.
+Directed inboxes reference the same board records. The root
+team tool checks the native thread and steering router for the current turn
+before taking the sender from its session binding. Agents must name one
+recipient. An invalid destination returns the available names without
+publishing anything. Agent-authored directed mail enters the addressed Act agent's
+context, and the team roster shows current status and routing without peer
+message bodies.
+
+For tracked work, Lead creates each task once, using returned IDs for
+`blocked_by`. The optional `task_id` on `team_recruit` identifies the new
+teammate's own pending, unassigned task. Ownership is rechecked after the
+native launch and saved in the same snapshot. Recruitment creates no board
+rows. Existing deferred assignments keep their stored IDs on restore.
+While any dependency remains open the initial run waits without inference.
+Mail stays queued. The dependency-ready notice carries the ID and subject
+and releases that run once. Full instructions arrive with the initial turn.
+Until then, `team_work_assign` protects the initial assignment and rejects additional
+work for that teammate. Even an unrelated task cannot wake the pending run.
+If an older session already assigned extra pending work, the task board shows
+an `assignment_warning` so Lead can reassign it without rewriting saved history.
+On reopen the same check runs when the team is explicitly reactivated.
+An idle producer, an approval decision and a cancelled run never complete a
+task. The producer must submit `team_work_complete`. Immediate recruitment is unchanged.
+
+The bundled `agent-teams` skill teaches division of work and integration.
+Lead retains essential recruitment and dependency rules even when the model
+does not load the skill. Enabling Team mode is an explicit user operation.
+The sidebar and `/team <prompt>` reuse the idle-session activation path.
+
+Lead may explicitly transfer an in-progress task after the owner's failed
+invocation has settled. The transport retains the failed run after abandonment.
+Outstanding recovery, write reservations and active execution block transfer.
+The existing assignment transaction returns the same task to pending with its
+new owner, preserving dependency edges and stale-owner rejection.
+
+Lead reconciles the shared board with delivered results. After ordinary mail
+and lifecycle wakes settle, a changed board with outstanding work can wake
+Lead once more per explicit Lead turn. Delivery consumes the allowance before
+invoking Lead, so a failed or inconclusive review cannot schedule itself.
+The unchanged-polling guard also consumes it. Lead asks owners to claim and
+complete delivered work with evidence, then verifies the board. Failures
+and pending interactions retain their own handling.
+
+When everyone settles idle, delivery publishes a changed, nonempty board as
+a collapsed info notice, including when all tasks are complete. Only the brief
+task rows are retained in the transcript. The TUI renders those historical
+rows with Rich, so later assignments cannot rewrite an earlier board.
+Restoring a session establishes the current comparison baseline without
+scheduling a review or publishing a notice.
+
+The team middleware pauses when a batch of `ls`, `glob`, `team_work_list`
+or `team_work_get` calls repeats a query for at least the third time with
+unchanged results and every check in
+the last two batches was already seen before those batches. Returning to the
+root between visits to new directories therefore counts as exploration.
+The native before-model hook ends the turn, leaving the teammate available
+for new input. A changed result, substantive tool or fresh input breaks
+the sequence. A change in owner activity counts as progress. The opt-in
+consecutive call guard remains independent. Fixed model and tool
+budgets cannot distinguish polling from inspecting different directories.
+During a teammate interaction, identical consecutive reports to Lead from
+the same sender share one delivery until the report or request changes.
+When a batch only contacts teammates waiting for user input or conflicts
+with their reserved writes, the same native hook ends the sender's turn without
+generating another report. Queued messages survive. Independent calls in
+the same batch can still return their results to the model.
+
+The runner passes native approval actions through an optional guard before
+asking for decisions. Team sessions reserve normalised virtual file targets
+for `write_file` and `edit_file` across that batch. A conflicting call is
+rejected in its original position. The execution guard also covers tools
+that bypass approval. Reservations end at the next model boundary or turn
+settlement and are reconstructed from retained approval interrupts on reopen.
+When checking `team_work_complete`, a pending or failed write still counts across
+messages from Lead or peers delivered through the active steering inbox.
+Their receipts distinguish them from explicit human instructions and
+messages that wake an idle teammate. A successful retry on the same path
+resolves the failure.
+After a rejected teammate file change, the native HITL decision metadata
+ends that turn before another model call. This prevents retries through path
+aliases. A new explicit instruction can start another turn.
+This protects named file calls only. It cannot identify writes made by shell
+commands or other tools.
+
+Active recipients use their native steering inbox. Idle teammates use a
+trusted SDK run with `multitask_strategy="reject"` on their existing thread
+and SQLite session. A reservation owns the thread from admission through turn
+completion. Native recruitment continues to observe its initial run. Idle
+Lead reuses its normal session prompt path with a five-second coalescing timer
+for agent reports. An explicit human address to idle Lead starts the normal Act
+prompt immediately. The timer yields to a human turn, which can pick up the
+pending mail through steering. Routine results alone start the timer once
+teammates settle. A directed request can wake Lead earlier with the preceding
+results in order. The timer rechecks eligibility when it fires. Lead replies
+during active work or with unread mail are marked as progress. An idle
+transition after a progress update can wake Lead once even without a report.
+An automatic synthesis can race with the end of a native run. When every
+still-running execution has already reported in that Lead invocation and
+all teammates settle idle without further mail, the same publication becomes
+final. An explicit human progress request never qualifies for this shortcut.
+Lead's waiting status follows current execution. Failed, stopped and paused
+teammates are unavailable for that check. Lifecycle context describes earlier
+events and gives Lead the current roster separately. Failures and explicit
+teammate stops can wake Lead once. Recruitment alone never wakes Lead. Native
+observations update async task bookkeeping, while team lifecycle notices use
+the registry's transitions and contain status and identity only.
+
+An Inspector selection is scoped to its Lead and the registry's logical
+teammate ID. The initial view replays the teammate's session record. Subsequent
+typed events update that Inspector's ChatLog in place, with tool calls scoped
+to their turn. The conversational prompt stays available across native runs.
+Its identity follows the selected member so a turn ending cannot erase a draft.
+Both input surfaces use the same human delivery path. Inspectors address the
+selected member and unaddressed Team Chat input defaults to Lead. Recovery
+commands and native interaction controls remain scoped to the owning session.
+
+Each live teammate interrupt has a waiter owned by the teammate frontend.
+The request retains its original native payload and Lead, session, teammate,
+run and turn identifiers. Textual mounts the normal prompt controls inside
+the selected Inspector. Detaching those controls leaves the native waiter
+intact. Stopping the invocation or closing its owning team releases the
+waiter. Live requests keep the member unavailable for a new invocation.
+Directed mail waits in its existing inbox until the current interaction
+resumes. Recorded request notices use historical wording unless their
+runtime request is still pending.
+
+Read Before Reply checks unread mail and publishes the outgoing message in one
+synchronous event-loop step. The board commit is durable before dispatch.
+Steering and wake-up IDs count as presented at the final model request after
+context transformations. This records the input boundary before calling the
+provider. It cannot establish provider-side execution or exactly-once tool
+effects. An unconfirmed receipt returns to pending in its original order.
+Retries use fresh input IDs and preserve the original board record. A failed
+automatic delivery parks the unread queue and records a lifecycle indication.
+An explicit Lead interaction or checkpoint recovery can retry it. The roster
+includes unread counts even when a recipient has finished its invocation.
+
+An addressed human submission commits one board entry with a delivery receipt
+for each resolved member. The entry retains the submitted text for display.
+The inboxes deliver its body with trusted human provenance. Human `@everyone`
+expands to the current roster. The same address is unavailable to agent tools.
+
+During Team mode, Chat shows human submissions, public notices and messages
+from the board. TeamDelivery routes a successful Lead final to Chat and a
+teammate final to Lead, using the native turn result. Explicit publication
+to that destination in the same turn takes precedence. Lead publications
+address You. Old announcements remain readable. Standalone WAITING and
+NO_UPDATE stay hidden for compatibility and have no scheduling effect.
+Explicit private API steering marks that turn private across checkpoint
+recovery. Interactive requests keep the original delivery destination.
+The Inspector owns the request and answer. The model can still use the
+answer in its public response.
+Explicit messages remain public. Never reconstruct publications by scanning
+old assistant events.
+
+When one peer's message is the only source of presented mail in a normal
+teammate turn, a prose answer can also serve as the reply to that peer.
+The report and public fallback are saved together before dispatch. The
+optional `team_message` argument `reply_to` uses the board number in the
+model's input. Only a message presented to the caller from the addressed
+recipient in the active team can be referenced. The board stores its durable
+ID. MIRA infers a parent only for a single matching peer message in the turn.
+An answer to several messages still suppresses automatic replies even when
+it has no precise parent. Older linked replies retain this protection.
+Explicit replies, newer unread mail from that peer, mixed
+origins, human input, work notifications and recovery exclude this path.
+
+Results use the same durable delivery receipts as directed messages. A
+result belongs to the finishing invocation, so a later queued assignment
+cannot block it. Live and replayed Chat show teammate finals and task
+completion reports as ordinary messages addressed to Lead. Visibility does
+not add recipients or wake peers. When one final also answers a peer, Chat
+shows only the peer reply so its source link survives. Work notices stay in
+Inspectors. Original sequence numbers and older untyped messages are retained.
+Core emits session-owned notifications
+after publication and delivery changes. Transcript references carry durable
+board IDs. Older entries without references merge by time and board order.
+Inspectors filter incoming mail by recipient. An outgoing message's turn and
+tool-call IDs keep subsequent mail behind that call even if the native
+transcript records it late. Older sessions retain time-based ordering.
+In Team Inspectors only, the outer Activity control is hidden and the turn
+stays expanded. Individual thinking and tool disclosures remain available.
+Inspectors label internal work and results separately.
+Team Chat links a one-line excerpt to its source when both messages are
+visible. Successful recruitment exposes the original assignment through
+a disclosure without sending it to the teammate again.
+Team Chat derives its working indicator from the live
+execution roster, independently of shared task status. Compaction temporarily
+takes precedence over the working label. Pending notices open the owner's
+Inspector, where the interactive panel sits above the composer. Successful
+abandonment records an info event in that agent's transcript.
+
+[TeamUI](ui/textual/teams.py) selects the execution log independently of the
+visible tab. Lead is still the main session. Its existing renderer targets a
+retained [ChatLog](ui/textual/widgets/chat_log.py) in the shared Inspector.
+Switching members or closing the tab preserves the live stream, tool drafts,
+activity disclosures and prompt panel. The original frontend request waits
+for the answer. Only a status notice is public. Lead controls use the main
+session's steering, cancellation and checkpoint operations. A saved Team
+request can be restored with `/continue` or abandoned with `/recover` there.
+
+Replay partitions the existing session events at `team_mode` notices and
+uses tagged coordination turns for older Lead output. Ordinary conversation
+stays in Chat. The disband notice opens Lead history after the roster closes.
+Only transient stream identity and unpublished argument drafts need to
+survive switching away from a running background conversation in memory.
+
+Lead and recruited teammates appear in the existing `@` completion list.
+A leading bare address matches the team case-insensitively. A quoted or
+explicit relative path such as `@"Developer"` or `@./Developer` references
+the file even when Developer is on the roster. The roster shows execution
+and recovery health separately. Recruitment order supplies the identity
+colour shared by each roster card and public message label.
+
+`team.json` lives next to Lead's `session.json` and `checkpoints.db`. Version 1
+stores the enabled flag, active identities and native task/run associations,
+archived membership, Lead's last execution and a derived waiting value for
+older readers, pending lifecycle
+notices, and an ordered board with delivery state, receipts and superseded input
+IDs. Each snapshot replaces the prior file atomically. Teammates retain their
+own JSON transcripts and SQLite checkpoints under `teammates/<session-id>/`.
+Public session operations use that nested storage to recognize private IDs
+before Lead opens, including after disbanding. Deleting Lead or clearing history
+closes owned connections before removing the directory.
+Older team metadata maps the owner and inbox references to Lead when loaded.
+If a legacy teammate already used that name, restoration appends an available
+numeric suffix while preserving its private session, logical ID, and mail.
+
+Returning to a live Lead reattaches its existing team. Reopening Lead from
+disk rebuilds its per-instance SDK transport and opens the original
+private sessions. An unfinished invocation becomes interrupted. A native
+interactive checkpoint stays available for an explicit answer. The Inspector
+can continue an interrupted checkpoint, restore a request, or abandon the
+selected teammate's work. Abandonment leaves queued mail available for a later
+assignment and keeps the original run interrupted. Opening the session leaves
+automatic delivery paused until an explicit interaction. Native task records
+can be reconstructed from committed recruitment associations. Only archived
+local thread IDs are retired. Project async tasks keep their native tools and
+checkpoint records. DeepAgents builds the ordinary async stack directly. The
+team-specific stack stays on Lead when DeepAgents builds synchronous forks.
+
+Lead Stop leaves teammates running and suppresses completion-triggered wakes.
+Genuinely new directed mail can start the usual five-second batch if Lead has no
+blocking checkpoint or parked delivery. Teammate Stop targets one invocation
+and keeps the member and its checkpoint. A subsequent assignment can wake that
+member when its session is ready. Disband requires an idle Lead with no pending
+checkpoint recovery. It commits the disabled state, closes
+team routing and timers, and cancels owned invocations. Unread deliveries are
+discarded and both the public board and private transcripts stay accessible
+through the owning Lead. Enabling again starts an empty roster and preserves
+the board's sequence numbers.
+
+See [team mail](agent/teams/mail.py), [delivery](agent/teams/delivery.py),
+and [native transport](agent/teams/transport.py).
+
+### Shared team work
+
+Recruitment starts an independent assignment without a task row.
+Lead delegates distinct scopes and preserves the human's constraints.
+For reviews the agents compare documented requirements with implementation
+and propose changes unless asked to edit. When discussion is requested,
+Lead names the collaborators in their assignments. Peers exchange findings
+directly and report the outcome to Lead. The requested scope and length
+belong in the assignment. The runtime does not prescribe discussion rounds.
+
+Lead can create a shared backlog explicitly. The model sees management tools
+once a row exists. Newly eligible work advances its claim epoch silently. Idle
+members need an assignment or directed request to take up fresh work.
+Assignment, dependency readiness and shutdown use concise internal mail.
+`team_work_get`, `team_work_list` and the current work summary join current owner execution
+to work status. Finishing an invocation never completes a row.
+
+Each active TeamDelivery owns one [work registry](agent/teams/work_registry.py).
+Native tasks identify recruited threads. A thread may own many work items
+over its lifetime. Only root team Act graphs get the role-specific
+[tools](agent/teams/work_tools.py). The communication middleware verifies the
+session router, thread, member and original tool object. Programmatic tools
+and synchronous forks have no access. Teammates must inspect eligible work
+in a prior `team_work_get` or `team_work_list` result for the current availability epoch.
+[Transitions](agent/teams/work.py) recheck eligibility while committing the
+claim so concurrent readers cannot both win. `team_work_claim` also starts unblocked
+work already assigned to the caller. `team_work_start` stays registered for checkpoint
+recovery and is omitted from the tools shown to the model.
+
+`team_work_complete` takes a task ID and nonempty findings. The first completion
+stages a task-labelled result for Lead in the same transaction as
+the status change and dependency notices. Dispatch follows persistence.
+The result counts as the teammate's reply for that turn, so a closing
+assistant response does not repeat it. Each task has its own result even
+when the same teammate finishes several in one turn. Replaying an old
+committed completion without findings returns its saved response without
+creating mail. New calls require findings.
+
+The first mutation upgrades the active team file to version 2. One
+checksummed replacement covers the roster, board, items, saved tool results,
+shutdown exchanges and pending notices. Admission uses the same native
+read-before-reply check as ordinary mail. Dispatch happens only after the
+replacement succeeds. Deferred notices retry at the sender's next trusted
+model input, retaining their identity and original turn. Assignment changes,
+starting work or a new eligibility epoch supersede stale notices.
+
+[Restart checks](agent/teams/work_store.py) compare retained, team-tagged
+SQLite results and each actor's latest mutation source checkpoint with the
+team file. A repeated mutation ID for that actor returns its saved result
+only for the same tool and arguments. Checkpoints, session transcripts and
+the team file remain independent commits. This detects conflicting evidence
+but cannot prove exactly-once external effects or detect every rollback of
+an entire set of files. Preserve matching backups. Clear the chat only
+after disbanding a team that has persisted shared work.
+
+Recovery may resume a model or tools node before steering runs. Until queued
+instructions reach native input, the execution guard allows registry reads
+and committed result replay. A second missing model boundary stops recovery.
+With or without shared tasks, Lead sees `team_shutdown_request` on human-led
+turns once teammates settle and at least one non-deferred member is free
+of user interactions, pending shutdown requests and acceptances. A stale
+call cannot request shutdown of a teammate awaiting user input. Automatic synthesis omits
+that tool. Only the recipient sees `team_shutdown_respond` after an unanswered
+request reaches model input. Both tools stay registered for replay.
+Shutdown exchanges use directed mail. Unfinished ownership forces refusal.
+Graceful disband requires idle sessions, completed work, delivered replies
+and empty queues. Explicit forced disband retires the entire team and its
+registry. It never deletes a single native teammate.
+
 ## Sessions and persistence
 
 A MIRA session has replayable user-facing history and native graph checkpoints. These serve different purposes.
@@ -1154,12 +1549,40 @@ existing thread IDs in the same database. A terminal session-state graph owns
 retained artifacts, execution mode, attempts, revision/staging identity, and
 other MIRA-specific semantics. Session reopening reads these checkpoints and
 never injects a JSON-derived transcript summary into a new request. Pending
-interrupts are displayed before graph continuation; incomplete operations
-without an interrupt require an explicit `/continue` because an external side
-effect may have occurred. Closing a session closes its SQLite connection before
-deletion removes that session's directory, including SQLite sidecars.
+interrupts are displayed before graph continuation. `/continue` resumes an
+incomplete operation and may repeat uncheckpointed side effects. `/recover`
+abandons unfinished work and preserves completed actions. Closing a session
+closes its SQLite connection before deletion removes that session's directory,
+including SQLite sidecars.
+
+Lead and teammate abandonment share [native checkpoint recovery](core/execution/recovery.py).
+Recovery takes the same session's lifecycle boundary after the native stream
+settles. Native `END` drains pending work. The native tools writer supplies
+explicit error results for unmatched calls, and `END` drains the graph again.
+Recovery verifies the latest checkpoint, existing message identities and
+completed results before reopening the session to new work. The existing
+semantic checkpoint retains an in-progress verification record so a partial
+failure can be retried after restart. Recovery does not run the graph.
+
+The native patch middleware pairs error results with invalid calls too.
+Checkpoint validation recognizes their IDs. For AnyLLM, model-bound history
+projects the invalid call once with its ID, name and empty arguments alongside
+its error result. This avoids replaying stream fragments as separate calls.
+The graph retains its original malformed message.
 
 ### Durable transcript and subagent history
+
+The recorder coalesces streamed reasoning and text writes over 250 ms.
+It flushes at message settlement and preserves synchronous lifecycle saves.
+Abrupt termination may lose unsaved streaming text. Graph checkpoints retain
+their native lifecycle. Duration accumulates active monotonic time, counting
+overlapping invocations once on Lead. Session close and configuration saves
+preserve conversation recency.
+
+Human Team references carry a short preview for the history list only.
+Older records resolve human bodies from the board in memory. Neither path
+adds synthetic user messages to the graph. Both timestamps remain visible
+and the optional ASCII team indicator shares the existing action column.
 
 Saved session events replay the visible transcript in order. They do not become a synthetic prompt when a session reopens; the graph checkpoint supplies model state. This distinction lets UI history remain readable even after model context is compacted.
 
@@ -1251,10 +1674,9 @@ Both checkpoints must be complete: pending execution or an interrupt blocks
 handoff. MIRA rechecks both states before committing, verifies the resulting
 conversation and unrelated destination state, and commits mode or formal
 artifact execution state only after transfer succeeds. Reopened sessions show
-pending interrupts before continuation; incomplete operations without an
-interrupt require explicit `/continue` because an external side effect may
-have happened. A failed or cancelled Goal preparation does not replace the
-current Plan or Goal.
+pending interrupts before continuation. The user can continue or abandon
+unfinished execution once the session is idle. A failed or cancelled Goal
+preparation does not replace the current Plan or Goal.
 
 See [handoff.py](core/execution/handoff.py),
 [session.py](core/application/session.py), and
@@ -1303,9 +1725,12 @@ compaction summary prose only from the canonical
 `_summarization_event.summary_message`; retired raw `summary` and
 `summary_text` aliases are ignored.
 DeepAgents marks summary-model invocations with `lc_source="summarization"`.
-MIRA observes that invocation metadata before LangGraph publishes each message
-stream and drains marked streams without rendering or recording their internal
-reasoning or summary text. Compaction classification never depends on model
+LangChain tags native summaries with `nostream`, so the message stream alone
+cannot drive progress feedback. A turn-scoped LangChain callback matches
+those calls by thread and run ID and reports start and finish, including an
+unsuccessful finish on interruption. For streamed summaries MIRA still drains
+marked streams without rendering or recording their internal reasoning or
+summary text. Compaction classification never depends on model
 wording, prompt fragments, or task-local flags; unmarked reasoning and replies
 remain visible even when they discuss compaction or summarization.
 

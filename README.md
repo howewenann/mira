@@ -106,6 +106,7 @@ the agent stacks, middleware behavior, and upstream integrations.
 | Reload agents / full runtime | `/reload` / `/reload-runtime` |
 | View configuration problems | `/issues` |
 | Open MCP status and controls | `/mcp` |
+| Enable or disband a team, or send a prompt to Lead | `/team` or `/team <prompt>` |
 
 Type `/` to autocomplete commands and `@` to autocomplete local files, tools,
 subagents, and MCP resources. Sessions save chat and execution state
@@ -119,6 +120,21 @@ right dock, and `×` closes them. Chat stays in the main pane. Drag the gaps bes
 History or the dock to resize them. The prompt contains Add file and a model
 alias dropdown; the footer reports the active model. See the
 [workspace guide](ui/textual/README.md) for navigation and the BTW preview.
+
+Under Settings, **Additional Tools** lets you run pytest without enabling
+the shell. Install pytest in the selected Python environment. Review requests
+carefully because tests and plugins run with your local permissions.
+
+In Team Chat, messages go to Lead by default. Use `@Name` to address a
+teammate, or select them in the Team drawer and type in their Inspector.
+Both prompts post to Team Chat. Teammates return findings to Lead, who
+answers in Chat. Quote filenames like `@"Developer"` to avoid name collisions.
+Use the Inspector to view private work, answer requests, stop (`Alt+Q`)
+or recover (`/continue` or `/recover`).
+For a shared backlog, ask Lead to create tasks or set dependencies.
+Teammates can claim ready work. Ask Lead to request shutdown from each
+teammate, wait for acknowledgements, then enter `/team` to disband.
+See the [LM Studio walkthrough](tests/manual/team-work.md).
 
 ## Optional local tracing
 

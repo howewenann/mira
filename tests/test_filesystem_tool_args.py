@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -51,6 +52,24 @@ class ApprovalRenderer:
 
 class FilesystemToolArgTests(unittest.IsolatedAsyncioTestCase):
     """Tests for file tool arg repair before execution."""
+
+    @unittest.skipUnless(os.name == "nt", "Windows namespace")
+    def test_transient_extended_path_rechecks_containment_before_io(self):
+        from unittest.mock import patch
+        from agent.resources.builder import build_backends
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            for shell in (False, True):
+                backend = build_backends(root, enable_execute=shell).project
+                target = root / "file.txt"
+                extended = Path("\\\\?\\" + str(target))
+                with patch.object(Path, "resolve", side_effect=[extended, target]):
+                    self.assertEqual(backend._resolve_path("/file.txt"), target)
+                for unsafe in (extended, root.parent / "outside.txt"):
+                    with patch.object(Path, "resolve", side_effect=[extended, unsafe]):
+                        with self.assertRaises(ValueError):
+                            backend._resolve_path("/file.txt")
 
     def test_normalizer_renames_path_arg_and_virtualizes_workspace_absolute_paths(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

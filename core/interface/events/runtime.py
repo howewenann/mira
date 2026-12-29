@@ -8,7 +8,8 @@ from typing import Any, Literal, Mapping
 from core.interface.events.base import EventIdentity
 
 RuntimeKind = Literal[
-    "startup", "waiting", "message_group", "session", "inspection", "configuration", "steering_handoff",
+    "startup", "waiting", "message_group", "session", "inspection", "configuration", "steering_handoff", "team",
+    "team_view",
 ]
 MCPPhase = Literal["initializing", "initialized", "error"]
 
@@ -25,6 +26,10 @@ class RuntimeEvent(EventIdentity):
     Inspection states are ``reset``, ``append``, ``delta``, and ``status``.
     Their detail contains ``inspection_id`` and a detached ``InspectionUpdate``.
     Steering handoff detail contains ``message_ids`` and an optional ``inspection_id``.
+    Team lifecycle notices contain public member identity and status. Team view
+    events carry the owning Lead session ID. A `changed` event invalidates the
+    live projection. `published` identifies a public board entry and
+    `internal_mail` identifies an Inspector-only delivery by ID and sequence.
     """
 
     kind: RuntimeKind
@@ -44,6 +49,7 @@ class CompactionEvent(EventIdentity):
     """DeepAgents compaction lifecycle notification."""
 
     phase: Literal["start", "finish"]
+    success: bool = True
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

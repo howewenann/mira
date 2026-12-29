@@ -58,8 +58,10 @@ COMMAND_HELP_SECTIONS = (
         "Chat & history",
         (
             ("/continue", "resume an interrupted operation after reviewing possible repeated side effects"),
+            ("/recover", "abandon unfinished execution and keep previous work"),
             ("/compact", "summarize older context now"),
             ("/new-chat", "start a fresh saved chat session in the TUI"),
+            ("/team [prompt]", "toggle Team mode or send a prompt to Lead, enabling Team mode if needed"),
             ("/clear", "clear the chat display"),
             ("/clear-chat", "clear the current saved chat transcript in the TUI"),
             ("/clear-all-chats", "delete all saved chats and compaction archives in the TUI"),

@@ -52,7 +52,7 @@ class ComposerActions(Horizontal):
         budget = max(1, desired - 4)
         shown = self.alias if cell_len(self.alias) <= budget else set_cell_size(self.alias, max(0, budget - 1)).rstrip() + "…"
         button.label = f"{shown} ▾"
-        button.tooltip = f"Select model: {self.alias}" if self.kind == "main" else "BTW model selection is not available yet"
+        button.tooltip = f"Select model: {self.alias}" if self.kind == "main" else None
 
 
 class ChatSurface(Vertical):
@@ -67,7 +67,6 @@ class BTWResizeHandle(Static):
         super().__init__("", id="btw-resize-handle")
         self._btw_drag_y: int | None = None
         self._btw_initial_height: int | None = None
-        self.tooltip = "Drag to resize the BTW prompt (main or right dock)"
 
     def render(self) -> str:
         # Exact full-width [=] top-border cue from MIRA's PromptResizeHandle.

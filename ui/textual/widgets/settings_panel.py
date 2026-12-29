@@ -303,7 +303,7 @@ class SettingsPanel(Vertical):
 
                     for section, groups in builtin_tool_groups(self.tool_metadata):
                         for group, names in groups:
-                            title = f"{section} ({group})" if section == "Core Tools" else group
+                            title = f"{section} ({group})" if group else section
                             yield Static(title, classes="settings-section inbuilt")
                             yield SettingsHeaderRow("")
                             for tool_name in names:
@@ -1399,9 +1399,9 @@ class SettingsPanel(Vertical):
             )
             return widgets
         for index, (title, subgroup, rows) in enumerate(groups):
-            builtin = bool(subgroup)
+            builtin = bool(subgroup) or title == "Additional Tools"
             if builtin:
-                title = f"{title} ({subgroup})" if title == "Core Tools" else subgroup
+                title = f"{title} ({subgroup})" if subgroup else title
                 title_classes = "settings-section inbuilt settings-access-section"
             elif title == "Custom Tools":
                 title_classes = "settings-section custom settings-access-section"

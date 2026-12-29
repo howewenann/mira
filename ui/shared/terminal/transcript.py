@@ -104,9 +104,9 @@ class TerminalTranscript:
         """Write a context compaction status."""
         self.block("mira", "compacting context...")
 
-    def compaction_finished(self) -> None:
+    def compaction_finished(self, *, success: bool = True) -> None:
         """Write a context compaction completion line."""
-        self.line("context compacted")
+        self.line("context compacted" if success else "context compaction interrupted")
 
     def subagent_label(self, subagent: Any) -> str:
         """Return a stable readable label for a subagent object."""

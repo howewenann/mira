@@ -4,6 +4,9 @@ Use this workflow for software changes across Plan, Goal, and Act work. Adapt it
 depth to the risk and size of the task, but do not skip understanding,
 verification, or review merely because a change appears small.
 
+File tools use virtual workspace paths. Use workspace-relative paths in shell
+commands, assignments and documentation. For `/app/main.py`, run `python app/main.py`.
+
 ## Establish the task
 
 Before making substantial changes, establish four things:

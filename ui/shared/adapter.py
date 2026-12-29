@@ -45,7 +45,10 @@ class RendererAdapter:
         elif isinstance(event, RubricEvent):
             self._rubric(event)
         elif isinstance(event, CompactionEvent):
-            self._call(f"compaction_{'started' if event.phase == 'start' else 'finished'}", frontend_event=event)
+            if event.phase == "start":
+                self._call("compaction_started", frontend_event=event)
+            else:
+                self._call("compaction_finished", success=event.success, frontend_event=event)
         elif isinstance(event, UsageEvent):
             self._call("usage_updated", frontend_event=event)
         elif isinstance(event, InformationEvent):

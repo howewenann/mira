@@ -29,6 +29,7 @@ def headless_bootstrap_state(
     config: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Build the production Core facade around narrow CLI test doubles."""
+    store.save_metadata = store.save
     frontend = TerminalFrontend(renderer)
     application = MiraApplication(
         frontend=frontend,

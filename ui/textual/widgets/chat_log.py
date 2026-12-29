@@ -14,14 +14,16 @@ from typing import Any
 from rich.markup import escape
 from rich.text import Text
 from textual.app import ComposeResult
+from textual.content import Content
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.dom import NoScreen
 from textual.events import Click, DescendantFocus, Key, Resize
 from textual.geometry import Region, Size
-from textual.widgets import Button, ContentSwitcher, Input, Markdown, Static, TextArea
+from textual.widgets import Button, Collapsible, ContentSwitcher, Input, Markdown, Static, TextArea
 from textual.widget import Widget
 
+from mira.teams import LEAD, TEAM_COORDINATION_RESPONSES
 from mira.api import rubric_inspection_id
 from ui.shared.rubric import (
     elapsed_ms,
@@ -43,6 +45,10 @@ from ui.textual.widgets.mcp_activity import MCPActivityCell
 from ui.textual.widgets.tool_bubble import ToolBubble, compact_tool_args, tool_lifecycle_status
 from ui.textual.widgets.activity import ActivityDetail, ActivityLabel, ActivityTurn
 from ui.textual.widgets.transcript_preview import TranscriptPreview
+from ui.textual.widgets.team import (
+    LEAD_COLOR, MENTION, MENTION_COLOR, BoardReplay, ReplyPreview, TeamNotice, identity_color,
+    task_board_table, team_message_text,
+)
 from ui.textual.widgets.workflow_bubble import (
     WorkflowAgentView,
     WorkflowTaskView,
@@ -66,7 +72,8 @@ class ChatLog(VerticalScroll):
             elif event.phase == "reasoning":
                 widget = self._reasoning_block
         elif isinstance(event, ToolEvent):
-            block = self._tool_blocks.get(f"id:{event.tool_call_id}") if event.tool_call_id else None
+            call_id = self.transcript_call_id(event.turn_id, event.tool_call_id)
+            block = self._tool_blocks.get(f"id:{call_id}") if call_id else None
             if block is None and event.origin_event_id:
                 block = next((item for item in self._tool_blocks.values()
                               if item.get("origin_event_id") == event.origin_event_id), None)
@@ -83,6 +90,12 @@ class ChatLog(VerticalScroll):
         **kwargs: Any,
     ) -> None:
         self.follow_tail = True
+        self.team_enabled = False
+        self._team_bubbles: dict[str, Widget] = {}
+        self._team_notices: dict[int, TeamNotice | Collapsible] = {}
+        self._after_call: dict[str, list[dict]] = defaultdict(list)
+        self.inspector_sender = ""
+        self.inspector_color: str | None = None
         self._programmatic_tail_scroll = False
         self._artifact_tail_anchor: tuple[str, str] | None = None
         self._last_region_size: Size | None = None
@@ -153,12 +166,12 @@ class ChatLog(VerticalScroll):
         if turn is None:
             turn = self._turns[turn_id] = ActivityTurn(
                 turn_id, self.pause_activity, self.reveal_activity, historical=historical,
+                show_summary=not self.inspector_sender,
             )
         elif not historical:
             turn.state, turn.expanded, turn.duration_ms = "running", True, None
             if turn.started_at is None:
                 turn.started_at = time.monotonic()
-                turn.summary.tooltip = "Elapsed since this live segment began; historical turn timing is unavailable."
             turn._visibility()
         self._activity_turn = turn
 
@@ -212,6 +225,10 @@ class ChatLog(VerticalScroll):
                 break
             region = region.translate(parent.virtual_region.offset + parent.content_offset - parent.scroll_offset)
         return region
+
+    @property
+    def activity_is_waiting(self) -> bool:
+        return self._activity_turn is not None and self._activity_turn.state == "waiting"
 
     def activity_waiting(self, waiting: bool) -> None:
         """Project a public blocking request without changing tool execution state."""
@@ -394,7 +411,7 @@ class ChatLog(VerticalScroll):
         """Append a submitted user message."""
         self._reset_delegation_group()
         title = "you (plan)" if planning else "you"
-        self._add_block(title, Text(text), "message user")
+        self._add_block(title, team_message_text(text) if self.team_enabled else Text(text), "message user")
 
     def timestamped_user_message(
         self, text: str, *, planning: bool = False, created_at: str = "",
@@ -403,13 +420,130 @@ class ChatLog(VerticalScroll):
         """Append a persisted user message with its session timestamp."""
         self._reset_delegation_group()
         title = "you (plan)" if planning else "you"
-        block = self._add_block(title, Text(text), "message user", created_at=created_at)
+        # The native recruitment prompt is the teammate session's only recorded
+        # user event. Later human inputs arrive as addressed mail.
+        assignment = bool(self.inspector_sender and self.inspector_sender != LEAD)
+        if assignment:
+            title = f"{LEAD} · Assignment"
+        body = team_message_text(text) if self.team_enabled or self.inspector_sender else Text(text)
+        block = self._add_block(title, body, "message user", created_at=created_at)
+        if assignment:
+            block.styles.border = ("solid", LEAD_COLOR)
         if frontend_event is not None:
             block.frontend_event = frontend_event
 
-    def assistant_message(self, text: str, *, created_at: str = "") -> None:
+    def assistant_message(self, text: str, *, created_at: str = "", sender: str = "assistant") -> None:
         """Append a completed assistant message."""
-        self._add_assistant_block(text, created_at=created_at)
+        self._add_assistant_block(text, created_at=created_at, sender=sender)
+
+    def team_message(self, entry: dict) -> None:
+        message_id = entry["id"]
+        if message_id in self._team_bubbles:
+            if not self.inspector_sender:
+                self.update_team_delivery(entry)
+            return
+        if self.inspector_sender:
+            if anchor := entry.get("after_call"):
+                turn_id, origin = anchor
+                call_id = self.transcript_call_id(turn_id, origin)
+                active = self._activity_turn
+                if (f"id:{call_id}" not in self._tool_blocks and
+                        (self._restoring or (active and active.turn_id == turn_id))):
+                    self._after_call[call_id].append(entry)
+                    return
+            label = {"result": "Assignment result", "work": "Shared work"}.get(entry["kind"])
+            title = entry["sender"]
+            if label:
+                title += f" · {label}"
+            # A notice stays visible inside the active turn, ahead of subsequent
+            # replies, without splitting the turn or closing its tool activity.
+            block = self._add_block(title, team_message_text(entry["content"]), "message team-incoming",
+                                    created_at=entry["created_at"])
+            if "sender_key" in entry:
+                color = identity_color(entry["sender_key"], entry["sender_index"])
+                if color:
+                    block.styles.border = ("solid", color)
+                elif entry["sender_key"] == "human":
+                    block.add_class("user")
+            block.team_message_id = message_id
+            self._team_bubbles[message_id] = block
+            return
+        sender, recipient, content = entry["sender"], entry["recipient"], entry["content"]
+        if "deliveries" in entry:
+            block = self._add_block(sender, team_message_text(content), "message user", created_at=entry["created_at"])
+        else:
+            mention = rf"(?<![\w@-])@(?ai:{re.escape(recipient)})(?![\w-])"
+            if entry["state"] == "board-only" and recipient == "You":
+                body = f"Progress — {content}" if entry.get("progress") else content
+            else:
+                body = content if re.search(mention, content) else f"@{recipient} {content}"
+            preview = None
+            source = self._team_bubbles.get(entry.get("reply_to"))
+            if isinstance(source, AssistantBubble):
+                preview = ReplyPreview(source.team_sender, source.team_content, lambda: self._jump_to_reply(source))
+            block = self._add_assistant_block(body, created_at=entry["created_at"], sender=sender,
+                                              team_color=identity_color(entry["sender_key"], entry["sender_index"]),
+                                              preview=preview)
+            block.team_sender = sender
+            block.team_content = content
+        block.team_message_id = message_id
+        self._team_bubbles[message_id] = block
+        self.update_team_delivery(entry)
+
+    def _jump_to_reply(self, source: Widget) -> None:
+        if source.is_attached:
+            self.pause_activity()
+            self.scroll_to_widget(source, top=True, animate=False, force=True)
+            source.add_class("reply-source")
+            self.set_timer(1.5, lambda: source.remove_class("reply-source"))
+
+    def _flush_team_mail(self, call_id: str | None = None) -> None:
+        for key in ([call_id] if call_id else list(self._after_call)):
+            for entry in self._after_call.pop(key, ()):
+                self.team_message({**entry, "after_call": None})
+
+    def update_team_delivery(self, entry: dict) -> None:
+        block = self._team_bubbles.get(entry["id"])
+        if block is None:
+            return
+        if (entry["state"] == "board-only" and entry["recipient"] == "You"
+                and not entry.get("progress") and block.text != entry["content"]):
+            block.update(entry["content"])
+
+    def team_notice(self, event: dict, owner_id: str, *, waiting: bool = False) -> None:
+        metadata = event["metadata"]
+        if "team_assignment" in metadata or "team_board" in metadata:
+            if event["id"] in self._team_notices:
+                return
+            if "team_board" in metadata:
+                content = Static(task_board_table(metadata["team_board"]), classes="team-task-board")
+                title = event["text"]
+            else:
+                content = Static(metadata["team_assignment"], markup=False)
+                title = f"✓ {event['text']}"
+            disclosure = Collapsible(content, title=title, classes="message info tool-args-collapsible")
+            disclosure.border_title = "info"
+            if timestamp := timestamp_text(event["created_at"]):
+                disclosure.border_subtitle = escape(timestamp)
+            self._team_notices[event["id"]] = disclosure
+            self.mount(disclosure)
+            self._scroll_to_end()
+            return
+        if (block := self._team_notices.get(event["id"])) is None:
+            block = TeamNotice(owner_id, metadata["team_member_id"])
+            if timestamp := timestamp_text(event["created_at"]):
+                block.border_subtitle = escape(timestamp)
+            self._team_notices[event["id"]] = block
+            self.mount(block)
+            self._scroll_to_end()
+        block.update(metadata["waiting"] if waiting else event["text"])
+
+    def team_mode_notice(self, event: dict, owner_id: str) -> None:
+        if event["metadata"]["team_mode"]:
+            self.system_message(event["text"], kind="info", created_at=event["created_at"])
+        else:
+            self.team_notice({**event, "metadata": {"team_member_id": LEAD},
+                              "text": event["text"] + " Open Lead history."}, owner_id)
 
     def steering_message(
         self, message_id: str, text: str, status: str, *, created_at: str = "",
@@ -426,7 +560,8 @@ class ChatLog(VerticalScroll):
             # Keep any response already in progress inside the preceding Activity.
             if self._activity_turn is not None and not self._activity_turn.is_attached:
                 self.mount(self._activity_turn)
-            block = SteeringBubble(text, cancel)
+            body = team_message_text(text) if self.team_enabled or self.inspector_sender else Text(text)
+            block = SteeringBubble(body, cancel)
             block.border_title = title
             if timestamp := timestamp_text(created_at):
                 block.border_subtitle = escape(timestamp)
@@ -670,7 +805,11 @@ class ChatLog(VerticalScroll):
             "message subagent",
         )
 
-    def restore_session(self, session: dict[str, Any]) -> None:
+    def restore_session(
+        self, session: dict[str, Any], *, team_board: tuple[dict, ...] = (),
+        pending_requests: frozenset[str] = frozenset(), live_turn_id: str = "", stream_event_id: int = 0,
+        cancel_steering: Callable[[str], Callable[[], bool] | None] | None = None,
+    ) -> None:
         """Replay persisted visible session events."""
         self.finish_main()
         self._restoring = True
@@ -679,38 +818,55 @@ class ChatLog(VerticalScroll):
         retained_goal = session.get("current_goal")
         retained_goal_id = str(retained_goal.get("id") or "") if isinstance(retained_goal, dict) else ""
         events = session.get("events", ())
+        board = BoardReplay(team_board, events)
         notices = {item.get("message_id"): item["text"] for item in events
                    if item["type"] == "steering_notice" and item.get("status") == "incorporated"}
         for event in events:
+            created_at = str(event.get("created_at") or "")
+            for entry in board.through(created_at):
+                self.team_message(entry)
             turn_id = str(event.get("turn_id") or "")
             self._activity_turn = None
-            if turn_id:
-                self.begin_turn(turn_id, historical=True)
             event_type = event["type"]
-            created_at = str(event.get("created_at") or "")
-            if event_type == "user":
+            # Human bubbles and board references stand alone, even when the
+            # corresponding execution is being replayed in a different log.
+            if turn_id and event_type not in {"user", "team_message"}:
+                self.begin_turn(turn_id, historical=True)
+            stream_open = stream_event_id and event["id"] == stream_event_id
+            if event_type == "team_message":
+                if entry := board.entries.get(event.get("message_id")):
+                    self.team_message(entry)
+            elif event_type == "user":
                 self.timestamped_user_message(event["text"], planning=event.get("mode") == "planning", created_at=created_at)
             elif event_type == "steering":
+                message_id = str(event.get("message_id") or event["id"])
                 self.steering_message(
-                    str(event.get("message_id") or event["id"]), event["text"],
-                    event["status"], created_at=created_at,
+                    message_id, event["text"], event["status"], created_at=created_at,
+                    cancel=cancel_steering(message_id) if cancel_steering and event["status"] == "pending" else None,
                 )
             elif event_type == "steering_boundary":
                 messages = event.get("message_ids", ())
                 self.steering_boundary(str(event["id"]), tuple(notices[key] for key in messages if key in notices))
             elif event_type == "assistant":
-                self.assistant_message(event["text"], created_at=created_at)
+                coordination = event.get("team_coordination")
+                if stream_open:
+                    self.text_delta(event["text"], created_at=created_at)
+                elif not (coordination and event["text"].strip() in TEAM_COORDINATION_RESPONSES):
+                    sender = self.inspector_sender or (LEAD if coordination else "assistant")
+                    self.assistant_message(event["text"], created_at=created_at, sender=sender)
             elif event_type == "reasoning":
                 text = str(event.get("text") or "")
-                if text.strip():
+                if stream_open:
+                    self.reasoning_delta(text, created_at=created_at)
+                elif text.strip():
                     self._add_block("thinking", Text(text), "message reasoning", created_at=created_at)
             elif event_type == "tool_call":
                 self.tool_call(
                     event["name"],
                     event.get("args", {}),
-                    call_id=str(event.get("call_id") or ""),
+                    call_id=self.transcript_call_id(turn_id, str(event.get("call_id") or "")),
                     created_at=created_at,
-                    start_timing=False,
+                    start_timing=bool(live_turn_id and turn_id == live_turn_id and not event.get("status")),
                     terminal_status=str(event.get("status") or ""),
                     duration_ms=event.get("duration_ms"),
                     origin_event_id=int(event.get("id") or 0),
@@ -720,7 +876,7 @@ class ChatLog(VerticalScroll):
                 callback(
                     event["name"],
                     event["output"],
-                    call_id=str(event.get("call_id") or ""),
+                    call_id=self.transcript_call_id(turn_id, str(event.get("call_id") or "")),
                     created_at=created_at,
                     duration_ms=event.get("duration_ms"),
                 )
@@ -805,14 +961,34 @@ class ChatLog(VerticalScroll):
             elif event_type == "correction":
                 self.correction(event, created_at=created_at)
             elif event_type in {"info", "system_error", "interrupted"}:
+                if event_type == "info" and "team_mode" in event.get("metadata", {}):
+                    self.team_mode_notice(event, session["id"])
+                    continue
+                if event_type == "info" and (metadata := event.get("metadata", {})).get("team_member_id"):
+                    self.team_notice(event, session["id"], waiting=metadata.get("request_id") in pending_requests)
+                    continue
                 kind = {"info": "info", "system_error": "error", "interrupted": "warning"}[event_type]
                 self.system_message(event["text"], kind=kind, created_at=created_at)
                 if self._activity_turn is not None and event_type != "info":
                     self._activity_turn.state = "failed" if event_type == "system_error" else "interrupted"
-        for turn in self._turns.values():
-            turn.finish(turn.state)
+        for entry in board.unlinked:
+            self.team_message(entry)
+        self._flush_team_mail()
+        for turn_id, turn in self._turns.items():
+            if turn_id != live_turn_id:
+                turn.finish(turn.state)
         self._activity_turn = None
         self._restoring = False
+        if live_turn_id:
+            self.begin_turn(live_turn_id)
+
+    def has_tool_origin(self, event_id: int) -> bool:
+        return any(block.get("origin_event_id") == event_id for block in self._tool_blocks.values())
+
+    def transcript_call_id(self, turn_id: str, call_id: str) -> str:
+        if self.inspector_sender and turn_id and call_id:
+            return f"{turn_id}:{call_id}"
+        return call_id
 
     def reasoning_delta(self, delta: str, *, created_at: str = "") -> None:
         """Append streamed reasoning text to the current reasoning block."""
@@ -846,10 +1022,11 @@ class ChatLog(VerticalScroll):
 
         if self._assistant_block is None:
             self._assistant_text = ""
-            self._assistant_block = self._add_assistant_block("", created_at=created_at)
+            sender = self.inspector_sender or "assistant"
+            self._assistant_block = self._add_assistant_block("", created_at=created_at, sender=sender)
 
         self._assistant_text += delta
-        self._assistant_block.update(Text(self._assistant_text))
+        self._assistant_block.update(self._assistant_text)
         self._scroll_to_end()
 
     def correction(self, event: dict[str, Any], *, created_at: str = "") -> None:
@@ -900,6 +1077,7 @@ class ChatLog(VerticalScroll):
             self._cancel_compaction()
             self._reset_delegation_group()
         if self._activity_turn is not None:
+            self._flush_team_mail()
             self._activity_turn.finish(tool_status if cancelled else "completed")
             self._activity_turn = None
 
@@ -911,12 +1089,14 @@ class ChatLog(VerticalScroll):
         self._reasoning_text = ""
         self._scroll_to_end()
 
-    def system_message(self, text: str, *, kind: str = "system", created_at: str = "") -> None:
+    def system_message(
+        self, text: str, *, kind: str = "system", created_at: str = "", transient: bool = False,
+    ) -> Static | TranscriptPreview:
         """Append a notification with its transcript styling."""
         self.finish_stream_phase()
         kind = "info" if kind == "system" else kind
         title = "mira" if kind == "startup" else kind
-        self._add_block(title, Text(text), f"message {kind}", created_at=created_at)
+        return self._add_block(title, Text(text), f"message {kind}", created_at=created_at, transient=transient)
 
     def command_output(self, renderable: Any) -> None:
         """Append command output, including Rich renderables such as tables."""
@@ -935,11 +1115,12 @@ class ChatLog(VerticalScroll):
             self._compaction_block.update(text)
             self._scroll_to_end()
 
-    def compaction_finished(self, message: str = "context compacted", *, success: bool = True) -> None:
+    def compaction_finished(self, message: str = "", *, success: bool = True) -> None:
         """Mark the compaction status as complete."""
         if self._compaction_block is None:
             return
         self._compaction_running = False
+        message = message or ("context compacted" if success else "context compaction interrupted")
         self._compaction_block.update(Text(message, style="bold green" if success else "dim"))
         self._compaction_block = None
         self._scroll_to_end()
@@ -1016,6 +1197,8 @@ class ChatLog(VerticalScroll):
             block["terminal"] = True
             self._finish_tool_timing(block, pending_duration_ms)
         self._update_tool_block(key)
+        if self.inspector_sender and call_id:
+            self._flush_team_mail(call_id)
 
     def tool_call_updated(
         self,
@@ -1819,6 +2002,9 @@ class ChatLog(VerticalScroll):
         self._startup_loading = False
         self._mcp_activity_widgets = preserved_mcp
         self._steering_blocks.clear()
+        self._team_bubbles.clear()
+        self._team_notices.clear()
+        self._after_call.clear()
         self._subagent_labels = {}
         self._subagent_blocks = {}
         self._subagent_widgets = {}
@@ -1965,11 +2151,17 @@ class ChatLog(VerticalScroll):
         self._scroll_to_end()
         return block
 
-    def _add_assistant_block(self, text: str, *, created_at: str = "") -> AssistantBubble:
+    def _add_assistant_block(
+        self, text: str, *, created_at: str = "", sender: str = "assistant", team_color: str | None = None,
+        preview: ReplyPreview | None = None,
+    ) -> AssistantBubble:
         """Mount an assistant response with its compact Copy footer."""
-        block = AssistantBubble(text)
-        if timestamp := timestamp_text(created_at):
-            block.border_subtitle = escape(timestamp)
+        block = AssistantBubble(
+            text, sender=sender, timestamp=timestamp_text(created_at), team_color=team_color,
+            team_mentions=team_color is not None or sender == LEAD or bool(self.inspector_sender), preview=preview,
+        )
+        if self.inspector_color and sender == self.inspector_sender:
+            block.styles.border = ("solid", self.inspector_color)
         self._mount_message(block)
         self._scroll_to_end()
         return block
@@ -2556,10 +2748,10 @@ def pending_result(value: str) -> tuple[str, bool, int | None]:
 class SteeringBubble(Static):
     """A steering receipt with an optional inline withdrawal control."""
 
-    def __init__(self, text: str, cancel: Callable[[], bool] | None) -> None:
-        super().__init__(Text(text), classes="message user steering")
+    def __init__(self, body: Text, cancel: Callable[[], bool] | None) -> None:
+        super().__init__(body, classes="message user steering")
         self._cancel = cancel
-        self._cancel_button = (Button("\u00d7", compact=True, classes="steering-cancel", tooltip="Cancel steering")
+        self._cancel_button = (Button("\u00d7", compact=True, classes="steering-cancel")
                                if cancel is not None else None)
 
     def compose(self) -> ComposeResult:
@@ -2588,11 +2780,29 @@ class AssistantBubble(Vertical):
 
     FEEDBACK_SECONDS = 1.5
 
-    def __init__(self, text: str) -> None:
+    def __init__(
+        self, text: str, *, sender: str = "assistant", timestamp: str = "",
+        team_color: str | None = None, team_mentions: bool = False,
+        preview: ReplyPreview | None = None,
+    ) -> None:
         super().__init__(classes="message assistant")
         self.text = text
-        self.border_title = "assistant"
-        self._body = Static(Text(text), id="assistant-text", classes="assistant-body")
+        self._reply_preview = preview
+        self.team_mentions = team_mentions
+        self._team_title = self._team_timestamp = None
+        if team_color is not None:
+            self.add_class("team-board-message")
+            self.styles.border = ("solid", team_color)
+            self._team_title = Static(Text(sender, style=f"bold {team_color}"), classes="team-board-title")
+            if timestamp:
+                self._team_timestamp = Static(Text(timestamp, style=team_color), classes="team-board-timestamp")
+        else:
+            self.border_title = escape(sender)
+            if sender == LEAD:
+                self.styles.border_title_color = identity_color(LEAD, None)
+            if timestamp:
+                self.border_subtitle = escape(timestamp)
+        self._body = Static(self.renderable, id="assistant-text", classes="assistant-body")
         self._markdown_body = Markdown(text, id="assistant-markdown", classes="assistant-body")
         self._body_switcher = ContentSwitcher(
             initial="assistant-text", classes="assistant-body-switcher"
@@ -2613,23 +2823,29 @@ class AssistantBubble(Vertical):
     @property
     def renderable(self) -> Any:
         """Expose the body renderable for transcript consumers and tests."""
-        return Text(self.text)
+        return team_message_text(self.text) if self.team_mentions else Text(self.text)
 
     def compose(self) -> Any:
+        if self._team_title is not None:
+            yield self._team_title
+        if self._reply_preview is not None:
+            yield self._reply_preview
         with self._body_switcher:
             yield self._body
             yield self._markdown_body
+        if self._team_timestamp is not None:
+            yield self._team_timestamp
         with Horizontal(classes="assistant-actions"):
             yield self._copy_button
             yield self._display_button
 
-    def update(self, renderable: Text) -> None:
+    def update(self, text: str) -> None:
         """Update streamed assistant text without replacing the footer."""
-        self.text = renderable.plain
+        self.text = text
         if self._body_switcher.current == "assistant-markdown":
             self._markdown_body.update(self.text)
         else:
-            self._body.update(renderable)
+            self._body.update(self.renderable)
 
     def on_resize(self, event: Resize) -> None:
         """Preserve the active viewport anchor as this bubble changes size."""
@@ -2653,7 +2869,7 @@ class AssistantBubble(Vertical):
             self._body_switcher.current = "assistant-markdown"
             self._display_button.label = "Text"
         else:
-            self._body.update(Text(self.text))
+            self._body.update(self.renderable)
             self._body_switcher.current = "assistant-text"
             self._display_button.label = "Markdown"
         if self._body_switcher.current == "assistant-text" and self._display_anchor_y is not None:
@@ -2663,12 +2879,14 @@ class AssistantBubble(Vertical):
         self,
         event: Markdown.TableOfContentsUpdated,
     ) -> None:
-        """Release the temporary display anchor after native Markdown layout."""
-        if (
-            event.markdown is self._markdown_body
-            and self._body_switcher.current == "assistant-markdown"
-            and self._display_anchor_y is not None
-        ):
+        """Style team mentions and release the temporary anchor after Markdown layout."""
+        if event.markdown is not self._markdown_body:
+            return
+        if self.team_mentions:
+            for block in event.markdown.query(Static):
+                if isinstance(block.content, Content):
+                    block.content = block.content.highlight_regex(MENTION, style=MENTION_COLOR)
+        if self._body_switcher.current == "assistant-markdown" and self._display_anchor_y is not None:
             self.call_after_refresh(self._finish_display_transition_after_refresh)
 
     def _finish_display_transition_after_refresh(self) -> None:

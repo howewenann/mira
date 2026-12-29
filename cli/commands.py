@@ -56,10 +56,18 @@ def run(
 
 
 def _suppress_known_warnings() -> None:
-    """Hide expected LangChain beta warnings so the CLI stays readable."""
+    """Keep known framework warnings out of the interactive display."""
     from langchain_core._api import LangChainBetaWarning
+    from langgraph.warnings import LangGraphDeprecatedSinceV13
 
     warnings.filterwarnings("ignore", category=LangChainBetaWarning)
+    # The runner and workflows still use v3 with LangGraph pinned below 1.4.
+    warnings.filterwarnings(
+        "ignore",
+        message=r'`astream_events\(version="v3"\)` is deprecated',
+        category=LangGraphDeprecatedSinceV13,
+        module=r"core\.execution\.(runner|workflows)$",
+    )
 
 
 async def _run(

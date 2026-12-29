@@ -57,6 +57,7 @@ def build_agent_middleware(
     settings: dict[str, Any] | None = None,
     ptc_tools: list[str] | None = None,
     extra_middleware: list[AgentMiddleware] | None = None,
+    enable_eval: bool = True,
 ) -> AgentMiddlewareBundle:
     """Build MIRA's ordered user middleware bundle for DeepAgents."""
     summarization_middleware = create_mira_summarization_middleware(
@@ -73,13 +74,13 @@ def build_agent_middleware(
         FileReferenceMiddleware(),
         ModelCompatibilityMiddleware(Path(workspace)),
         ProviderContextOverflowMiddleware(),
-        CodeInterpreterMiddleware(
+        *([CodeInterpreterMiddleware(
             memory_limit=QUICKJS_MEMORY_LIMIT,
             timeout=QUICKJS_TIMEOUT_SECONDS,
             ptc=list(QUICKJS_PTC_TOOLS if ptc_tools is None else ptc_tools),
             subagents=dynamic_subagents_enabled(settings),
             mode=QUICKJS_PERSISTENCE_MODE,
-        ),
+        )] if enable_eval else []),
         summarization_tool_middleware,
         ExecuteToolDescriptionRewriteMiddleware(),
     ]

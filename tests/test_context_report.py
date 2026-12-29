@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
+from deepagents.backends import LocalShellBackend
 from langchain_core.messages import HumanMessage
 from textual.app import App, ComposeResult
 from textual.color import Color
@@ -97,6 +98,13 @@ def populated_report():
 
 
 class ContextReportTests(unittest.TestCase):
+    def test_skills_instructions_reflect_backend_execution_support(self) -> None:
+        self.assertIn("does not support execution", format_skills_prompt([], ["/skills"]))
+        with tempfile.TemporaryDirectory() as directory:
+            backend = LocalShellBackend(root_dir=directory, inherit_env=False)
+            prompt = format_skills_prompt([], ["/skills"], backend=backend)
+            self.assertIn("read or execute scripts", prompt)
+
     def test_capture_middleware_observes_effective_request_without_changing_it(self) -> None:
         calls: list[dict[str, object]] = []
         request = SimpleNamespace(

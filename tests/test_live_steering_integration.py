@@ -229,9 +229,9 @@ class LiveSteeringIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     release.set()
 
-                await wait_until(lambda: panel.active and getattr(app.focused, "id", "") == "prompt-choice-0")
+                await wait_until(lambda: panel.active and panel.has_focus)
                 self.assertTrue(app.core_session.can_steer())
-                self.assertFalse(prompt.disabled)
+                self.assertTrue(prompt.disabled)
                 self.assertEqual(prompt.value, "Steer afte")
                 self.assertFalse(target.exists())
 
@@ -241,21 +241,25 @@ class LiveSteeringIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(prompt.disabled)
                     self.assertEqual(prompt.value, "Steer afte")
                     await pilot.press("escape")
-                    await wait_until(lambda: panel.active and getattr(app.focused, "id", "") == "prompt-choice-0")
-                    self.assertFalse(prompt.disabled)
+                    await wait_until(lambda: panel.active and panel.has_focus)
+                    self.assertTrue(prompt.disabled)
 
                 await pilot.click("#prompt")
-                self.assertTrue(prompt.has_focus)
-                await pilot.press("end", "r", "enter")
+                self.assertFalse(prompt.has_focus)
+                await pilot.press("x", "enter")
+                self.assertEqual(prompt.value, "Steer afte")
+                self.assertFalse(chat.query(".steering"))
+                # The UI lock does not change programmatic steering or receipt handling.
+                self.assertTrue(app.core_session.steer("Steer after"))
+                await pilot.pause()
                 receipt = chat.query_one(".steering", Static)
                 self.assertIn("Steer after", renderable_plain(receipt))
                 self.assertIn("pending", str(receipt.border_title))
-                self.assertEqual(prompt.value, "")
-                self.assertTrue(prompt.has_focus)
+                self.assertEqual(prompt.value, "Steer afte")
+                self.assertTrue(prompt.disabled)
                 self.assertTrue(panel.active)
                 self.assertEqual(len(requests), 1)
                 self.assertFalse(target.exists())
-                prompt.value = "  Keep this unsent draft.  "
 
                 if decision == "cancel":
                     await pilot.press("alt+q")
@@ -272,7 +276,7 @@ class LiveSteeringIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(app.core_session.can_steer())
                 self.assertTrue(prompt.has_focus)
                 self.assertFalse(prompt.running)
-                self.assertEqual(prompt.value, "  Keep this unsent draft.  ")
+                self.assertEqual(prompt.value, "Steer afte")
                 self.assertIs(chat.query_one(".steering", Static), receipt)
                 status = "cancelled" if decision == "cancel" else "incorporated"
                 self.assertIn(status, str(receipt.border_title))

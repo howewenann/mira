@@ -17,7 +17,6 @@ from typing import Any, Literal
 from langchain.agents.middleware.types import AgentMiddleware, TracePolicy, omit_payload
 from langchain_core.runnables.config import RunnableConfig, ensure_config
 from langgraph._internal._runnable import (
-    ASYNCIO_ACCEPTS_CONTEXT,
     RunnableCallable,
     RunnableSeq,
     set_config_context,
@@ -67,14 +66,11 @@ class _NonTracingMiddlewareNodeSeq(RunnableSeq):
         config = ensure_config() if config is None else config
         for index, step in enumerate(self.steps):
             if index == 0:
-                if ASYNCIO_ACCEPTS_CONTEXT:
-                    with set_config_context(config) as context:
-                        input = await asyncio.create_task(
-                            step.ainvoke(input, config, **kwargs),
-                            context=context,
-                        )
-                else:
-                    input = await step.ainvoke(input, config, **kwargs)
+                with set_config_context(config) as context:
+                    input = await asyncio.create_task(
+                        step.ainvoke(input, config, **kwargs),
+                        context=context,
+                    )
             else:
                 input = await step.ainvoke(input, config)
         return input

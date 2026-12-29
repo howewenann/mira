@@ -14,7 +14,7 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
 import aiosqlite
 from langchain_core.messages import AIMessage
@@ -194,7 +194,7 @@ class FakeStore:
         return None
 
     def session_paths(self):
-        return list(dict.fromkeys(str(record["id"]) for record in self.saves))
+        return list(dict.fromkeys(Path(record["id"]) for record in self.saves))
 
     def read(self, path):
         return deepcopy(next(record for record in reversed(self.saves) if record["id"] == str(path)))
@@ -687,6 +687,442 @@ def mcp_activity_snapshot(
 
 
 class TextualAppTests(unittest.IsolatedAsyncioTestCase):
+    async def test_task_board_disclosure_live_and_replay(self):
+        app = make_app()
+        rows = [dict(id=str(i), subject=f"Build [api] {i}", owner="QA" if i != 3 else None,
+                     status=status, unresolvedBlockers=["2"] if i == 4 else [])
+                for i, status in enumerate(("completed", "in_progress", "pending", "pending"), 1)]
+        event = dict(id=1, type="info", text="Task board · 1 of 4 complete", created_at="2026-12-20T00:00:00Z",
+                     metadata=dict(team_member_id="Lead", team_board=rows))
+        async with app.run_test(size=(110, 36)) as pilot:
+            chat = app.query_one("#chat-log", ChatLog)
+            await pilot.pause()
+            chat.clear_log()
+            chat.team_notice(event, "owner")
+            chat.team_notice(event, "owner")
+            for replay in (False, True):
+                if replay:
+                    chat.clear_log()
+                    chat.restore_session({"id": "owner", "events": [event]})
+                await pilot.pause()
+                disclosure, = chat.query(".tool-args-collapsible")
+                self.assertTrue(disclosure.collapsed)
+                self.assertEqual(disclosure.border_title, "info")
+                title = disclosure.query_one("CollapsibleTitle")
+                for collapsed in (True, False):
+                    await pilot.hover("#prompt")
+                    await pilot.pause()
+                    before = title.region
+                    await pilot.hover(title)
+                    await pilot.pause()
+                    self.assertEqual(title.region, before)
+                    self.assertIn(title.collapsed_symbol if collapsed else title.expanded_symbol, title.render().plain)
+                    if collapsed:
+                        if replay:
+                            title.focus()
+                            await pilot.press("enter")
+                        else:
+                            await pilot.click(title)
+                        await pilot.pause()
+                self.assertFalse(disclosure.collapsed)
+                board = disclosure.query_one(".team-task-board")
+                self.assertEqual(board.region.y, title.region.bottom + 1)
+                for label in ("Build [api] 1", "QA", "Unassigned", "Done", "In progress", "Pending", "Blocked"):
+                    self.assertIn(label, renderable_plain(board))
+            await pilot.resize_terminal(55, 36)
+            await pilot.pause()
+            self.assertLessEqual(board.region.right, chat.region.right)
+
+    async def test_team_reply_navigation_and_recruitment_disclosure(self):
+        app = make_app()
+        async with app.run_test(size=(100, 34)) as pilot:
+            chat = app.query_one("#chat-log", ChatLog)
+            stamp = "2026-12-20T00:00:00+00:00"
+            notice = dict(id=1, text="Lead recruited Cat", created_at=stamp,
+                          metadata=dict(team_member_id="cat", team_assignment="Argue for cats."))
+            chat.team_notice(notice, "owner")
+            chat.team_notice(notice, "owner")
+            await pilot.pause()
+            disclosure, = chat.query(".tool-args-collapsible")
+            self.assertTrue(disclosure.has_class("message", "info"))
+            self.assertEqual(disclosure.border_title, "info")
+            self.assertTrue(disclosure.border_subtitle)
+            self.assertEqual(disclosure.styles.border_top[0], "solid")
+            self.assertIsNone(disclosure.tooltip)
+            title = disclosure.query_one("CollapsibleTitle")
+            for collapsed in (True, False):
+                self.assertEqual(disclosure.collapsed, collapsed)
+                before = title.region
+                await pilot.hover(title)
+                await pilot.pause()
+                self.assertEqual(title.region, before)
+                glyph = title.collapsed_symbol if collapsed else title.expanded_symbol
+                self.assertIn(glyph, title.render().plain)
+                await pilot.click(title)
+                await pilot.pause()
+                await pilot.hover("#prompt")
+            entry = dict(sender="Cat", sender_key="cat", sender_index=0, recipient="Dog",
+                         created_at=stamp, state="presented")
+            for i in range(8):
+                chat.team_message(dict(entry, id=str(i), content="Cats lead. " * 10))
+            chat.team_message(dict(entry, id="reply", sender="Dog", recipient="Cat",
+                                   content="Dogs collaborate.", reply_to="0"))
+            # ChatLog applies its tail scroll on the refresh after content layout.
+            await pilot.pause()
+            await pilot.pause()
+            link = chat.query_one(".team-reply-preview")
+            self.assertEqual(link.region.height, 1)
+            self.assertGreater(chat.scroll_y, 0)
+            await pilot.click(link)
+            await pilot.pause()
+            source = chat._team_bubbles["0"]
+            self.assertTrue(source.has_class("reply-source"))
+            self.assertFalse(chat.follow_tail)
+            self.assertTrue(source.region.overlaps(chat.region))
+            source.remove_class("reply-source")
+            link.focus()
+            await pilot.press("enter")
+            self.assertTrue(source.has_class("reply-source"))
+
+    async def test_team_inspector_mail_follows_its_delayed_send_tool_on_replay(self):
+        from ui.textual.widgets.team import TEAM_PALETTE
+
+        app = make_app()
+        async with app.run_test() as pilot:
+            log = app.query_one("#inspector-log", ChatLog)
+            log.inspector_sender = "Dog"
+            log.inspector_color = TEAM_PALETTE[0]
+            events = [
+                dict(type="reasoning", text="Check", created_at="01"),
+                dict(type="tool_call", name="team_message", args={"recipient": "Cat", "message": "Question"},
+                     call_id="call", created_at="03"),
+                dict(type="tool_result", name="team_message", output="accepted", call_id="call", created_at="04"),
+                dict(type="assistant", text="Done", created_at="05"),
+            ]
+            mail = dict(id="reply", sender="Cat", kind="message", content="Answer",
+                        created_at="02", after_call=("dog", "call"))
+            missing = dict(mail, id="interrupted", after_call=("dog", "missing"))
+            log.restore_session({"events": [dict(e, id=i, turn_id="dog") for i, e in enumerate(events, 1)]},
+                                team_board=(missing, mail))
+            await pilot.pause()
+            self.assertEqual(log.query_one(".assistant").styles.border_top[1].hex, TEAM_PALETTE[0])
+            turn = log.query_one(ActivityTurn)
+            self.assertFalse(turn.summary.display)
+            self.assertTrue(turn.expanded)
+            thinking, tool = turn.query(ActivityDetail)
+            self.assertIsInstance(tool.source, ToolBubble)
+            self.assertTrue(thinking.collapsed and tool.collapsed)
+            self.assertTrue(tool.group.display)
+            children = list(turn.body.children)
+            self.assertLess(children.index(log._team_bubbles["interrupted"]), children.index(tool.group))
+            self.assertLess(children.index(tool.group), children.index(log._team_bubbles["reply"]))
+            self.assertTrue(log._team_bubbles["reply"].display)
+
+    async def test_team_progress_is_distinct_from_a_final_and_legacy_announcement(self):
+        app = make_app()
+        async with app.run_test() as pilot:
+            chat = app.query_one(ChatLog)
+            entry = dict(sender="Lead", sender_key="Lead", sender_index=None, state="board-only",
+                         recipient="You", created_at="2026-12-20T00:00:00+00:00")
+            chat.team_message(dict(entry, id="a", content="Checking", progress=True))
+            chat.team_message(dict(entry, id="b", content="Verified"))
+            chat.team_message(dict(entry, id="c", content="Old", recipient="everyone"))
+            await pilot.pause()
+            self.assertEqual([renderable_plain(b) for b in chat._team_bubbles.values()],
+                             ["Progress — Checking", "Verified", "@everyone Old"])
+            chat.update_team_delivery(dict(entry, id="a", content="Checking"))
+            self.assertEqual(renderable_plain(chat._team_bubbles["a"]), "Checking")
+
+    async def test_team_report_is_an_ordinary_directed_message(self):
+        app = make_app()
+        async with app.run_test() as pilot:
+            chat = app.query_one(ChatLog)
+            entry = dict(id="report", sender="Ada", sender_key="ada", sender_index=0,
+                         recipient="Lead", content="Completed #1 Review\nAll checks passed.",
+                         state="presented", created_at="2026-12-20T00:00:00+00:00")
+            chat.team_message(entry)
+            await pilot.pause()
+            report = chat._team_bubbles["report"]
+            self.assertTrue(report.display)
+            self.assertEqual(renderable_plain(report), "@Lead " + entry["content"])
+
+    async def test_teammate_compaction_stops_animating_after_interruption(self):
+        app = make_app()
+        async with app.run_test():
+            inspector = app.query_one(Inspector)
+            log = inspector.query_one("#inspector-log", ChatLog)
+            with patch.object(type(inspector), "teammate", new_callable=PropertyMock,
+                              return_value=SimpleNamespace(status="running")):
+                log.compaction_started()
+                block = log._compaction_block
+                first = renderable_plain(block)
+                inspector.tick()
+                self.assertNotEqual(renderable_plain(block), first)
+                log.compaction_finished(success=False)
+                inspector.tick()
+                self.assertEqual(renderable_plain(block), "context compaction interrupted")
+
+    async def test_team_lead_inspector_routes_public_mail(self):
+        app = make_app()
+        async with app.run_test():
+            owner = app.core_session
+            prompt = PromptBox()
+            prompt.value = "Inspector instruction"
+            submission = SimpleNamespace(value=prompt.value, prompt=prompt)
+            with (patch.object(type(owner), "team_enabled", new_callable=PropertyMock, return_value=True),
+                  patch.object(owner, "route_team_prompt", return_value=(True, None)) as route):
+                app.team_ui.submit_lead(owner, submission)
+                route.assert_called_once_with("Inspector instruction", recipient="Lead", default_lead=True)
+                self.assertEqual(prompt.value, "")
+
+    async def test_unsettled_team_requires_explicit_force_disband(self) -> None:
+        app = make_app()
+        async with app.run_test(size=(124, 45)):
+            session = app.core_session
+            with (
+                patch.object(type(session), "team_enabled", new_callable=PropertyMock, return_value=True),
+                patch.object(session, "team_disband_needs_confirmation", return_value=True),
+                patch.object(app, "foreground_interrupt", new=lambda show: show()),
+                patch.object(app, "_prompt_choice", new=AsyncMock(return_value="c")) as choice,
+                patch.object(session, "disband_team", new=AsyncMock()) as disband,
+            ):
+                await app.team_ui.toggle()
+                self.assertIn("shutdown acknowledgements", choice.call_args.args[1])
+                disband.assert_not_awaited()
+                choice.return_value = "d"
+                await app.team_ui.toggle()
+                disband.assert_awaited_once_with(confirmed=True)
+
+    async def test_empty_team_panel_keeps_hover_feedback_on_enable_button_only(self) -> None:
+        from ui.textual.widgets.team import TeamRoster
+
+        app = make_app()
+        async with app.run_test(size=(124, 40)) as pilot:
+            await pilot.click("#rail-team")
+            roster = app.query_one(TeamRoster)
+            roster.reconcile(())
+            await pilot.pause()
+            row = roster.query_one(".team-empty")
+            button = row.query_one(Button)
+            self.assertEqual(button.styles.background.hex, "#14524F")
+            self.assertEqual(button.styles.color.hex, "#E8FFFB")
+            for target in (row.query_one(Static), button):
+                await pilot.hover(target)
+                await pilot.pause()
+                self.assertTrue(row.has_class("-hovered"))
+                self.assertEqual(row.styles.background.a, 0)
+
+    async def test_team_rail_and_roster_keep_fixed_geometry_and_stable_identity_colors(self) -> None:
+        from agent.teams.registry import TeamRegistry
+        from ui.textual.widgets.team import TEAM_PALETTE, TeamRoster
+
+        app = make_app()
+        self.assertTrue({"#D6B35A", "#5BB8B1", "#7CE3DC"}.isdisjoint(TEAM_PALETTE))
+        registry = TeamRegistry(max_teammates=11)
+        members = [registry.reserve(f"LongTeammateNameForTheRoster{i:02}", "Review") for i in range(11)]
+        roster_data = tuple(
+            {"id": member.id, "name": member.name, "status": "idle", "pending": "none",
+             "unread": 12, "recruitment_index": member.recruitment_index}
+            for member in members
+        )
+        async with app.run_test(size=(124, 58)) as pilot:
+            roster = app.query_one(TeamRoster)
+            team_button = app.query_one("#rail-team", Button)
+            files_button = app.query_one("#rail-files", Button)
+            self.assertEqual(team_button.label.plain, "👥")
+            self.assertEqual((team_button.region.x, team_button.region.size), (files_button.region.x, files_button.region.size))
+            self.assertEqual(team_button.region.y, files_button.region.bottom)
+            self.assertEqual(team_button.tooltip, "Team")
+            # Open the real sidebar surface and populate it with the registry projection.
+            app.sidebar_kind = "team"
+            app.history_collapsed = False
+            app._sync_sidebar_visibility()
+            roster.reconcile(roster_data, owner_id="team")
+            app._sync_sidebar_heading()
+            await pilot.pause()
+            first = roster._rows[members[0].id]
+            self.assertEqual(renderable_plain(app.query_one("#team-member-count")), "11 members")
+            self.assertEqual({row.region.height for row in roster._rows.values()}, {5})
+            self.assertEqual({row.content_region.height for row in roster._rows.values()}, {3})
+            self.assertEqual(TEAM_PALETTE[:2], ("#B7A4E8", "#7FBE72"))
+            self.assertEqual([roster._rows[m.id].label.content.style for m in members],
+                             [*TEAM_PALETTE, TEAM_PALETTE[0]])
+            self.assertEqual({(style, color.hex) for style, color in first.styles.border}, {("solid", "#B7A4E8")})
+            self.assertEqual((renderable_plain(first.execution), renderable_plain(first.health)),
+                             ("Idle", "Ready"))
+
+            sidebar = app.query_one("#session-sidebar")
+            for width in (36, 44):
+                with self.subTest(sidebar_width=width):
+                    app.sidebar_width = width
+                    app._sync_sidebar_visibility()
+                    first.update_member({**roster_data[0], "status": "waiting_for_teammates"})
+                    await pilot.pause()
+                    self.assertEqual(sidebar.region.width, width)
+                    rows = list(roster._rows.values())
+                    self.assertTrue(all(a.region.bottom == b.region.y for a, b in zip(rows, rows[1:])))
+                    self.assertEqual([line.region.height for line in first.children], [1, 1, 1])
+                    field = first.execution.parent.query_one(".team-member-field")
+                    self.assertEqual(field.content_region.width, cell_len("Status"))
+                    self.assertEqual(first.execution.region.x - field.region.right, 1)
+                    self.assertGreaterEqual(first.execution.content_region.width, cell_len("Waiting for teammates"))
+                    self.assertEqual(first.execution.region.right, first.content_region.right)
+                    painted = app.screen._compositor.render_strips()[field.region.y]
+                    self.assertEqual(painted.crop(field.region.x, field.region.right).text, "Status")
+                    self.assertTrue(painted.crop(first.execution.region.x, first.execution.region.right).text
+                                    .endswith("Waiting for teammates"))
+
+            sidebar.styles.width = 36
+            roster.reconcile((*roster_data[1:], {**roster_data[0], "status": "interrupted", "pending": "incomplete"}),
+                             owner_id="team")
+            await pilot.pause()
+            self.assertIs(roster._rows[members[0].id], first)
+            self.assertEqual(first.label.content.style, TEAM_PALETTE[0])
+            self.assertEqual((first.label.region.y, first.unread.region.y, first.execution.region.y,
+                              first.health.region.y), tuple(first.content_region.y + offset for offset in (0, 0, 1, 2)))
+            self.assertEqual(first.unread.region.right, first.content_region.right)
+            self.assertEqual(first.execution.region.right, first.content_region.right)
+            self.assertEqual(first.health.region.right, first.content_region.right)
+            self.assertIn("12 unread", renderable_plain(first.unread))
+            self.assertEqual((renderable_plain(first.execution), renderable_plain(first.health)),
+                             ("Interrupted", "Recovery pending"))
+            roster.focus()
+            await pilot.press("down")
+            self.assertIs(roster.highlighted_child, first)
+            for _ in members[1:]:
+                await pilot.press("down")
+            self.assertIs(roster.highlighted_child, roster._rows[members[-1].id])
+            await wait_until(lambda: roster.scroll_y > 0)
+
+    async def test_roster_selection_preserves_focus_feedback_and_opens_lead_inspector(self) -> None:
+        from mira.teams import LEAD
+        from mira.teams import TeammateInspection
+        from ui.textual.widgets.inspector import Inspector
+        from ui.textual.widgets.team import TeamRoster
+
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        app = make_app(workspace=Path(directory))
+        async with app.run_test(size=(132, 37)) as pilot:
+            session = app.core_session
+            roster = app.query_one(TeamRoster)
+            workspace = app.query_one(Workspace)
+            inspector = app.query_one(Inspector)
+            roster.reconcile((
+                {"id": LEAD, "name": "Lead", "status": "idle", "pending": "none", "unread": 0},
+                {"id": "advocate", "name": "Advocate", "status": "idle", "pending": "none", "unread": 0,
+                 "recruitment_index": 0},
+            ), owner_id=session.id)
+            await pilot.click("#rail-team")
+            lead, advocate = (roster._rows[member_id] for member_id in (LEAD, "advocate"))
+
+            def cell_background(x, y):
+                strip = app.screen._compositor.render_strips()[y].crop(x, x + 1)
+                segment, = strip
+                return segment.style.bgcolor
+
+            await pilot.pause()
+            panel_cell = roster.region.x, roster.region.bottom - 2
+            normal_background = cell_background(*panel_cell)
+            view = TeammateInspection(
+                main_id=session.id, member_id="advocate", session_id="peer-session", name="Advocate",
+                status="idle", run_id=None, turn_id=None, stoppable=False, steerable=False, recovery="none",
+                pending=None, transcript={}, stream_event_id=0, drafts=(),
+            )
+
+            def open_advocate(member_id):
+                self.assertEqual(member_id, "advocate")
+                self.assertTrue(roster.has_focus)
+                self.assertIs(roster.highlighted_child, advocate)
+                self.assertEqual(cell_background(*panel_cell), normal_background)
+                self.assertNotEqual(cell_background(advocate.content_region.right - 1, advocate.label.region.y),
+                                    cell_background(lead.content_region.right - 1, lead.label.region.y))
+                return view
+
+            with patch.object(session, "teammate_inspection", side_effect=open_advocate) as inspect:
+                await pilot.click(advocate.label)
+                await wait_until(lambda: workspace.active["main"] == "inspector" and inspector.focus_target.has_focus)
+                inspector_view = workspace.views["inspector"]
+                await pilot.click(lead.label)
+                await wait_until(lambda: inspector.team_view.lead and inspector.focus_target.has_focus)
+                self.assertEqual(workspace.active["main"], "inspector")
+                self.assertIs(inspector.transcript, app.team_ui.lead.transcript)
+                self.assertIsNone(inspector.teammate)
+                inspector.transcript.system_message("Retained private transcript")
+                await pilot.pause()
+                private_children = tuple(inspector.transcript.children)
+                roster.focus()
+                await pilot.press("down", "enter")
+                await wait_until(lambda: inspector.teammate is not None and inspector.focus_target.has_focus)
+                self.assertIs(workspace.views["inspector"], inspector_view)
+                roster.focus()
+                await pilot.press("up", "enter")
+                await wait_until(lambda: inspector.team_view.lead)
+                self.assertEqual(tuple(inspector.transcript.children), private_children)
+                self.assertEqual(inspect.call_count, 2)
+
+    async def test_team_ux_keeps_only_the_requested_tooltips_on_workspace_controls(self) -> None:
+        from ui.textual.widgets.team import TeamNotice
+        from ui.textual.widgets.workspace_controls import ActionTab
+
+        app = make_app()
+        async with app.run_test(size=(124, 40)) as pilot:
+            workspace = app.query_one(Workspace)
+            await workspace.open_btw()
+            await workspace.move("btw", "right")
+            await pilot.pause()
+            for selector in ("#history-collapse", "#main-scroll-left", "#main-scroll-right",
+                             "#right-scroll-left", "#right-scroll-right", "#side-divider", "#right-divider",
+                             "#btw-resize-handle", "#model-trigger-btw"):
+                with self.subTest(selector=selector):
+                    self.assertIsNone(app.query_one(selector).tooltip)
+            for tab in workspace.query(ActionTab):
+                self.assertIsNone(tab.tooltip)
+            self.assertIsNone(TeamNotice("owner", "member").tooltip)
+            chat = app.query_one("#chat-log", ChatLog)
+            chat.begin_turn("resumed", historical=True)
+            chat.begin_turn("resumed")
+            self.assertIsNone(chat._activity_turn.summary.tooltip)
+            chat.finish_turn()
+            prompt = app.query_one("#prompt", PromptBox)
+            prompt.set_running(True)
+            self.assertIsNone(prompt.tooltip)
+            self.assertEqual(prompt.placeholder, "Enter to steer · Shift+Enter for newline · Alt+Q to stop")
+            for selector, tooltip in (
+                ("#new-chat", "New Chat"), ("#rail-chat", "Chat History"), ("#rail-files", "File Explorer"),
+                ("#rail-team", "Team"), ("#main-overflow", "All tabs"), ("#right-overflow", "All tabs"),
+            ):
+                self.assertEqual(app.query_one(selector).tooltip, tooltip)
+            self.assertTrue(app.query_one("#model-trigger-main").tooltip.startswith("Select model: "))
+
+    async def test_team_coordination_prefixes_do_not_flash_during_streaming(self) -> None:
+        app = make_app()
+        async with app.run_test() as pilot:
+            session = app.core_session
+            emitter = FrontendEmitter(app.application.frontend, session_id=session.id, turn_id="team-turn")
+            recorder = SessionRecorder(session.record, session.store, "action", team_coordination=True)
+            stream = SessionEventEmitter(emitter, recorder)
+            chat = app.query_one(ChatLog)
+            stream.text_delta("WAI")
+            await pilot.pause()
+            self.assertFalse(chat.query(".assistant"))
+            stream.text_delta("TING")
+            stream.model_stream_finished()
+            await pilot.pause()
+            self.assertFalse(chat.query(".assistant"))
+            self.assertEqual(session.record["events"][-1]["text"], "WAITING")
+            stream.text_delta("NO_")
+            stream.text_delta("UPDATE")
+            await pilot.pause()
+            self.assertFalse(chat.query(".assistant"))
+            stream.text_delta(" means there are no changes.")
+            stream.model_stream_finished()
+            stream.text_delta("Current status is ")
+            stream.text_delta("WAITING")
+            stream.model_stream_finished()
+            await pilot.pause()
+            self.assertEqual([renderable_plain(bubble) for bubble in chat.query(".assistant")],
+                             ["NO_UPDATE means there are no changes.", "Current status is WAITING"])
+
     async def test_withdraw_all_main_steering_during_tool_approval(self) -> None:
         from langchain_core.messages import ToolMessage
 
@@ -716,6 +1152,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("enter")
                 await wait_until(lambda: panel.active, timeout=8)
                 session = app.core_session
+                self.assertTrue(prompt.disabled)
                 ids = [session.steer(text) for text in ("withdraw first", "withdraw second")]
                 await pilot.pause()
                 receipts = list(chat.query(".steering"))
@@ -729,6 +1166,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                     chat.scroll_to_widget(receipt, animate=False, immediate=True)
                     await pilot.pause()
                     self.assertEqual(str(button.label), "\u00d7")
+                    self.assertIsNone(button.tooltip)
                     self.assertTrue(button.display)
                     self.assertEqual(button.region.y, receipt.content_region.y)
                     self.assertEqual(button.region.right, receipt.content_region.right)
@@ -1269,7 +1707,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             for viewport in (chat, inspector.query_one(ChatLog)):
                 with self.subTest(viewport=viewport.id):
                     if viewport is not chat:
-                        await app._open_inspector_tab(viewport)
+                        await app._open_inspector_tab(inspector)
                     turn = viewport.query_one(ActivityTurn)
                     turn.summary.action_toggle()
                     await pilot.pause()
@@ -1342,7 +1780,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             for log in (chat, inspector.query_one(ChatLog)):
                 with self.subTest(viewport=log.id):
                     if log is not chat:
-                        await app._open_inspector_tab(log)
+                        await app._open_inspector_tab(inspector)
                     log.begin_turn("live-toggle")
                     log.reasoning_delta("Streaming thought\n" * 40)
                     # The selected activity must stay above the conversation tail.
@@ -1421,7 +1859,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                         inspector._inspection = lambda _: inspection
                         inspector.open(inspection.id)
                         log = inspector.query_one(ChatLog)
-                        await app._open_inspector_tab(log)
+                        await app._open_inspector_tab(inspector)
                     log.begin_turn("tokens")
                     for index in range(12):
                         log.system_message(f"Earlier conversation entry {index}")
@@ -2964,6 +3402,20 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             prompt.value = "Compare @rec"
             await wait_until(lambda: backend.walks == 2)
 
+    async def test_windows_file_completion_in_chat_and_after_a_team_address(self) -> None:
+        app = AutocompleteTestApp(FakeAutocompleteBackend(["src/view.js"]))
+        async with app.run_test() as pilot:
+            prompt = app.query_one(PromptBox)
+            completion = app.query_one(AutocompleteInput)
+            for prefix in ("Review ", "@Ada "):
+                if prefix.startswith("@"):
+                    completion.set_team_members(("Lead", "Ada"))
+                prompt.value = prefix + r"@src\vi"
+                await wait_until(lambda: any(item.kind == "file" for item in completion.items))
+                await pilot.press("enter")
+                self.assertEqual(prompt.value, prefix + "@src/view.js")
+                self.assertFalse(app.submissions)
+
     async def test_file_enter_quotes_spaces_and_multiple_mentions_replace_at_cursor(self) -> None:
         backend = FakeAutocompleteBackend(
             ["docs/design notes.md", "src/auth.py", "tests/test_auth.py"]
@@ -3179,9 +3631,9 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             }
         )
 
-        self.assertEqual(label.count("\n"), 2)
+        self.assertEqual(label.count("\n"), 3)
         self.assertIn("tell me a 1000 word story", label)
-        self.assertIn("Jun 03 09:15", label)
+        self.assertIn("03 Jun 2026 09:15", label)
         self.assertNotIn("turn", label.lower())
         self.assertLessEqual(max(len(line) for line in label.splitlines()[:-1]), 34)
 
@@ -3190,14 +3642,15 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
 
         created = "2025-06-03T09:15:00-07:00"
         updated = "2026-10-04T18:30:00+00:00"
-        expected = datetime.fromisoformat(created).astimezone().strftime("%b %d %H:%M")
-        self.assertEqual(session_label({"created_at": created, "updated_at": updated}).splitlines()[-1], expected)
+        expected = datetime.fromisoformat(created).astimezone().strftime("%d %b %Y %H:%M")
+        latest = datetime.fromisoformat(updated).astimezone().strftime("%d %b %Y %H:%M")
+        lines = session_label({"created_at": created, "updated_at": updated}).splitlines()
+        self.assertEqual(lines[-2:], [expected, f"↳ {latest}"])
         for invalid in (None, "", "invalid", 123):
             with self.subTest(created_at=invalid):
                 record = {"created_at": invalid, "updated_at": updated}
-                self.assertEqual(session_label(record).splitlines()[-1],
-                                 datetime.fromisoformat(updated).astimezone().strftime("%b %d %H:%M"))
-        self.assertEqual(session_label({}).splitlines()[-1], "unknown time")
+                self.assertEqual(session_label(record).splitlines()[-2], latest)
+        self.assertEqual(session_label({}).splitlines()[-1], "↳ unknown time")
 
     async def test_history_activity_reorders_rows_without_changing_creation_time_or_rename_time(self) -> None:
         records = [
@@ -3208,11 +3661,13 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
         app = make_app()
         async with app.run_test(size=(110, 40)) as pilot:
             history = app.query_one(SessionHistory)
+            records[0]["team_session"] = True
             history.refresh_sessions(records, current_id="current")
             await pilot.pause()
+            self.assertEqual(renderable_plain(history.query_one(".session-team")), "[T]")
             self.assertEqual([row.session_id for row in history.query(SessionItem)], ["pinned", "newer", "current"])
             row = next(row for row in history.query(SessionItem) if row.session_id == "current")
-            before = renderable_plain(row.query_one(".session-label", Static)).splitlines()[-1]
+            before = renderable_plain(row.query_one(".session-label", Static)).splitlines()[-2]
 
             records[0]["updated_at"] = "2026-11-30T12:00:00+00:00"
             records[0]["events"] = [{"type": "user", "text": "latest activity"}]
@@ -3223,10 +3678,10 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             row = next(row for row in history.query(SessionItem) if row.session_id == "current")
             label = renderable_plain(row.query_one(".session-label", Static))
             self.assertIn("latest activity", label)
-            self.assertEqual(label.splitlines()[-1], before)
+            self.assertEqual(label.splitlines()[-2], before)
             row.begin_rename()
             await pilot.pause()
-            self.assertEqual(renderable_plain(row.query_one(".session-rename-timestamp", Static)), before)
+            self.assertEqual(renderable_plain(row.query_one(".session-rename-timestamp", Static)).splitlines()[0], before)
             self.assertEqual(records, expected_records)
 
             legacy = {"id": "legacy", "created_at": "invalid", "updated_at": records[0]["updated_at"]}
@@ -3237,7 +3692,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(renderable_plain(row.query_one(".session-label", Static)).splitlines()[-1], expected)
             row.begin_rename()
             await pilot.pause()
-            self.assertEqual(renderable_plain(row.query_one(".session-rename-timestamp", Static)), expected)
+            self.assertEqual(renderable_plain(row.query_one(".session-rename-timestamp", Static)).splitlines()[-1], expected)
 
     def test_history_styles_keep_original_sidebar_and_add_only_compact_controls(self) -> None:
         styles = Path("ui/textual/styles/mira.tcss").read_text(encoding="utf-8")
@@ -3559,15 +4014,39 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(sidebar.display)
             self.assertEqual(sidebar.region.width, 42)
             header = sidebar.query_one("#session-sidebar-header")
-            self.assertEqual([child.id for child in header.children], ["session-sidebar-title", "history-collapse"])
+            self.assertEqual([child.id for child in header.children if child.display],
+                             ["session-sidebar-title", "history-collapse"])
             self.assertFalse(list(sidebar.query("#new-chat")))
-            app.query_one("#history-collapse", Button).press()
+            collapse = header.query_one("#history-collapse", Button)
+            count = header.query_one("#team-member-count", Static)
+            for width in (36, 44):
+                app.sidebar_width = width
+                app._sync_sidebar_visibility()
+                await pilot.pause()
+                header_region = header.region
+                padding = header.styles.padding
+                for rail_id in ("rail-team", "rail-files", "rail-chat"):
+                    with self.subTest(sidebar_width=width, rail=rail_id):
+                        await pilot.click(f"#{rail_id}")
+                        await pilot.pause()
+                        self.assertEqual(sidebar.region.width, width)
+                        self.assertEqual(sidebar.region.right - collapse.region.right, 2)
+                        self.assertEqual(collapse.region.y - sidebar.region.y, 1)
+                        self.assertEqual((collapse.region.width, collapse.region.height), (3, 1))
+                        self.assertEqual(header.region, header_region)
+                        self.assertEqual(header.styles.padding, padding)
+                        self.assertEqual(count.display, rail_id == "rail-team")
+                        if count.display:
+                            self.assertEqual(count.region.right + 1, collapse.region.x)
+                            self.assertEqual(count.region.y, collapse.region.y)
+                            self.assertEqual(count.styles.content_align_horizontal, "right")
+            collapse.press()
             await pilot.pause()
             self.assertTrue(app.history_collapsed)
             self.assertFalse(sidebar.display)
             self.assertTrue(rail.display)
             self.assertTrue(app.query_one(PromptBox).has_focus)
-    async def test_session_row_actions_keep_three_line_geometry_and_do_not_switch(self) -> None:
+    async def test_session_row_actions_keep_four_line_geometry_and_do_not_switch(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             store = SessionStore(root / "sessions")
@@ -3618,7 +4097,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(item.region.x, sessions.content_region.x)
                 self.assertEqual(item.region.right, sessions.scrollable_content_region.right)
                 self.assertEqual(content_switcher.region.width, label.region.width)
-                self.assertEqual(content_switcher.region.height, 3)
+                self.assertEqual(content_switcher.region.height, 4)
                 self.assertEqual(label.region.width, item.content_region.width - 5)
                 self.assertEqual(actions.region.width, 3)
                 self.assertEqual(actions.region.x - label.region.right, 2)
@@ -3646,15 +4125,15 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(active_pin.render_line(0).text, "[!]")
                 self.assertEqual(active_menu.render_line(0).text, "...")
                 active_lines = [
-                    active_label.render_line(row).text.rstrip() for row in range(3)
+                    active_label.render_line(row).text.rstrip() for row in range(4)
                 ]
                 self.assertEqual(
                     active_lines,
                     session_label(current, width=active_label.region.width, pad_preview=True).splitlines(),
                 )
                 lines = renderable_plain(label).splitlines()
-                self.assertEqual(len(lines), 3)
-                self.assertEqual(lines[2], session_label(other).splitlines()[-1])
+                self.assertEqual(len(lines), 4)
+                self.assertEqual(lines[2:], session_label(other).splitlines()[-2:])
                 self.assertTrue(all(len(line) <= label.region.width for line in lines[:2]))
                 self.assertEqual(pin.label.plain, "[!]")
                 self.assertEqual(menu.label.plain, "...")
@@ -6236,6 +6715,28 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             text = renderable_plain(app.query_one(ChatLog).children[-1])
             self.assertEqual(text, "## Summary\n\nThe eval tool passed.")
 
+    async def test_compaction_after_tools_animates_and_handles_interruption(self):
+        from tests.test_native_transcript import begin, read
+
+        app = make_app()
+        async with app.run_test(size=(100, 30)) as pilot:
+            frontend = begin(app)
+            for index in range(12):
+                read(frontend, index=index)
+            emitter = FrontendEmitter(frontend, session_id=app.core_session.id, turn_id="outer")
+            emitter.compaction_started()
+            await pilot.pause()
+            chat = app.query_one("#chat-log", ChatLog)
+            block = chat._compaction_block
+            await wait_until(lambda: chat.region.overlaps(block.region))
+            first = renderable_plain(block)
+            self.assertIn("compacting context...", first)
+            await wait_until(lambda: renderable_plain(block) != first)
+            emitter.compaction_finished(success=False)
+            await pilot.pause()
+            self.assertEqual(renderable_plain(block), "context compaction interrupted")
+            self.assertIsNone(chat._compaction_block)
+
     async def test_compaction_status_renders_and_completes(self) -> None:
         """Context compaction status should render and then mark completion."""
         app = make_app()
@@ -7682,6 +8183,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(entry.usage, output)
                     self.assertIn(entry.description, output)
                 self.assertIn("/continue", output)
+                self.assertIn("/recover", output)
                 self.assertIn("/quit", output)
                 self.assertNotIn("/workflow-demo", output)
                 app._run_turn.assert_not_awaited()
@@ -7699,9 +8201,9 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 await app._recover_open_session()
                 await pilot.pause()
                 output = "\n".join(renderable_plain(child) for child in app.query_one(ChatLog).children)
-                self.assertIn("External side effects may already have occurred", output)
-                self.assertIn("Resolve the underlying issue", output)
-                self.assertIn("type /continue", output)
+                self.assertIn("The previous tool operation may have already made changes.", output)
+                self.assertIn("/recover — Abandon unfinished execution without replaying tools.", output)
+                self.assertIn("/continue — Resume execution. Interrupted operations may be repeated.", output)
                 resume.assert_not_awaited()
                 continuation.assert_not_awaited()
                 prompt = app.query_one(PromptBox)
@@ -8002,9 +8504,9 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             await app.submit_prompt(PromptBox.Submitted(prompt, "/session"))
             await pilot.pause()
 
-            system_blocks = [child for child in app.query_one(ChatLog).children if "system" in child.classes]
-            self.assertEqual(len(system_blocks), 1)
-            output = renderable_plain(system_blocks[0])
+            status = [child for child in app.query_one(ChatLog).children if "info" in child.classes]
+            self.assertEqual(len(status), 1)
+            output = renderable_plain(status[0])
             self.assertIn("session: thread-1", output)
             self.assertIn("mode: action", output)
             self.assertIn("turns: 0", output)
@@ -8667,7 +9169,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_settings_is_suspended_for_every_interactive_interrupt(self) -> None:
         """Core questions, approvals, MCP interactions, and reviews share ownership."""
-        app = make_app()
+        app = make_app(workspace=Path(self.enterContext(tempfile.TemporaryDirectory())))
         approval = {
             "action_requests": [
                 {"name": "write_file", "args": {"file_path": "x", "content": "y"}}
@@ -8750,7 +9252,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(focused.has_focus)
 
     async def test_foreground_interrupt_restores_settings_after_cancel_and_error(self) -> None:
-        app = make_app()
+        app = make_app(workspace=Path(self.enterContext(tempfile.TemporaryDirectory())))
 
         async with app.run_test(size=(100, 30)) as pilot:
             app._handle_settings_command()
@@ -8822,14 +9324,19 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
 
             with patch.object(app, "push_screen_wait", side_effect=AssertionError("modal prompt used")):
+                prompt = app.query_one("#prompt", PromptBox)
+                prompt.value = "Unsent draft"
                 task = asyncio.create_task(app.ask_approvals([interrupt]))
                 await pilot.pause()
 
                 panel = app.query_one(PromptPanel)
                 await wait_until(lambda: len(list(panel.query(Button))) == 4)
-                await wait_until(
-                    lambda: len(list(panel.query(Button))) == 4 and list(panel.query(Button))[0].has_focus
-                )
+                await wait_until(lambda: panel.has_focus)
+                await pilot.press("x", "enter")
+                self.assertTrue(panel.active)
+                self.assertEqual(prompt.value, "Unsent draft")
+                await pilot.press("right")
+                await wait_until(lambda: list(panel.query(Button))[0].has_focus)
                 await wait_until(lambda: not panel._reflow_running and len(panel._button_positions) == 4)
                 buttons = list(panel.query(Button))
                 self.assertTrue(panel.display)
@@ -8871,6 +9378,8 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
 
                 self.assertEqual(decisions, [{"type": "reject_once"}])
                 self.assertFalse(panel.display)
+                self.assertFalse(prompt.disabled)
+                self.assertEqual(prompt.value, "Unsent draft")
 
     async def test_approval_prompt_filters_respond_decision(self) -> None:
         """Respond should not be surfaced even if an interrupt advertises it."""
@@ -9915,7 +10424,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("Inbuilt Tools", rendered)
                 self.assertIn("Core Tools (Read-only)", rendered)
                 self.assertIn("Core Tools (Actions)", rendered)
-                self.assertIn("Skill Validation", rendered)
+                self.assertIn("Additional Tools", rendered)
                 self.assertIsNone(app.screen.focused)
                 self.assertFalse(panel.query_one("#settings-close", Button).has_focus)
                 self.assertIn("Execute Environment", rendered)
@@ -9957,7 +10466,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(
                     [renderable_plain(widget) for widget in panel.query(".settings-section.inbuilt")],
-                    ["Core Tools (Read-only)", "Core Tools (Actions)", "Skill Validation"],
+                    ["Core Tools (Read-only)", "Core Tools (Actions)", "Additional Tools"],
                 )
                 self.assertIn("settings-toggle-git-git_protection", buttons)
                 self.assertIn("settings-toggle-system-dynamic_subagents", buttons)
@@ -10501,7 +11010,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 sections = list(detail.query(".settings-access-section"))
                 self.assertEqual(
                     [renderable_plain(item).strip() for item in sections],
-                    ["Core Tools (Read-only)", "Core Tools (Actions)", "Skill Validation", "Custom Tools", "MCP · docs [HTTP]"],
+                    ["Core Tools (Read-only)", "Core Tools (Actions)", "Additional Tools", "Custom Tools", "MCP · docs [HTTP]"],
                 )
                 self.assertEqual(sections[0].styles.margin.top, 0)
                 self.assertEqual(sections[3].styles.margin.top, 1)
@@ -15199,11 +15708,11 @@ def workflow(mira):
         async with app.run_test(size=(100, 30)) as pilot:
             task = asyncio.create_task(app.ask_approvals([interrupt]))
             panel = app.query_one(PromptPanel)
-            await wait_until(lambda: panel.active and str(getattr(app.focused, "id", "")).startswith("prompt-choice"))
+            await wait_until(lambda: panel.active and panel.has_focus)
             await pilot.press("escape")
             await wait_until(lambda: panel.active)
             self.assertFalse(task.done())
-            await wait_until(lambda: str(getattr(app.focused, "id", "")).startswith("prompt-choice"))
+            await wait_until(lambda: panel.has_focus)
             await pilot.press("a")
             self.assertEqual(await asyncio.wait_for(task, timeout=2), [{"type": "allow_once"}])
 
@@ -15218,11 +15727,11 @@ def workflow(mira):
         async with app.run_test(size=(100, 30)) as pilot:
             task = asyncio.create_task(app.ask_approvals([interrupt]))
             panel = app.query_one(PromptPanel)
-            await wait_until(lambda: panel.active and str(getattr(app.focused, "id", "")).startswith("prompt-choice"))
+            await wait_until(lambda: panel.active and panel.has_focus)
             await pilot.press("e")
             await wait_until(lambda: getattr(app.focused, "id", None) == "prompt-panel-editor")
             await pilot.press("escape")
-            await wait_until(lambda: panel.active and str(getattr(app.focused, "id", "")).startswith("prompt-choice"))
+            await wait_until(lambda: panel.active and panel.has_focus)
             self.assertFalse(task.done())
             await pilot.press("r")
             self.assertEqual(await asyncio.wait_for(task, timeout=2), [{"type": "reject_once"}])

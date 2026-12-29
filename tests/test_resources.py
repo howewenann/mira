@@ -85,9 +85,8 @@ class ResourceDiscoveryTests(unittest.TestCase):
                 ("Read-only", ("ls", "read_file", "glob", "grep")),
                 ("Actions", ("write_file", "edit_file", "delete", "execute", "eval", "task")),
             ]))
-            self.assertEqual(groups[1], ("MIRA Tools", [
-                ("alpha", ("first", "second", "third")),
-                ("Skill Validation", ("validate_skill",)), ("Zeta", ("zebra",)),
+            self.assertEqual(groups[1], ("Additional Tools", [
+                ("", ("first", "second", "third", "validate_skill", "zebra")),
             ]))
             self.assertNotIn("first", {tool.name for tool in resources.tools})
             self.assertIn("first", {item["name"] for item in resources.metadata["tools"]})
@@ -195,7 +194,7 @@ class ResourceDiscoveryTests(unittest.TestCase):
             self.assertEqual(resources.skills, ["/mira-defaults/skills"])
             self.assertEqual(
                 {item["name"] for item in resources.metadata["skills"]},
-                {"skill-creator", "workflow-creator", "workflow-exporter"},
+                {"agent-teams", "skill-creator", "workflow-creator", "workflow-exporter"},
             )
             self.assertEqual(
                 resources.memory[:2],
@@ -329,6 +328,24 @@ class ResourceDiscoveryTests(unittest.TestCase):
 
         self.assertEqual(env["CUDA_HOME"], "C:\\CUDA")
         self.assertNotIn("MISSING_LOCAL_VAR", env)
+
+    def test_only_conda_launches_inherit_active_conda_context(self) -> None:
+        active = {"CONDA_PREFIX": "/envs/mira", "CONDA_SHLVL": "2"}
+        host = {**active, "CONDA_PREFIX_1": "/base", "CONDA_TOKEN": "secret"}
+        with patch.dict(os.environ, host, clear=True):
+            for selection in ({"mode": "conda_name", "name": "project"},
+                              {"mode": "conda_prefix", "prefix": "/envs/project"}):
+                env = execute_env(settings={"hitl": {"execute_env": selection}})
+                self.assertEqual(env, {**active, "MIRA_PYTHON": sys.executable})
+            for mode in ("system", "venv"):
+                env = execute_env(settings={"hitl": {"execute_env": {"mode": mode}}})
+                self.assertTrue(active.keys().isdisjoint(env))
+
+    def test_conda_launch_omits_incomplete_activation_context(self) -> None:
+        settings = {"hitl": {"execute_env": {"mode": "conda_name", "name": "project"}}}
+        for host in ({}, {"CONDA_SHLVL": "1"}, {"CONDA_PREFIX": "/envs/mira"}):
+            with patch.dict(os.environ, host, clear=True):
+                self.assertEqual(execute_env(settings=settings), {"MIRA_PYTHON": sys.executable})
 
     def test_execute_env_venv_mode_sets_virtual_env_and_path(self) -> None:
         """Venv mode should prepare PATH from either a venv folder or executable path."""
@@ -529,7 +546,7 @@ description: Project-specific workflow.
             self.assertEqual(resources.skills, ["/mira-defaults/skills"])
             self.assertEqual(
                 {item["name"] for item in resources.metadata["skills"]},
-                {"skill-creator", "workflow-creator", "workflow-exporter"},
+                {"agent-teams", "skill-creator", "workflow-creator", "workflow-exporter"},
             )
             self.assertEqual(resources.subagents, [])
             self.assertEqual(resources.metadata["subagents"][0]["name"], "general-purpose")
@@ -586,6 +603,13 @@ description: Project-specific workflow.
                         "path": "/mira-defaults/tools/regex_grep.py",
                         "source": "default",
                         "replaces": "built-in",
+                    },
+                    {
+                        "name": "pytest",
+                        "path": "/mira-defaults/tools/run_pytest.py",
+                        "group": "Testing",
+                        "source": "default",
+                        "replaces": "",
                     },
                     {
                         "name": "show_goal",
@@ -708,6 +732,7 @@ def project_status() -> str:
                     "prepare_goal",
                     "prepare_plan",
                     "grep",
+                    "pytest",
                     "show_goal",
                     "show_plan",
                     "project_status",
@@ -754,6 +779,13 @@ def project_status() -> str:
                         "path": "/.mira/tools/custom_tools.py",
                         "source": "project",
                         "replaces": "default",
+                    },
+                    {
+                        "name": "pytest",
+                        "path": "/mira-defaults/tools/run_pytest.py",
+                        "group": "Testing",
+                        "source": "default",
+                        "replaces": "",
                     },
                     {
                         "name": "show_goal",

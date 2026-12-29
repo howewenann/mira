@@ -247,10 +247,8 @@ for the runner and factory code paths.
 ## Tools and execution environments
 
 General Settings lists **Core Tools (Read-only)**, **Core Tools (Actions)**,
-and configurable MIRA feature groups such as **Skill Validation**. Feature
-groups and tools sort alphabetically; internal Plan/Goal lifecycle tools are
-not settings options. Access uses the same layout for individual Plan, PTC,
-and Rubric permissions.
+and **Additional Tools**. Additional tools appear in alphabetical order.
+Access uses the same layout for individual Plan, PTC and Rubric permissions.
 
 **Reset to default**, beside Reload runtime, asks for confirmation and resets
 only the active tab. General resets system, tracing, Git preference, execution
@@ -287,6 +285,19 @@ explains the failure. Repair the file and run `/reload`. Ordinary exceptions
 from an enabled workspace tool become model-visible error results; interrupts
 and turn cancellation retain their native control flow.
 
+### Run Python tests
+
+The bundled `pytest` tool runs the selected Python environment's
+`python -m pytest` without enabling shell execution. Ask for a workspace
+directory, test file or node ID such as `tests/test_board.py::test_move`.
+The default path is `tests`. A keyword expression filters tests and
+`stop_on_failure` stops after the first failure. The tool limits the run to
+120 seconds and returns the output tail. Install pytest in the selected
+environment if it is missing.
+
+Review the test code, local plugins and fixtures before approval. They can
+modify files and access host resources. Configure the tool under **Additional Tools**. Approval is required by default.
+
 ### Enable shell execution and understand approval
 
 Enable `execute` in Settings to switch the project backend to a local shell.
@@ -320,7 +331,7 @@ use `[...]`.
 | Plans | `/plan-show` reopens the retained Plan; `/plan-resume` runs an incomplete retained Plan in Act; `/plan-clear` removes it without deleting history. |
 | Goals | `/goal <prompt>` creates an Objective + Success Criteria Goal; `/goal-show`, `/goal-resume` and `/goal-clear` reopen, resume or remove the retained Goal. |
 | Configuration | `/settings` opens General settings; `/models` opens model management; `/reload` rereads configuration/resources and rebuilds agents; `/reload-runtime` also restarts MCP. |
-| Recovery and context | `/continue` explicitly resumes an interrupted operation after reviewing possible repeated side effects; `/compact` summarizes older context now. |
+| Recovery and context | `/continue` resumes an interrupted operation, `/recover` abandons unfinished execution, and `/compact` summarizes older context. |
 | Chat and history | `/new-chat` starts another saved chat; `/clear` clears only the display; `/clear-chat` clears the current saved transcript; `/clear-all-chats` deletes saved chats/compaction archives and leaves the active chat empty. |
 | Local cleanup | `/clear-uploads` deletes the current chat's uploads; `/clear-all-uploads` deletes workspace uploads; `/clear-errors` deletes workspace error reports; `/clear-prompts` clears input history. These and the saved-chat clearing commands ask for confirmation. |
 
@@ -349,9 +360,9 @@ native slash-command language. Use `mira --help` for CLI options, including
 `--listen HOST:PORT`; see the [ACP guide](../protocols/acp/README.md).
 Its existing local/MCP prompt expansion remains
 available. Explicit skill pinning and Workflow slash launching are currently
-Textual capabilities, not one-shot CLI features. Do not pass `-p /continue` to
-retry saved work: reopen it in Textual with `mira --session SESSION_ID`, then
-type `/continue` after reviewing the side effects.
+Textual capabilities, not one-shot CLI features. For checkpoint recovery,
+reopen the saved session in Textual with `mira --session SESSION_ID`, then
+use `/continue` or `/recover`.
 
 ACP stdio and HTTP accept text prompts and protocol mode/configuration requests;
 they do not advertise or dispatch the Textual slash-command catalog. Python API
@@ -422,15 +433,44 @@ mira --resume
 mira --session SESSION_ID
 ```
 
-Pending approval or question interrupts are shown again on reopening. If work
-stopped without a checkpointed answer, resolve the underlying issue and review
-whether an external side effect already happened, then type `/continue` to resume
-the interrupted operation. Opening the session does not retry it automatically. `/compact`
+Pending approval or question interrupts are shown again on reopening. Once the
+execution has stopped, use `/continue` to resume an interrupted operation or
+`/recover` to abandon unfinished work and submit new instructions. Review any
+possible side effects before continuing. Recovery keeps conversation history and
+completed actions. `/compact`
 immediately applies the active DeepAgents summarization policy to older
 context; it does not erase the saved transcript. Use `/context-report` to
 inspect current context pressure. See [sessions](../ARCHITECTURE_DECISIONS.md#sessions-and-persistence),
 [handoff](../ARCHITECTURE_DECISIONS.md#conversation-handoff), and
 [compaction](../ARCHITECTURE_DECISIONS.md#context-management-and-compaction).
+
+### Agent teams preview
+
+In the Textual interface, select **Enable Team mode** in the Team drawer
+or enter `/team`. Use `/team <prompt>` to enable the team and send the prompt
+in one step. With a team already enabled this sends to Lead and keeps the team.
+The bundled `agent-teams` skill describes how to coordinate parallel work.
+Ask Lead to recruit specialists and summarize
+their findings. Recruitment starts the work. Teammates return results to
+Lead automatically. Lead's final answer appears in Chat. Use a shared task
+list when several people need to claim work or track dependencies.
+
+Address @Lead or a teammate by name, or use @everyone for the current roster.
+Directed messages are visible in Chat. Select a pending notice to review the
+request in the agent's Inspector. Answering a question keeps the usual reply
+destination. The board does not automatically copy the question or answer,
+but an agent may refer to your answer in its response. A second /team disbands
+an idle team. Confirm before stopping unfinished work. Public history is retained.
+
+After a teammate stops, open its Inspector to **Continue**, **Restore request**,
+or **Recover** as available. **Recover** abandons only that teammate's unfinished
+execution and keeps the same teammate available for new assignments. Existing
+queued messages and other teammates' requests stay available.
+
+If a failed teammate owns unfinished work, resolve any pending recovery in
+its Inspector. Ask Lead to recruit a replacement, review partial changes and
+transfer the original task ID to the idle replacement. Dependent work remains
+blocked until the replacement completes that task.
 
 ## LangGraph Workflows
 

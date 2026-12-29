@@ -6,6 +6,7 @@ from datetime import datetime
 from textwrap import wrap
 from typing import Any
 
+from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
@@ -50,17 +51,21 @@ class SessionHistory(ListView):
 class SessionPreview(Static):
     """Format the two-line title for this text column's actual width."""
 
-    def __init__(self, record: dict[str, Any]) -> None:
+    def __init__(self, record: dict[str, Any], *, active: bool) -> None:
+        self.timestamp_color = "#aeb8be" if active else "#839198"
         self.record = record
         super().__init__(
-            session_label(record, width=SESSION_ROW_PREVIEW_WIDTH, pad_preview=True),
+            self.preview(SESSION_ROW_PREVIEW_WIDTH),
             id="session-preview", classes="session-label",
         )
 
+    def preview(self, width: int) -> Text:
+        label = Text(session_label(self.record, width=width, pad_preview=True))
+        label.stylize(self.timestamp_color, len(label.plain.rsplit("\n", 2)[0]))
+        return label
+
     def on_resize(self, event: Resize) -> None:
-        self.update(session_label(
-            self.record, width=max(4, event.size.width), pad_preview=True,
-        ))
+        self.update(self.preview(max(4, event.size.width)))
 
 
 class SessionItem(ListItem):
@@ -96,7 +101,7 @@ class SessionItem(ListItem):
         with Horizontal(classes="session-row-layout"):
             with Vertical(classes="session-text-column"):
                 with ContentSwitcher(initial="session-preview", classes="session-content-switcher"):
-                    yield SessionPreview(self.record)
+                    yield SessionPreview(self.record, active=self.has_class("active"))
                     with Vertical(id="session-rename", classes="session-rename-editor"):
                         yield Input(classes="session-rename-input")
                         yield Static("", classes="session-rename-spacer")
@@ -117,6 +122,10 @@ class SessionItem(ListItem):
                 )
                 menu_button.styles.line_pad = 0
                 yield menu_button
+                if self.record.get("team_session"):
+                    indicator = Static("[T]", markup=False, classes="session-team")
+                    indicator.tooltip = "Team session"
+                    yield indicator
 
     def on_click(self, event: Click) -> None:
         if isinstance(event.widget, Button) or event.widget.has_class("session-rename-input"):
@@ -281,9 +290,14 @@ def preview_lines(value: str, *, width: int = 34, max_lines: int = 2) -> list[st
 
 
 def session_timestamp_text(record: dict[str, Any]) -> str:
-    """Display creation time, falling back only for legacy invalid/missing values."""
+    """Use the same two local timestamps in preview and rename mode."""
     created = timestamp_text(record.get("created_at"))
-    return timestamp_text(record.get("updated_at")) if created == "unknown time" else created
+    updated = timestamp_text(record.get("updated_at"))
+    if created == "unknown time":
+        created = updated
+    if updated == "unknown time":
+        updated = created
+    return f"{created}\n↳ {updated}"
 
 
 def timestamp_text(value: Any) -> str:
@@ -295,7 +309,7 @@ def timestamp_text(value: Any) -> str:
         parsed = datetime.fromisoformat(text)
     except ValueError:
         return "unknown time"
-    return parsed.astimezone().strftime("%b %d %H:%M")
+    return parsed.astimezone().strftime("%d %b %Y %H:%M")
 
 
 def session_updated_timestamp(record: dict[str, Any]) -> float:

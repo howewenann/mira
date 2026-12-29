@@ -20,6 +20,10 @@ from agent.middleware.compaction import MiraCompactionMiddleware, create_mira_su
 from agent.middleware.context_report import ContextReportMiddleware
 from core.context.observation import context_usage_scope
 from core.execution.compaction import commit_forced_compaction
+from core.execution.runner import run_turn
+from core.interface.emitter import FrontendEmitter
+from core.interface.events import CompactionEvent
+from tests.support.scripted import Frontend
 from session.checkpoint import make_checkpointer
 
 
@@ -29,6 +33,21 @@ class BindableModel(FakeMessagesListChatModel):
 
 
 class NativeCompactionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_automatic_summary_emits_one_pair_without_streaming_contents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            model = BindableModel(responses=[AIMessage(content="private summary"), AIMessage(content="main reply")])
+            model.profile = {"max_input_tokens": 5000}
+            with patch("agent.factory.get_llm", return_value=model):
+                agent = build_agent({}, Path(directory), make_checkpointer())
+            frontend = Frontend()
+            messages = [HumanMessage(content="history " * 155) for _ in range(30)]
+            result = await run_turn(agent, "", FrontendEmitter(frontend), "probe", messages=messages)
+            snapshot = await agent.aget_state({"configurable": {"thread_id": "probe"}})
+            self.assertIn("_summarization_event", snapshot.values)
+            self.assertEqual(result.final_text, "main reply")
+            self.assertEqual([e.phase for e in frontend.events if isinstance(e, CompactionEvent)], ["start", "finish"])
+            self.assertNotIn("private summary", repr(frontend.events))
+
     async def make_mira_conversation(self, workspace: Path, thread_id: str, saver: object = None) -> tuple:
         """Create completed turns through MIRA's full agent and middleware stack."""
         saver = saver or make_checkpointer()
@@ -46,6 +65,18 @@ class NativeCompactionTests(unittest.IsolatedAsyncioTestCase):
         snapshot = await agent.aget_state({"configurable": {"thread_id": thread_id}})
         plan = await agent.mira_compaction.aplan_forced_compaction_update(snapshot.values)
         return await commit_forced_compaction(agent, thread_id, snapshot, plan)
+
+    async def test_create_hint_preserves_existing_archive(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            backend = FilesystemBackend(root_dir=Path(directory), virtual_mode=True)
+            model = BindableModel(responses=[AIMessage(content="main")])
+            engine = create_mira_summarization_middleware(model, backend)
+            path = engine._offload_to_backend(backend, [HumanMessage(content="first")], "audit", create=True)
+            self.assertTrue(path)
+            await engine._aoffload_to_backend(backend, [HumanMessage(content="second")], "audit", create=True)
+            archive = backend.download_files([path])[0].content
+            self.assertIn(b"first", archive)
+            self.assertIn(b"second", archive)
 
     def test_native_name_replaces_default_summarizer_once(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

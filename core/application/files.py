@@ -8,6 +8,7 @@ FILE_DISCOVERY_CONCURRENCY = 32
 
 EXCLUDED_FILE_COMPONENTS = {
     ".git",
+    ".pytest_cache",
     ".venv",
     "venv",
     "node_modules",
@@ -48,5 +49,5 @@ async def discover_project_files(backend: Any) -> list[str]:
     return sorted(files, key=lambda path: (path.casefold(), path))
 
 def _excluded_project_path(path: str) -> bool:
-    components = {component.casefold() for component in path.split("/")}
-    return bool(components & EXCLUDED_FILE_COMPONENTS)
+    parts = path.casefold().split("/")
+    return parts[:2] == [".mira", "cache"] or not EXCLUDED_FILE_COMPONENTS.isdisjoint(parts)

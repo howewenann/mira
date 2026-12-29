@@ -107,9 +107,9 @@ class Renderer:
             self.system_message(notice, kind="info")
         self.transcript.compaction_started()
 
-    def compaction_finished(self) -> None:
+    def compaction_finished(self, *, success: bool = True) -> None:
         """Print a context compaction completion status."""
-        self.transcript.compaction_finished()
+        self.transcript.compaction_finished(success=success)
 
     def subagent_label(self, subagent: Any) -> str:
         """Return a stable readable label for a subagent object."""

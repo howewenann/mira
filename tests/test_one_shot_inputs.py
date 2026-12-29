@@ -27,6 +27,8 @@ class Store:
     def save(self, record: dict[str, Any]) -> None:
         self.saved.append(record)
 
+    save_metadata = save
+
 
 class OutcomeRenderer:
     def __init__(self) -> None:
