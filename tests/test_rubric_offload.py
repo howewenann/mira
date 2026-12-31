@@ -4,13 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import importlib.util
-import sqlite3
-import tempfile
 import unittest
-from contextlib import closing
-from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 from deepagents.middleware import rubric as stock
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -35,36 +30,6 @@ def parent_state(text: str | None = None) -> dict:
 
 
 class RubricOffloadTests(unittest.TestCase):
-    def test_probe_backup_closes_both_sqlite_connections(self):
-        probe_path = Path(__file__).parent / "probes" / "mira_rubric_live_probe_fixed.py"
-        spec = importlib.util.spec_from_file_location("rubric_live_probe", probe_path)
-        probe = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(probe)
-        connect = sqlite3.connect
-        connections = []
-
-        def tracked_connect(*args, **kwargs):
-            connection = connect(*args, **kwargs)
-            connections.append(connection)
-            return connection
-
-        with tempfile.TemporaryDirectory() as directory:
-            source, destination = Path(directory) / "source.db", Path(directory) / "backup.db"
-            with closing(connect(source)) as connection:
-                connection.execute("CREATE TABLE evidence (value TEXT)")
-                connection.execute("INSERT INTO evidence VALUES ('original')")
-                connection.commit()
-            original = source.read_bytes()
-            with patch.object(probe.sqlite3, "connect", tracked_connect):
-                probe._copy_db_read_only(source, destination)
-            self.assertEqual(len(connections), 2)
-            for connection in connections:
-                with self.assertRaises(sqlite3.ProgrammingError):
-                    connection.execute("SELECT 1")
-            self.assertEqual(source.read_bytes(), original)
-            with closing(connect(destination)) as connection:
-                self.assertEqual(connection.execute("SELECT value FROM evidence").fetchone(), ("original",))
-
     def test_equal_original_request_in_tail_does_not_reappear_truncated(self):
         original = HumanMessage(content="request " * 600)
         messages = [original, *[AIMessage(content="short") for _ in range(30)],

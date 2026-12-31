@@ -310,6 +310,10 @@ class ChatLog(VerticalScroll):
             super()._scroll_update(virtual_size)
         finally:
             self._programmatic_tail_scroll = scrolling
+        # Textual can resize a visible log during a scroll reflow without
+        # delivering Resize. Check the final viewport after layout settles.
+        if self._last_region_size is not None and self.outer_size != self._last_region_size:
+            self.call_after_refresh(self._sync_viewport_size)
 
     def watch_scroll_y(self, old_value: float, new_value: float) -> None:
         """Pause or resume tail-following when the user moves the viewport."""
@@ -328,9 +332,14 @@ class ChatLog(VerticalScroll):
             self.follow_tail = False
             self._activity_scroll_target = None
 
-    def on_resize(self, event: Resize) -> None:
+    def on_resize(self, _event: Resize) -> None:
         """Preserve tail anchoring when surrounding panels resize the transcript."""
-        self._last_region_size = event.size
+        self._sync_viewport_size()
+
+    def _sync_viewport_size(self) -> None:
+        if self._last_region_size == self.outer_size:
+            return
+        self._last_region_size = self.outer_size
         if self.follow_tail:
             self._scroll_to_end()
             return

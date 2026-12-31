@@ -27,7 +27,7 @@ from config.settings import (
     subagent_model_assignment,
 )
 from core.diagnostics.issues import Issue
-from tests.test_textual_app import make_app, renderable_plain, wait_until
+from tests.test_textual_app import make_app, managed_model_config, renderable_plain, wait_until
 from ui.textual.commands.help import command_help_entries
 from ui.textual.widgets import IssuesScreen, PromptBox, SettingsPanel
 from ui.textual.widgets.settings_panel import INHERIT_VALUE
@@ -76,7 +76,7 @@ class ModelManagementUITests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Main model is not configured. Run /models.", output)
             self.assertNotIn("error report:", output)
 
-    async def test_models_command_and_footer_share_models_tab(self) -> None:
+    async def test_models_command_opens_models_tab(self) -> None:
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             workspace = Path(directory)
             registry = ModelRegistry(
@@ -86,8 +86,9 @@ class ModelManagementUITests(unittest.IsolatedAsyncioTestCase):
             app = make_app(workspace, config=config, model_name="unset")
             async with app.run_test(size=(110, 36)) as pilot:
                 await pilot.pause()
-                self.assertEqual(str(app.query_one("#model-settings-button", Button).label), "model: unset")
-                app.query_one("#model-settings-button", Button).press()
+                self.assertEqual(renderable_plain(app.query_one("#effective-model-main")), "main: unset")
+                prompt = app.query_one(PromptBox)
+                await app.submit_prompt(PromptBox.Submitted(prompt, "/models"))
                 await wait_until(lambda: len(app.query(SettingsPanel)) == 1)
                 panel = app.query_one(SettingsPanel)
                 await wait_until(lambda: panel._model_controls_ready)
@@ -106,97 +107,45 @@ class ModelManagementUITests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(panel.query_one("#settings-model-main", Select).value, INHERIT_VALUE)
                 self.assertEqual(panel._role_options("rubric")[0], ("unset (default)", INHERIT_VALUE))
 
-                panel.query_one("#settings-close", Button).press()
-                await wait_until(lambda: len(app.query(SettingsPanel)) == 0)
-                prompt = app.query_one(PromptBox)
-                await app.submit_prompt(PromptBox.Submitted(prompt, "/models"))
-                await wait_until(lambda: len(app.query(SettingsPanel)) == 1)
-                command_panel = app.query_one(SettingsPanel)
-                await wait_until(lambda: command_panel._model_controls_ready)
-                self.assertEqual(
-                    command_panel.query_one("#settings-switcher", ContentSwitcher).current,
-                    "settings-models-body",
-                )
-                self.assertFalse(command_panel.query_one("#settings-body").display)
-                self.assertTrue(command_panel.query_one("#settings-models-body").display)
-                self.assertTrue(command_panel.query_one("#settings-tab-models", Button).has_class("active"))
-
             commands = {usage for usage, _description in command_help_entries()}
             self.assertIn("/models", commands)
             self.assertNotIn("/model", commands)
 
-    async def test_footer_model_button_is_bright_left_aligned_and_responsive(self) -> None:
-        """The footer shortcut should preserve its template and ellipsize only when needed."""
-        long_identity = "[lmstudio-gemma] openai:google/gemma-4-12b"
-        rendered_by_width: dict[int, str] = {}
-        button_widths: list[int] = []
-
-        for width in (80, 110, 140):
-            app = make_app(model_name=long_identity, project_backend=object())
-            async with app.run_test(size=(width, 20)) as pilot:
+    async def test_footer_keeps_metrics_visible_when_effective_alias_is_long(self) -> None:
+        alias = "local-" + "extended-" * 7 + "model"
+        app = make_app(config=managed_model_config(profile_name=alias))
+        async with app.run_test(size=(80, 24)) as pilot:
+            label = app.query_one("#effective-model-main", Static)
+            telemetry = app.query_one("#telemetry-values", Static)
+            for width in (80, 160):
+                await pilot.resize_terminal(width, 24)
                 await pilot.pause()
-                row = app.query_one("#telemetry-row")
-                button = app.query_one("#model-settings-button", Button)
-                telemetry = app.query_one("#telemetry-values")
-                rendered = rendered_lines(button)[0].strip()
-
-                self.assertEqual(str(button.label), f"model: {long_identity}")
-                self.assertEqual(button.styles.background, Color.parse("#8897E8"))
-                self.assertEqual(button.styles.color, Color.parse("#0C0F10"))
-                self.assertEqual(button.styles.content_align_horizontal, "left")
-                self.assertEqual(button.styles.text_align, "left")
-                self.assertLessEqual(button.region.width, int(row.region.width * 0.6) + 1)
-                self.assertGreater(telemetry.region.width, 0)
-                self.assertEqual(button.region.right, telemetry.region.x)
-                if sys.platform == "win32":
-                    add_file = app.query_one("#add-file-button", Button)
-                    self.assertEqual(str(add_file.label), "Add file")
-                    self.assertEqual(add_file.region.right + 1, button.region.x)
-                    self.assertEqual(add_file.styles.background, Color.parse("#6FAEAA"))
-                    self.assertEqual(add_file.styles.color, Color.parse("#0C0F10"))
-                    if width == 110:
-                        add_file.focus()
-                        await pilot.pause()
-                        self.assertEqual(add_file.styles.background, Color.parse("#8BC8C3"))
+                self.assertEqual(renderable_plain(label), f"main: {alias}")
+                self.assertEqual(label.styles.color, Color.parse("#5bb8b1"))
+                self.assertFalse(label.can_focus)
+                self.assertLessEqual(label.region.right, telemetry.region.x)
+                self.assertLessEqual(telemetry.region.right, width)
+                rendered = rendered_lines(label)[0].strip()
+                if width == 80:
+                    self.assertTrue(rendered.startswith("main: local-"))
+                    self.assertTrue(rendered.endswith(chr(0x2026)))
                 else:
-                    self.assertEqual(len(app.query("#add-file-button")), 0)
+                    self.assertEqual(rendered, f"main: {alias}")
 
-                if width == 110:
-                    button.focus()
-                    await pilot.pause()
-                    self.assertEqual(button.styles.background, Color.parse("#A8B3FF"))
-
-                rendered_by_width[width] = rendered
-                button_widths.append(button.region.width)
-
-        self.assertTrue(rendered_by_width[80].startswith("model: [lmstudio"))
-        self.assertTrue(rendered_by_width[80].endswith("…"))
-        self.assertTrue(rendered_by_width[110].endswith("…"))
-        self.assertEqual(rendered_by_width[140], f"model: {long_identity}")
-        self.assertEqual(button_widths, sorted(button_widths))
-
-        app = make_app(model_name="unset")
-        async with app.run_test(size=(80, 20)) as pilot:
-            await pilot.pause()
-            button = app.query_one("#model-settings-button", Button)
-            self.assertEqual(rendered_lines(button)[0].strip(), "model: unset")
-
-    async def test_footer_model_button_reflows_immediately_when_identity_changes(self) -> None:
-        """A runtime model update should resize the mounted footer button immediately."""
-        identity = "[lmstudio-gemma] openai:google/gemma-4-12b"
-        app = make_app(model_name="unset")
-
-        async with app.run_test(size=(140, 20)) as pilot:
-            await pilot.pause()
-            button = app.query_one("#model-settings-button", Button)
-            unset_width = button.region.width
-
-            app.model_name = identity
+    async def test_footer_reflows_only_when_effective_alias_changes(self) -> None:
+        app = make_app(config=managed_model_config(profile_name="old"))
+        async with app.run_test(size=(140, 24)) as pilot:
+            label = app.query_one("#effective-model-main", Static)
+            await wait_until(lambda: label.region.width == len("main: old"))
+            initial_width = label.region.width
+            app.application.model_name = "[selected] openai:new-model"
             app._set_status(state=app.status_state)
-            await pilot.pause()
-
-            self.assertGreater(button.region.width, unset_width)
-            self.assertEqual(rendered_lines(button)[0].strip(), f"model: {identity}")
+            self.assertEqual(renderable_plain(label), "main: old")
+            app.application.effective_model_alias = "replacement"
+            app._set_status(state=app.status_state)
+            await wait_until(lambda: label.region.width == len("main: replacement"))
+            self.assertGreater(label.region.width, initial_width)
+            self.assertEqual(rendered_lines(label)[0].strip(), "main: replacement")
 
     async def test_disabling_mcp_without_main_keeps_runtime_available(self) -> None:
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
@@ -273,7 +222,7 @@ class ModelManagementUITests(unittest.IsolatedAsyncioTestCase):
 
             async with app.run_test(size=(110, 48)) as pilot:
                 await pilot.pause()
-                app.query_one("#model-settings-button", Button).press()
+                app._handle_settings_command("models")
                 await wait_until(lambda: len(app.query(SettingsPanel)) == 1)
                 panel = app.query_one(SettingsPanel)
                 await wait_until(lambda: panel._model_controls_ready)
@@ -315,9 +264,11 @@ class ModelManagementUITests(unittest.IsolatedAsyncioTestCase):
                     self.assertGreaterEqual(selector.region.width, 40)
                     self.assertGreater(selector.region.width, name.region.width)
                     self.assertEqual(selector_label.region.height, 1)
-                    self.assertEqual(
-                        selector.region.x * 2 + selector.region.width,
-                        model_header.region.x * 2 + model_header.region.width,
+                    # The header and select can differ by half a cell at their width caps.
+                    self.assertAlmostEqual(
+                        selector.region.x + selector.region.width / 2,
+                        model_header.region.x + model_header.region.width / 2,
+                        delta=0.5,
                     )
 
                 long_row = rows[1]
@@ -494,7 +445,9 @@ class ModelManagementUITests(unittest.IsolatedAsyncioTestCase):
             ):
                 async with app.run_test(size=(110, 42)) as pilot:
                     await pilot.pause()
-                    runtime_rebuild = mock_runtime_reconstruction(self, app.application, AsyncMock())
+                    build_pair = self.enterContext(patch(
+                        "core.application.app.build_agent_pair", return_value=(object(), object()),
+                    ))
                     app._apply_settings = AsyncMock(  # type: ignore[method-assign]
                         wraps=app._apply_settings
                     )
@@ -515,13 +468,14 @@ class ModelManagementUITests(unittest.IsolatedAsyncioTestCase):
                     await pilot.pause(0.2)
 
                     self.assertEqual(app._apply_settings.await_count, 1)
+                    build_pair.assert_called_once()
                     self.assertEqual(main.value, target)
                     self.assertEqual(model_assignment(panel.settings, "main"), target)
                     self.assertEqual(model_assignment(app.application.config, "main"), target)
                     self.assertEqual(model_assignment(load_settings(workspace), "main"), target)
                     self.assertEqual(
-                        str(app.query_one("#model-settings-button", Button).label),
-                        f"model: [{target}] openai:google/gemma-4-12b",
+                        renderable_plain(app.query_one("#effective-model-main")),
+                        f"main: {target}",
                     )
                     for selector in (rubric, summarization, general):
                         self.assertEqual(
@@ -567,7 +521,9 @@ class ModelManagementUITests(unittest.IsolatedAsyncioTestCase):
                 async with app.run_test(size=(110, 36)) as pilot:
                     await pilot.pause()
                     app._reload_runtime = AsyncMock()  # type: ignore[method-assign]
-                    runtime_rebuild = mock_runtime_reconstruction(self, app.application, AsyncMock())
+                    build_pair = self.enterContext(patch(
+                        "core.application.app.build_agent_pair", return_value=(object(), object()),
+                    ))
 
                     updates = [
                         lambda current: set_model_assignment(current, "main", "new"),
@@ -582,21 +538,22 @@ class ModelManagementUITests(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(ok)
                         self.assertEqual(message, "settings saved; agents rebuilt; no reload required")
 
-                    footer = str(app.query_one("#model-settings-button", Button).label)
+                    footer = renderable_plain(app.query_one("#effective-model-main"))
 
             app._reload_runtime.assert_not_awaited()
-            runtime_rebuild.assert_awaited()
-            self.assertEqual(runtime_rebuild.await_count, 6)
+            self.assertEqual(build_pair.call_count, 6)
             manager.reload.assert_not_awaited()
             self.assertEqual(infer.await_count, 2)
+            for rebuild in build_pair.call_args_list[1:-1]:
+                self.assertIs(rebuild.kwargs["metadata"], build_pair.call_args_list[0].kwargs["metadata"])
             self.assertEqual(
-                runtime_rebuild.await_args_list[1].kwargs["metadata"],
+                build_pair.call_args_list[1].kwargs["metadata"],
                 ModelMetadata(8192, "settings.models.context_limit_tokens"),
             )
             self.assertEqual(app.model_name, "[new] openai:new-model")
             self.assertEqual(app.context_limit_tokens, 4096)
             self.assertEqual(app.runtime_snapshot.provider, "openai")
-            self.assertEqual(footer, "model: [new] openai:new-model")
+            self.assertEqual(footer, "main: new")
 
     async def test_plain_agent_rebuild_preserves_active_model_metadata(self) -> None:
         """General settings rebuilds should keep the provider-derived context."""
@@ -646,7 +603,7 @@ class ModelManagementUITests(unittest.IsolatedAsyncioTestCase):
                 ok, message = await app._apply_settings(updated)
 
             self.assertTrue(ok)
-            self.assertEqual(message, "settings saved; agents rebuilt; no reload required")
+            self.assertEqual(message, "settings saved; agents rebuilt; Main is unset; select a model with /models")
             app._reload_runtime.assert_not_awaited()
             manager.reload.assert_not_awaited()
             self.assertIsNone(app.core_session.agent)
@@ -724,7 +681,9 @@ class ModelManagementUITests(unittest.IsolatedAsyncioTestCase):
 
     async def test_issues_screen_is_flat_collapsed_and_view_only(self) -> None:
         issue = Issue("MODEL", "Main model is not configured", ".mira/settings.yml", "Unset", "Run /models.")
-        app = make_app(issues=[issue], model_name="unset")
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        app = make_app(Path(directory.name), issues=[issue], model_name="unset")
         async with app.run_test() as pilot:
             await pilot.pause()
             app.query_one("#issues-button", Button).press()

@@ -301,7 +301,6 @@ class LiveInspectionStoreTests(unittest.TestCase):
 
         self.assertIn(
             "#inspector {\n"
-            "    display: none;\n"
             "    width: 1fr;\n"
             "    height: 1fr;\n"
             "    padding: 0;",
@@ -317,7 +316,7 @@ class LiveInspectionStoreTests(unittest.TestCase):
             styles,
         )
         self.assertIn(
-            "#inspector-log {\n"
+            "#inspector-log, #lead-log {\n"
             "    width: 1fr;\n"
             "    height: 1fr;\n"
             "    padding: 0 1;",

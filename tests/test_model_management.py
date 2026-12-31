@@ -332,7 +332,6 @@ class ModelManagementTests(unittest.TestCase):
                     model=main_model,
                     tools=[],
                     backend=StateBackend(),
-                    skills=[],
                     permissions=[],
                     interrupt_on=None,
                 )

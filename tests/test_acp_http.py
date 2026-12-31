@@ -376,7 +376,7 @@ class ACPHttpTests(unittest.IsolatedAsyncioTestCase):
                     )
                 )
                 await wait_for_server(port)
-                first_client = RecordingClient("choice-0", "approve", "close")
+                first_client = RecordingClient("choice-0", "allow_once", "close")
                 second_client = RecordingClient()
                 first, first_transport = await connect(url, first_client)
                 second, second_transport = await connect(url, second_client)
@@ -418,7 +418,7 @@ class ACPHttpTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(store.sessions[created.session_id]["answers"], ["A"])
                 self.assertEqual(
                     store.sessions[created.session_id]["decisions"],
-                    [{"type": "approve"}],
+                    [{"type": "allow_once"}],
                 )
                 self.assertEqual(
                     store.sessions[created.session_id]["goal_review"],

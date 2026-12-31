@@ -1788,10 +1788,12 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                     await pilot.pause()
                     detail = log.query_one(ActivityDetail)
                     detail.collapsed = False
-                    await pilot.pause()
                     preview = detail.source
+                    # The button mounts while the body is still a one-line placeholder.
+                    await wait_until(lambda: preview.body.size.height == 10 and preview.more.region.height > 0)
                     for expanded in (True, False):
                         with self.subTest(expanded=expanded):
+                            log.pause_activity()
                             log.scroll_to_widget(preview.more, animate=False, immediate=True)
                             await pilot.pause()
                             self.assertTrue(await pilot.click(preview.more))
@@ -3946,10 +3948,10 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
         async with app.run_test(size=(100, 30)) as pilot:
             app._handle_settings_command()
             await wait_until(
-                lambda: len(app.query("#settings-toggle-system-dynamic_subagents")) == 1
+                lambda: len(app.query("#settings-toggle-git-git_protection")) == 1
             )
             panel = app.query_one(SettingsPanel)
-            toggle = panel.query_one("#settings-toggle-system-dynamic_subagents", Button)
+            toggle = panel.query_one("#settings-toggle-git-git_protection", Button)
             reload_button = panel.query_one("#settings-reload-runtime", Button)
 
             app.busy = True
@@ -4441,7 +4443,8 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             chat = app.query_one(ChatLog)
             panel = app.query_one(SubagentsPanel)
             fill_scrollable_chat(chat)
-            await wait_until(lambda: chat.max_scroll_y > 0 and chat.is_vertical_scroll_end)
+            await pilot.pause()
+            await wait_until(lambda: chat.max_scroll_y > 0 and chat.follow_tail and chat.is_vertical_scroll_end)
             initial_height = chat.region.height
 
             heights: list[int] = []
@@ -4452,8 +4455,8 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                     eval_id="eval-resize",
                     row_id=f"row-{index}",
                 )
-                await pilot.pause(0.1)
-                await wait_until(lambda: chat.is_vertical_scroll_end)
+                await pilot.pause()
+                await wait_until(lambda: chat.region.height < initial_height and chat.is_vertical_scroll_end)
                 heights.append(chat.region.height)
                 self.assertTrue(chat.follow_tail)
                 self.assertTrue(chat.is_vertical_scroll_end)
@@ -4462,6 +4465,23 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(panel.display)
             self.assertLess(heights[-1], initial_height)
             self.assertEqual(len(set(heights)), 1)
+
+    async def test_chat_follows_a_smaller_viewport_without_a_resize_event(self) -> None:
+        app = make_app()
+        async with app.run_test(size=(80, 24)) as pilot:
+            chat = app.query_one(ChatLog)
+            fill_scrollable_chat(chat)
+            await pilot.pause()
+            await wait_until(lambda: chat.max_scroll_y > 0 and chat.is_vertical_scroll_end)
+            before = chat.max_scroll_y
+            with patch.object(ChatLog, "on_resize", lambda self, event: None):
+                app.eval_subagent_started("general-purpose", "review", eval_id="eval", row_id="row")
+                await wait_until(lambda: chat.max_scroll_y > before and chat.is_vertical_scroll_end)
+                self.assertTrue(chat.follow_tail)
+                chat.focus()
+                await wait_until(lambda: app.focused is chat)
+                await pilot.press("up")
+                await wait_until(lambda: not chat.follow_tail and not chat.is_vertical_scroll_end)
 
     async def test_subagent_panel_resize_preserves_paused_chat_scroll(self) -> None:
         """Panel layout changes should not override an intentional scroll pause."""
@@ -4472,7 +4492,8 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             chat = app.query_one(ChatLog)
             panel = app.query_one(SubagentsPanel)
             fill_scrollable_chat(chat)
-            await wait_until(lambda: chat.max_scroll_y > 0 and chat.is_vertical_scroll_end)
+            await pilot.pause()
+            await wait_until(lambda: chat.max_scroll_y > 0 and chat.follow_tail and chat.is_vertical_scroll_end)
 
             for index in range(2):
                 app.eval_subagent_started(
@@ -4485,6 +4506,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             await wait_until(lambda: chat.is_vertical_scroll_end)
 
             chat.focus()
+            await wait_until(lambda: app.focused is chat)
             await pilot.press("up")
             await wait_until(lambda: not chat.follow_tail and not chat.is_vertical_scroll_end)
             await pilot.pause(0.2)
@@ -5435,13 +5457,19 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             switcher = app.query_one(Workspace)
             self.assertEqual(switcher.active["main"], "chat")
             self.assertFalse(verifier.inspect.can_focus)
-            await pilot.click(verifier.inspect)
-            await pilot.pause()
+
+            async def open_inspection(button: Button) -> None:
+                button.scroll_visible(animate=False, immediate=True)
+                await pilot.pause()
+                self.assertTrue(await pilot.click(button))
+                await wait_until(lambda: switcher.active["main"] == "inspector")
+                await pilot.pause()
+
+            await open_inspection(verifier.inspect)
             inspector = app.query_one(Inspector)
             inspector_log = inspector.query_one("#inspector-log", ChatLog)
-            self.assertEqual(switcher.active["main"], "inspector")
             self.assertEqual(inspector.inspection_id, verifier_id)
-            self.assertTrue(inspector_log.has_focus)
+            await wait_until(lambda: inspector_log.has_focus)
             self.assertFalse(bool(list(inspector.query("#inspector-close"))))
             self.assertEqual(
                 inspector.title,
@@ -5484,9 +5512,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(switcher.active["main"], "chat")
             grader = app.query_one(RubricGraderBubble)
             self.assertFalse(grader.inspect.can_focus)
-            await pilot.click(grader.inspect)
-            await pilot.pause()
-            self.assertEqual(switcher.active["main"], "inspector")
+            await open_inspection(grader.inspect)
             self.assertEqual(inspector.inspection_id, grader_id)
             grader_rendered = "\n".join(
                 renderable_plain(child) for child in inspector_log.children
@@ -5508,9 +5534,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 }
             )
             await pilot.pause()
-            await pilot.click(grader.inspect)
-            await pilot.pause()
-            self.assertEqual(switcher.active["main"], "inspector")
+            await open_inspection(grader.inspect)
             reopened = "\n".join(
                 renderable_plain(child) for child in inspector_log.children
             )
@@ -15445,13 +15469,19 @@ def workflow(mira):
             task = asyncio.create_task(app.ask_user(interrupt))
             await pilot.pause()
             panel = app.query_one(PromptPanel)
-            await wait_until(lambda: len(list(panel.query(Button))) == 4)
-            await wait_until(lambda: all(row.region.height == 1 for row in panel.query(".prompt-panel-button-row")))
-            await wait_until(lambda: any(str(button.label).endswith("...") for button in panel.query(Button)))
+            # The initial rows can use the parent width before the panel is measured.
+            await wait_until(
+                lambda: not panel._reflow_running
+                and panel._available_button_width() == (panel._last_button_width, True)
+                and len(panel.query(Button)) == 4
+            )
+            await pilot.pause()
             buttons = list(panel.query(Button))
             rows = list(panel.query(".prompt-panel-button-row"))
             panel_right = panel.region.x + panel.region.width
 
+            self.assertEqual(len(buttons), 4)
+            self.assertEqual(len(rows), 4)
             self.assertTrue(all(button.region.x + button.region.width <= panel_right for button in buttons))
             self.assertTrue(all(row.region.height == 1 for row in rows))
             self.assertTrue(all(button.compact for button in buttons))
@@ -15969,7 +15999,9 @@ def workflow(mira):
                 settings_panel = app.query_one(SettingsPanel)
                 git_button = settings_panel.query_one("#settings-toggle-git-git_protection", Button)
                 focused = settings_panel.query_one("#settings-toggle-system-dynamic_subagents", Button)
+                await pilot.pause()
                 focused.focus()
+                await wait_until(lambda: focused.has_focus)
                 with (
                     patch("core.workspace.is_git_worktree", return_value=False),
                     patch("core.workspace.init_git_repository", return_value=True) as init_git,
@@ -15980,7 +16012,7 @@ def workflow(mira):
                     await pilot.press("y")
                     await wait_until(lambda: settings_panel.display)
 
-                self.assertTrue(focused.has_focus)
+                await wait_until(lambda: focused.has_focus)
                 self.assertTrue(git_protection_preference(load_settings(workspace)))
                 self.assertFalse(app.issues)
                 init_git.assert_called_once_with(workspace.resolve())

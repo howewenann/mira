@@ -44,7 +44,7 @@ class PromptTableTests(unittest.TestCase):
         self.assertEqual(str(table.columns[2]._cells[0]), "-")
         self.assertEqual(str(table.columns[1]._cells[1]), "mcp:github")
         self.assertNotIn("<owner>", str(table.columns[0]._cells[1]))
-        self.assertIn("<owner> <repo>", str(table.columns[2]._cells[1]))
+        self.assertIn("owner=<owner> repo=<repo>", str(table.columns[2]._cells[1]))
         rendered = self.render(table, width=72)
         self.assertIn("issue_to_fix", rendered)
         self.assertGreater(len(rendered.splitlines()), 5)
