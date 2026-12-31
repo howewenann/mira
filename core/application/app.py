@@ -583,7 +583,7 @@ class MiraApplication:
     async def apply_settings(self, settings: dict[str, Any], *, reset_mcp: bool = False) -> tuple[bool, str]:
         """Persist a configuration change and transactionally rebuild native agents."""
         from contextlib import nullcontext
-        from config.settings import middleware_span_mode, normalize_settings, save_settings
+        from config.settings import context_limit_tokens, middleware_span_mode, normalize_settings, save_settings
         from core.application.runtime import reconstruct
 
         with self._changing_runtime():
@@ -606,7 +606,11 @@ class MiraApplication:
                         self.config = config
                         self._runtime_changed()
                         return True, "tracing settings saved; Reload Runtime required"
-                    await reconstruct(self, config, inspect_model=old_settings.get("models") != settings.get("models"))
+                    inspect_model = (
+                        model_assignment(old_settings, MAIN_MODEL) != model_assignment(settings, MAIN_MODEL)
+                        or context_limit_tokens(old_settings) != context_limit_tokens(settings)
+                    )
+                    await reconstruct(self, config, inspect_model=inspect_model)
             except Exception as exc:
                 restored = save_settings(self.workspace, old_settings)
                 self.config = previous

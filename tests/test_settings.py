@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from config import settings
-from core.application import MiraApplication
+from core.application import MiraApplication, MiraSession
 from core.interface import NullFrontend
 
 
@@ -655,6 +655,7 @@ class ApplicationPolicyTests(unittest.IsolatedAsyncioTestCase):
                 frontend=NullFrontend(),
                 workspace=workspace,
                 config=config,
+                model_name="test-model",
                 context_limit_tokens=4096,
                 context_limit_source="test",
                 checkpointer=object(),
@@ -662,6 +663,10 @@ class ApplicationPolicyTests(unittest.IsolatedAsyncioTestCase):
             )
             source_agent = SimpleNamespace(
                 mira_tool_specs=[{"name": "write_file"}, {"name": "edit_file"}]
+            )
+            session = MiraSession(
+                application, {"id": "policy"}, agent=source_agent, plan_agent=object(),
+                checkpointer=application.checkpointer, private_store=SimpleNamespace(save_metadata=lambda _: None),
             )
             application.persist_tool_always_allow(source_agent, {"name": "write_file"})
             application.persist_tool_always_allow(source_agent, {"name": "edit_file"})
@@ -682,6 +687,8 @@ class ApplicationPolicyTests(unittest.IsolatedAsyncioTestCase):
                 await application.refresh_agents_for_policy()
                 await application.refresh_agents_for_policy()
 
+        self.assertIs(session.agent, rebuilt)
+        self.assertIs(session.plan_agent, rebuilt_plan)
         self.assertIs(application.agent, rebuilt)
         self.assertIs(application.plan_agent, rebuilt_plan)
         self.assertEqual(build_resources.call_count, 2)

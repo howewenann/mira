@@ -2122,8 +2122,8 @@ class MCPPanelTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertNotIsInstance(app.screen, MCPPanelScreen)
 
-    async def test_closing_panel_reveals_approval_and_same_reload_completes(self) -> None:
-        """Closing MCP should expose its pending approval without cancelling reload."""
+    async def test_reload_suspends_panel_for_approval_and_restores_it(self) -> None:
+        """The approval owns the screen until it returns control to the same MCP panel."""
         from tests.test_textual_app import make_app, wait_until
 
         manager = PanelManager()
@@ -2153,23 +2153,23 @@ class MCPPanelTests(unittest.IsolatedAsyncioTestCase):
             await wait_until(lambda: prompt_panel.active)
 
             self.assertTrue(screen.reloading)
-            self.assertTrue(screen.query_one("#mcp-reload", Button).disabled)
-            self.assertFalse(screen.query_one("#mcp-close", Button).disabled)
-            self.assertFalse(screen.query_one("#mcp-title-close", Button).disabled)
             self.assertTrue(prompt.disabled)
-
-            await pilot.click("#mcp-close")
-            await wait_until(lambda: not isinstance(app.screen, MCPPanelScreen))
-            self.assertTrue(prompt_panel.active)
+            self.assertNotIsInstance(app.screen, MCPPanelScreen)
             self.assertTrue(prompt_panel.display)
 
-            await pilot.click("#prompt-choice-0")
+            await pilot.pause()
+            self.assertTrue(await pilot.click("#prompt-choice-0"))
             await wait_until(reload_completed.is_set)
             await wait_until(lambda: not app._reload_in_progress)
 
             self.assertEqual(decisions, ["allow"])
             self.assertFalse(prompt.disabled)
-            self.assertNotIsInstance(app.screen, MCPPanelScreen)
+            await wait_until(lambda: app.screen is screen and not screen.reloading)
+            await wait_until(lambda: getattr(screen.focused, "id", None) == "mcp-reload")
+            await pilot.pause()
+            self.assertFalse(screen.query_one("#mcp-reload", Button).disabled)
+            self.assertTrue(await pilot.click("#mcp-close"))
+            await wait_until(lambda: not isinstance(app.screen, MCPPanelScreen))
 
     async def test_reload_during_existing_approval_reveals_prompt_without_reloading(self) -> None:
         """Reload should not create a second prompt over an existing MCP approval."""

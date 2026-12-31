@@ -87,7 +87,10 @@ class NativeTranscriptTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("LIVE_LAST", detail.source.body.content.plain)
 
                     log.focus()
+                    await wait_until(lambda: app.focused is log)
+                    before_up = log.scroll_y
                     await pilot.press("up")
+                    await wait_until(lambda: log.scroll_y < before_up)
                     self.assertFalse(log.follow_tail)
                     await pilot.pause()
                     paused = log.scroll_y
