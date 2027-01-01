@@ -23,11 +23,14 @@ from deepagents.backends.protocol import (
     FileDownloadResponse,
     FileUploadResponse,
     GlobResult,
+    GrepResult,
     LsResult,
     ReadResult,
     WriteResult,
 )
-from deepagents.backends.utils import InvalidGlobPatternError, compile_grep_include_glob
+from deepagents.backends.utils import (
+    InvalidGlobPatternError, compile_grep_include_glob, create_file_data, grep_matches_from_files,
+)
 from fastmcp.skills.models import MCPSkill as SkillManifest, SkillResource
 
 from agent.mcp.errors import sanitized_error
@@ -203,6 +206,24 @@ class MCPSkillsBackend(BackendProtocol):
 
     async def aglob(self, pattern: str, path: str | None = None) -> GlobResult:
         return self.glob(pattern, path)
+
+    def grep(
+        self, pattern: str, path: str | None = None, glob: str | None = None,
+        *, max_count: int | None = None, ignore_case: bool = False,
+    ) -> GrepResult:
+        """Search discovered instructions without fetching remote supporting files."""
+        files = {
+            f"/skills/{skill.name}/SKILL.md": create_file_data(skill.instructions.decode("utf-8"))
+            for _, skill in self._skills()
+        }
+        return grep_matches_from_files(files, pattern, path or "/", glob,
+                                       max_count=max_count, ignore_case=ignore_case)
+
+    async def agrep(
+        self, pattern: str, path: str | None = None, glob: str | None = None,
+        *, max_count: int | None = None, ignore_case: bool = False,
+    ) -> GrepResult:
+        return self.grep(pattern, path, glob, max_count=max_count, ignore_case=ignore_case)
 
     def download_files(self, paths: list[str]) -> list[FileDownloadResponse]:
         results = []

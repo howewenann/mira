@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from deepagents import create_deep_agent
+from deepagents.backends import CompositeBackend, FilesystemBackend
 from deepagents.middleware.skills import SkillsMiddleware
 from fastmcp.skills.models import MCPSkill as SkillManifest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
@@ -239,6 +240,33 @@ class MCPManifestTests(unittest.IsolatedAsyncioTestCase):
         session = self.session(manifest)
         with self.assertRaisesRegex(ValueError, "size limit"):
             await discover_skill(session, "docs", manifest)
+        session.read_resource.assert_not_awaited()
+
+    async def test_root_grep_searches_only_discovered_instructions(self):
+        manifest = self.manifest(dynamic=True)
+        session = self.session(manifest)
+        skill = await discover_skill(session, "docs", manifest)
+        session.read_resource.reset_mock()
+        state = MCPServerState("docs", "stdio", {}, "test", status="Available", session=session, skills=[skill])
+        backend = MCPSkillsBackend(SimpleNamespace(servers={"docs": state}), set())
+        path = f"/skills/{skill.name}/SKILL.md"
+        expected = [{"path": path, "line": 5, "text": "Body"}]
+        self.assertEqual(backend.grep("Body").matches, expected)
+        self.assertEqual((await backend.agrep("body", "/skills", "*.md", ignore_case=True)).matches, expected)
+        self.assertFalse(backend.grep("Body", "/other").matches)
+        self.assertFalse(backend.grep("B.dy").matches)
+        self.assertTrue(backend.grep("Body", glob="../*.md").error)
+        self.assertTrue(backend.grep("e", max_count=1).truncated)
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "local.txt").write_text("Body", encoding="utf-8")
+            project = FilesystemBackend(root_dir=directory, virtual_mode=True)
+            combined = CompositeBackend(default=project, routes={"/mira-mcp/": backend})
+            found = await combined.agrep("Body", "/")
+            self.assertEqual({m["path"] for m in found.matches}, {"/local.txt", "/mira-mcp" + path})
+            state.status = "Disabled"
+            self.assertEqual([m["path"] for m in combined.grep("Body").matches], ["/local.txt"])
+            backend.manager.servers.clear()
+            self.assertEqual([m["path"] for m in (await combined.agrep("Body")).matches], ["/local.txt"])
         session.read_resource.assert_not_awaited()
 
     async def test_dynamic_reads_scoped_files_without_invented_hashes(self):
