@@ -14,12 +14,12 @@ from agent.teams.messages import CoordinationStream
 from core.application.artifacts import (
     prepare_artifact_review,
     resolve_artifact_review,
-    update_artifact_event_status,
 )
 from core.execution.streams.output import normalize_response_delta
 from core.execution.streams.corrections import normalize_correction_event
 from core.execution.streams.rubric import elapsed_ms
 from session.context import append_event, sync_deepagents_compaction, update_event_text
+from session.values import update_artifact_event_status
 from session.goals import current_goal, goal_artifact_text
 from session.plans import current_plan, plan_artifact_text
 
@@ -130,8 +130,11 @@ class SessionRecorder:
         text: str,
         *,
         attachments: list[dict[str, str]] | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         event: dict[str, Any] = {"type": "user", "mode": self.mode, "text": text}
+        if metadata:
+            event["metadata"] = metadata
         if attachments:
             event["attachments"] = attachments
         return self._append_event(event)
@@ -694,7 +697,7 @@ class SessionEventEmitter:
             fallback(value)
         else:
             self.system_message(
-                f"{plan_artifact_text(value)}\n\nStatus: {value['status']}",
+                plan_artifact_text(value),
                 kind="info",
             )
         return "Current Plan rendered."
@@ -729,7 +732,7 @@ class SessionEventEmitter:
             fallback(value)
         else:
             self.system_message(
-                f"{goal_artifact_text(value)}\n\nStatus: {value['status']}",
+                goal_artifact_text(value),
                 kind="info",
             )
         return "Current Goal rendered."
@@ -1505,27 +1508,6 @@ def update_event_field(record: dict[str, Any], event_id: int, key: str, value: A
     for event in record.get("events", []):
         if isinstance(event, dict) and int(event.get("id") or 0) == event_id:
             event[key] = value
-            return
-
-
-def update_plan_event_status(record: dict[str, Any], plan_id: str, status: str) -> None:
-    """Update the persisted status for a visible plan event."""
-    for event in record.get("events", []):
-        if not isinstance(event, dict) or event.get("type") != "plan":
-            continue
-        plan = event.get("plan")
-        if isinstance(plan, dict) and str(plan.get("id") or "") == plan_id:
-            event["status"] = status
-
-
-def update_goal_event_status(record: dict[str, Any], goal_id: str, status: str) -> None:
-    """Update the persisted status for a visible Goal event."""
-    for event in record.get("events", []):
-        if not isinstance(event, dict) or event.get("type") != "goal":
-            continue
-        goal = event.get("goal")
-        if isinstance(goal, dict) and str(goal.get("id") or "") == goal_id:
-            event["status"] = status
             return
 
 

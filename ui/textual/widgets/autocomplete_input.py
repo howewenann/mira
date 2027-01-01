@@ -318,6 +318,7 @@ class AutocompleteInput(Vertical):
                     self._prompt_registry(),
                     self._skill_registry(),
                     self._workflow_registry(),
+                    team=bool(self._team_names),
                 )
             )
             if self.mcp_manager is not None:
@@ -407,6 +408,7 @@ class AutocompleteInput(Vertical):
                     self._prompt_registry(),
                     self._skill_registry(),
                     self._workflow_registry(),
+                    team=bool(self._team_names),
                 )
             )
 
@@ -481,10 +483,11 @@ def command_items(
     prompt_registry: Any = None,
     skill_registry: Any = None,
     workflow_registry: Any = None,
+    *, team: bool = False,
 ) -> list[CompletionItem]:
     """Merge native, prompt, and skill commands while preserving their kinds."""
     items = [
-        *native_command_items(query),
+        *native_command_items(query, team=team),
         *prompt_command_items(query, prompt_registry),
         *skill_command_items(query, skill_registry),
         *workflow_command_items(query, workflow_registry),
@@ -492,7 +495,7 @@ def command_items(
     return sorted(items, key=lambda item: (item.display.casefold(), item.display))
 
 
-def native_command_items(query: str) -> list[CompletionItem]:
+def native_command_items(query: str, *, team: bool = False) -> list[CompletionItem]:
     """Return literal substring matches from the shared native command registry."""
     folded = query.casefold()
     return [
@@ -502,7 +505,7 @@ def native_command_items(query: str) -> list[CompletionItem]:
             insertion=command_insertion(usage),
             description=description,
         )
-        for usage, description in command_help_entries()
+        for usage, description in command_help_entries(team=team)
         if folded in usage.casefold()
     ]
 

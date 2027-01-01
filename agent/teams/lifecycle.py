@@ -66,7 +66,7 @@ class TeamBinding:
             options["on_steering_ready"] = steering_ready
             owner = self.member.id if self.member else LEAD
             options["approval_guard"] = lambda action: self.delivery.writes.check(owner, action, reserve=True)
-            if self.lead and not any(session.mode.get(flag) for flag in ("executing_plan", "executing_goal")):
+            if self.lead:
                 options["team_coordination"] = True
         elif self.suppressed_inputs:
             options["on_steering_ready"] = self._suppress_retired_inputs
@@ -187,6 +187,10 @@ async def enable(session: MiraSession) -> None:
         return
     if binding.member is not None or session.runtime_state != "ready" or session._transitioning:
         raise RuntimeError("Only an idle Lead session can enable a team.")
+    if session.pending_recovery != "none" or session.mode.get("goal_staging"):
+        raise RuntimeError("Resolve pending work before enabling Agent Teams.")
+    if session.mode.get("planning"):
+        raise RuntimeError("Use /act before enabling Agent Teams.")
     if session.application._runtime_transition:
         raise RuntimeError("MIRA runtime configuration is changing")
     session._transitioning = True
@@ -224,7 +228,7 @@ def needs_confirmation(session: MiraSession) -> bool:
     for member in delivery.registry.members:
         if (member.status != "idle" or delivery.transport.recovery_status(member) != "none"
                 or not delivery.transport.recovery_ready(member) or delivery.mail.unread_count(member.id)
-                or not work.acknowledged(member.id)):
+                or (member.id in work.state.shutdown and not work.acknowledged(member.id))):
             return True
     return False
 
@@ -239,7 +243,7 @@ async def disband(session: MiraSession, confirmed: bool | None) -> None:
         confirmed = not delivery.work.state.calls
     if needs_confirmation(session) and not confirmed:
         raise RuntimeError("Graceful disband requires completed work, idle members, delivered mail "
-                           "and shutdown acknowledgements. Use /team to confirm forced disband.")
+                           "and acknowledgement of any requested shutdowns. Use /team to confirm forced disband.")
     session._begin_transition()
     try:
         retired = binding.retired_threads

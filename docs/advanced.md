@@ -328,8 +328,8 @@ use `[...]`.
 | General | `/help` shows keys, completion, usage and commands; `/mira` adds a fresh splash; `/session` shows the current conversation; `/exit` or `/quit` exits. |
 | Inspection | `/context-report` shows context usage; `/runtime` shows the active connection and launch options; `/tools`, `/memories`, `/skills` and `/subagents` list effective resources; `/issues` shows configuration/resource problems; `/prompts` lists local/MCP prompts; `/mcp` opens server status and controls. |
 | Workflows and modes | `/workflows` lists registered Workflow commands and inputs; `/plan [prompt]` enters persistent read-only Plan mode and optionally sends a request; `/act` returns to Act without implementing a Plan. |
-| Plans | `/plan-show` reopens the retained Plan; `/plan-resume` runs an incomplete retained Plan in Act; `/plan-clear` removes it without deleting history. |
-| Goals | `/goal <prompt>` creates an Objective + Success Criteria Goal; `/goal-show`, `/goal-resume` and `/goal-clear` reopen, resume or remove the retained Goal. |
+| Plans | `/plan-show` opens the retained Plan for review or implementation. `/plan-clear` removes it. |
+| Goals in Chat | Use `/goal <prompt>` to create a Goal, `/goal-show` to reopen it and `/goal-clear` to remove it. |
 | Configuration | `/settings` opens General settings; `/models` opens model management; `/reload` rereads configuration/resources and rebuilds agents; `/reload-runtime` also restarts MCP. |
 | Recovery and context | `/continue` resumes an interrupted operation, `/recover` abandons unfinished execution, and `/compact` summarizes older context. |
 | Chat and history | `/new-chat` starts another saved chat; `/clear` clears only the display; `/clear-chat` clears the current saved transcript; `/clear-all-chats` deletes saved chats/compaction archives and leaves the active chat empty. |
@@ -398,10 +398,13 @@ prepares a formal Plan, it generates Success Criteria, presents the Plan bubble,
 and waits for review. Choose **Revise** and provide feedback to update the
 draft; choose **Implement** to switch to Act and start the approved work;
 **Close** retains the Plan without running it; **Clear** discards the draft.
-`/plan-show` recalls the retained Plan, `/plan-resume` runs an incomplete Plan
-in Act, and `/plan-clear` removes the current Plan while leaving history.
-Use `/act` to return to ordinary action mode without implementing a Plan.
-Completed Plans must be reopened and deliberately implemented again.
+Use `/plan-show` to reopen a Plan and **Implement** to run it again.
+Use `/plan-clear` to remove it or `/act` to return to Act without running it.
+
+In Agent Teams, Lead plans with you while teammates stay in Act. Implement
+sends the Plan to Lead. The full request appears in Lead's Inspector. Lead
+verifies the result against the Success Criteria and may delegate review.
+Automatic Rubric evaluation is disabled in teams.
 
 ### Create and run a Goal
 
@@ -412,12 +415,14 @@ Completed Plans must be reopened and deliberately implemented again.
 `/goal <prompt>` prepares a criteria-only Goal on a separate read-only planning
 thread without changing the current Act/Plan mode. Review its Objective and
 Success Criteria, then choose **Revise**, **Implement**, **Close**, or **Clear**
-in the Goal bubble. Implement starts one Act attempt. `/goal-show` reopens the
-retained Goal, `/goal-resume` resumes an incomplete Goal, and `/goal-clear`
-removes the current Goal without erasing its historical event. A completed Goal
-must be reopened and explicitly implemented again. If rubric grading is
-enabled, MIRA evaluates the exact criteria after execution; a cap reached or
-paused attempt remains resumable.
+in the Goal bubble. Use `/goal-show` to reopen it or `/goal-clear` to remove it.
+Goals remain available when you return from Agent Teams unless you replace
+one with a Plan.
+
+Each session keeps one Plan or Goal. Close and Implement accept a new document
+and replace the previous one. Clear on a draft leaves the previous document
+intact. In Chat, each Implement uses your current Rubric settings. You can
+review the grading results and select Implement again after a failed check.
 
 ### Resume sessions and compact context
 

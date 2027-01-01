@@ -101,8 +101,9 @@ the agent stacks, middleware behavior, and upstream integrations.
 | Show commands and usage | `/help` |
 | Change settings / models | `/settings` / `/models` |
 | Enter Plan mode / return to Act | `/plan` / `/act` |
+| Reopen a saved Plan or Goal to review or implement it | `/plan-show` / `/goal-show` |
 | Continue an interrupted operation after reviewing possible side effects | `/continue` |
-| Create an outcome-focused Goal | `/goal <prompt>` |
+| Create an outcome-focused Goal in Chat | `/goal <prompt>` |
 | Reload agents / full runtime | `/reload` / `/reload-runtime` |
 | View configuration problems | `/issues` |
 | Open MCP status and controls | `/mcp` |
@@ -132,8 +133,13 @@ answers in Chat. Quote filenames like `@"Developer"` to avoid name collisions.
 Use the Inspector to view private work, answer requests, stop (`Alt+Q`)
 or recover (`/continue` or `/recover`).
 For a shared backlog, ask Lead to create tasks or set dependencies.
-Teammates can claim ready work. Ask Lead to request shutdown from each
-teammate, wait for acknowledgements, then enter `/team` to disband.
+Teammates can claim ready work. Use `/team` to disband. MIRA warns you if
+work, delivery or requested shutdowns remain unsettled.
+
+In teams, `/plan` opens a read-only discussion with Lead. **Implement** hands
+the Plan to Lead for team execution and verification. Automatic Rubric grading
+and Goal commands are available only in Chat. A saved Goal returns after
+disbanding unless you accept a replacement Plan.
 See the [LM Studio walkthrough](tests/manual/team-work.md).
 
 ## Optional local tracing

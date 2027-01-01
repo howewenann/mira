@@ -10,7 +10,9 @@ from unittest.mock import AsyncMock, patch
 
 from langchain_core.tools import tool
 
-from config.settings import set_tool_always_allow
+from config.settings import normalize_settings, set_tool_always_allow
+from core.interface.requests import ApprovalRequest
+from session.goals import goal_artifact, replace_current_goal
 from core.execution.recovery import ABANDONED_RESULT
 from mira import MiraApplication
 from session.plans import plan_artifact, replace_current_plan
@@ -195,6 +197,70 @@ class NativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_provider_error_after_a_completed_tool(self):
         await self.ordinary_case("completed", provider_error=True)
 
+    async def test_plan_approval_recovery_keeps_rubric(self):
+        await self.check_implementation_recovery("plan")
+
+    async def test_goal_approval_recovery_keeps_rubric(self):
+        await self.check_implementation_recovery("goal")
+
+    async def check_implementation_recovery(self, kind):
+        from agent.rubric.middleware import MiraRubricMiddleware
+        from tests.test_rubric_middleware import graded_result
+
+        async def script(messages):
+            if "write" not in results(messages):
+                return answer("", {"name": "write_file", "id": "write",
+                                   "args": {"file_path": "/check.txt", "content": "ok"}})
+            return answer("Finished")
+
+        evaluations = []
+
+        async def grade(middleware, state, iteration, **kwargs):
+            evaluations.append(state["rubric"])
+            return graded_result(criteria=[{"name": "Exists", "passed": True}])["structured_response"]
+
+        def with_rubric(cfg):
+            return normalize_settings({**cfg, "system": {**cfg["system"], "rubric": {"enabled": True}}})
+
+        self.enterContext(patch("agent.factory.get_rubric_model_name", return_value="scripted"))
+        self.enterContext(patch.object(MiraRubricMiddleware, "_agrade", grade))
+        self.enterContext(patch("tests.support.scripted.normalize_settings", with_rubric))
+        app = await self.start(script)
+        session = await app.open_session()
+        fields = dict(title="Test", objective="Create check.txt", success_criteria="Exists")
+        if kind == "plan":
+            document = replace_current_plan(session.record, plan_artifact(
+                plan_id="plan-1", context_and_constraints="test", key_changes=["create"],
+                test_plan=["read"], assumptions=["none"], **fields,
+            ))
+        else:
+            document = replace_current_goal(session.record, goal_artifact(goal_id="goal-1", **fields))
+        started = asyncio.Event()
+
+        async def hold(request):
+            self.assertIsInstance(request, ApprovalRequest)
+            started.set()
+            await asyncio.Future()
+
+        app.frontend.request = hold
+        task = asyncio.create_task(session.implement_artifact(kind))
+        await bounded(started.wait())
+        await session.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await session.close()
+        session = await app.open_session(session.id)
+        with self.assertRaisesRegex(RuntimeError, "Resolve pending work"):
+            await session.enable_team()
+        self.assertFalse((app.workspace / "check.txt").exists())
+        app.frontend.request = AsyncMock(return_value=[{"type": "allow_once"}])
+        result = await session.resume_pending()
+        self.assertEqual(result.rubric_status, "satisfied")
+        self.assertEqual(evaluations, ["Exists"])
+        self.assertEqual((app.workspace / "check.txt").read_text(), "ok")
+        self.assertEqual(session.record[f"current_{kind}"], document)
+        await session.prompt("Thanks")
+        self.assertEqual(evaluations, ["Exists"])
+
     async def test_abandon_goal_preparation_preserves_the_retained_plan_and_act_thread(self):
         async def model(messages):
             if inputs(messages)[-1] in {"New instructions", "Act baseline"}:
@@ -208,7 +274,6 @@ class NativeRecoveryTests(unittest.IsolatedAsyncioTestCase):
             plan_id="old-plan", title="Retained Plan", objective="Preserve earlier work",
             context_and_constraints="Keep the Plan", key_changes=["One change"], test_plan=["Verify it"],
             assumptions=["Preserve the existing Plan"], success_criteria="Done",
-            rubric_enabled=False, rubric_iterations=2,
         )
         replace_current_plan(session.record, plan)
         await session.persist_graph_state()

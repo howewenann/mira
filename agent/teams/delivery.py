@@ -459,8 +459,7 @@ class TeamDelivery:
         self._recovery_mail.pop(key, None)
         self._missed_input.discard(key)
         was_active = self._active.pop(key, None) is not None
-        if (was_active and self.enabled and not self._closed and error is None and final_text
-                and not any(session.mode.get(flag) for flag in ("executing_plan", "executing_goal"))):
+        if was_active and self.enabled and not self._closed and error is None and final_text:
             self._return_final(session, final_text.strip(), automatic=automatic)
         if key == LEAD and self.enabled:
             failed = automatic and not isinstance(error, asyncio.CancelledError) and session.recovery is None
@@ -619,7 +618,6 @@ class TeamDelivery:
             and not session._transitioning and not session.application._runtime_transition
             and session.pending_recovery == "none" and session.agent is not None
             and not session.mode.get("planning") and not session.mode.get("goal_staging")
-            and not session.mode.get("executing_plan") and not session.mode.get("executing_goal")
         )
 
     def _lead_batch(self) -> list[InboxEntry]:

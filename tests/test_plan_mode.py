@@ -1002,8 +1002,6 @@ class PlanModeTests(unittest.IsolatedAsyncioTestCase):
                 test_plan=["Run python palindrome.py."],
                 assumptions=["Use Python."],
                 success_criteria="- Palindromes are detected.",
-                rubric_enabled=False,
-                rubric_iterations=3,
             ),
             "events": [],
         }
@@ -1064,7 +1062,7 @@ class PlanModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/plan", output)
         self.assertIn("enter conversational read-only Plan mode", output)
         self.assertIn("/plan-show", output)
-        self.assertIn("/plan-resume", output)
+        self.assertNotIn("/plan-resume", output)
         self.assertIn("/plan-clear", output)
         self.assertIn("/act", output)
         self.assertIn("return to action mode", output)
@@ -1554,17 +1552,11 @@ class PlanModeTests(unittest.IsolatedAsyncioTestCase):
                 "title": "Build",
                 "objective": "Build it.",
                 "success_criteria": "- It works.",
-                "rubric_enabled": True,
-                "rubric_iterations": 4,
-                "status": "active",
-                "last_rubric_status": "",
-                "completion_source": "",
-                "attempts": 1,
                 "created_at": "2026-01-01T00:00:00+00:00",
                 "updated_at": "2026-01-01T00:00:00+00:00",
             }
-            enabled["executing_goal"] = True
             await run_user_turn(
+                implementation="goal",
                 agent="action-agent",
                 plan_agent="plan-agent",
                 renderer=renderer,
@@ -1914,9 +1906,7 @@ class PlanModeTests(unittest.IsolatedAsyncioTestCase):
         }
         goal = {
             "id": "goal-1", "title": "Build", "objective": "Build it.",
-            "success_criteria": "- Done.", "status": "active", "rubric_enabled": False,
-            "rubric_iterations": 3, "last_rubric_status": "", "completion_source": "",
-            "attempts": 1, "created_at": "now", "updated_at": "now",
+            "success_criteria": "- Done.", "created_at": "now", "updated_at": "now",
         }
         cases = (
             ({"planning": False}, None, "no", "no"),
@@ -1979,8 +1969,6 @@ class PlanModeTests(unittest.IsolatedAsyncioTestCase):
                 test_plan=["Add unit tests."],
                 assumptions=["Use Python."],
                 success_criteria="- Palindromes are identified correctly.",
-                rubric_enabled=False,
-                rubric_iterations=3,
             ),
             "include a testing plan",
         )
@@ -2058,12 +2046,6 @@ class PlanModeTests(unittest.IsolatedAsyncioTestCase):
                 "title": "Search",
                 "objective": "Build search.",
                 "success_criteria": "- Search works.",
-                "rubric_enabled": True,
-                "rubric_iterations": 2,
-                "status": "active",
-                "last_rubric_status": "",
-                "completion_source": "",
-                "attempts": 1,
                 "created_at": "2026-01-01T00:00:00+00:00",
                 "updated_at": "2026-01-01T00:00:00+00:00",
             },
@@ -2074,7 +2056,6 @@ class PlanModeTests(unittest.IsolatedAsyncioTestCase):
             "plan-agent",
             {"system": {"rubric": {"enabled": True, "max_iterations": 2}}},
         )
-        mode["executing_goal"] = True
         statuses = iter(("max_iterations_reached", ""))
         calls: list[dict[str, Any]] = []
 
@@ -2090,10 +2071,9 @@ class PlanModeTests(unittest.IsolatedAsyncioTestCase):
                 store=FakeStore(),
                 session=session,
                 mode=mode,
-                text="Continue where we left off.",
+                text="Continue where we left off.", implementation="goal",
             )
-            self.assertEqual(session["current_goal"]["status"], "max_iterations_reached")
-            self.assertEqual(session["current_goal"]["last_rubric_status"], "max_iterations_reached")
+            self.assertNotIn("status", session["current_goal"])
             await run_user_turn(
                 agent="action-agent",
                 plan_agent="plan-agent",

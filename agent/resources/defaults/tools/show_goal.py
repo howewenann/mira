@@ -16,7 +16,7 @@ SHOW_GOAL_INTERRUPT_TYPE = "show_goal"
         "current or previous Goal. Do not research, summarize, reproduce the Goal in "
         "prose, prepare a replacement, or finalize it first. 'Previous Goal' means "
         "the retained current_goal, not an arbitrary historical Goal. This tool only "
-        "displays the Goal and does not alter its status."
+        "displays the Goal without changing or executing it."
     ),
 )
 def show_goal() -> str:

@@ -775,7 +775,7 @@ Then choose Implement on the plan bubble.
 
 Expected:
 
-- MIRA marks `current_plan` active and switches to Act.
+- MIRA switches to Act and retains the Plan unchanged.
 - MIRA shows a `write_file` tool call.
 - MIRA shows an approval prompt.
 - After implementation, MIRA runs the planned check or names the skipped check
@@ -1070,19 +1070,16 @@ Use a disposable workspace and retain its session file for replay checks.
    event remains in session JSON for audit.
 7. Ask `Show me the current Goal.` Expected: `show_goal` uses the same bubble,
    preserves its tool-call id, produces no duplicate output, and changes no state.
-8. Implement a rubric-disabled Goal. Expected: only this explicit attempt gets
-   Goal context, no Plan fields are injected, and success completes as
-   `agent-declared`; an error or cancellation pauses it.
-9. Implement a rubric-enabled Goal. Verify separate rubric bubbles,
-   `needs_revision` continuation, `satisfied` -> `rubric-verified`, and resumable
-   `max_iterations_reached` via `/goal-resume`.
-10. Reopen a completed Goal with `/goal-show` and select Implement. Expected: the
-   same Goal starts a new attempt and increments its attempt count.
-11. Replace a completed Plan with a Goal and a completed Goal with a Plan.
-    Expected: replacement is automatic only after successful presentation.
-12. Attempt both replacement directions with incomplete formal work. Expected:
-    the structured Replace/Keep choice appears; Keep preserves the old artifact,
-    and accepting replacement still preserves it if generation later fails.
+8. Disable Rubrics and implement a Goal. Verify the exact Goal is supplied
+   once and no evaluation runs. Send a follow-up and check it stays ungraded.
+9. Enable Rubrics, reopen the same Goal and implement it. Check the separate
+   evaluation results and the current iteration cap.
+10. Reopen the Goal after a failed check and implement again. Verify a fresh
+    attempt with the same Goal and no saved status.
+11. Prepare a Plan with a Goal retained and repeat in reverse. Clear the
+    draft or cancel generation and verify the prior document survives.
+12. Repeat with Close and Implement. Each accepts the replacement without
+    a separate confirmation dialog.
 13. Reload a session with an exact `current_goal`, then try a retired
     `active_goal` session. Expected: the exact current Goal replays and the
     retired session is not migrated.
@@ -1359,15 +1356,11 @@ four times without prompts; expected: no added messages or model calls.
 7. Revise only the implementation approach. Expected: a complete replacement
    Plan with byte-identical Success Criteria. Revise the required outcome next;
    expected criteria are regenerated to reflect that change.
-8. With evaluation disabled, Implement. Expected: `active` then `completed`
-   with agent-declared completion. `/plan-resume` rejects the completed Plan.
-   Reopen it and Implement again; expected: a new attempt on the same Plan id.
-9. With evaluation enabled, exercise `needs_revision`, `satisfied`, and
-   `max_iterations_reached`. Expected: separate rubric bubbles; satisfied is
-   rubric-verified completion; the maximum state remains resumable.
-10. Close an incomplete Plan, exit, resume the session, and run `/plan-show`.
-    Expected: exact Plan fields, Success Criteria, status, rubric summary, and
-    actions return. Run `/plan-resume`; expected: immediate Act execution.
+8. Implement with evaluation off. Verify the Plan stays unchanged.
+9. Turn on Rubrics. Reopen the Plan and implement again. Check the grading
+   events, iteration cap and absence of a document completion badge.
+10. Close the Plan, restart and use `/plan-show`. Verify the exact fields,
+    Success Criteria and four actions return.
 11. Run `/plan-clear`. Expected: `current_plan` is removed while historical
     Plan and rubric bubbles remain in the transcript.
 
@@ -2450,6 +2443,29 @@ the original visual reference and comparison.
 
 ## Agent Teams final acceptance
 
+### Lead-only planning in Agent Teams
+
+1. In a fresh chat enter `/plan`, then `/team research the project`. Expect an
+   Act hint and no team. Try bare `/team` and check that it also leaves Plan intact.
+2. Enter `/act`, then `/team`. Try `/help`, `/tools`, `/plan-show`, `/goal-show`
+   and an unknown command. Check Chat for local feedback without new team mail.
+3. Enter `/plan inspect the README`, then `What risks did you find?`. Expect
+   both replies in Chat, a Lead-only indicator, and no teammate assignment.
+   Inspect Lead for thinking and tool activity. Verify it stays out of Chat.
+   Reopen the session and check the same separation and reply order.
+4. Ask Lead to finalize a Plan. Check that the Plan and review controls
+   appear in Chat and Lead stops showing as working while you decide.
+   Revise, check that Lead resumes, then implement the revision. Verify that
+   the old controls are inactive and implementation runs in Act.
+5. Return with `/act` and recruit a teammate. In each Inspector try
+   `/plan investigate`. Check that the draft stays put and no message is
+   delivered. Send an ordinary Chat message and check that Lead receives it.
+6. Give two teammates short research tasks. Wait for both reports and
+   Lead's reply. With everyone idle and no outstanding requests, enter
+   `/team` without requesting shutdown. Expect immediate disband and retained
+   public history. Repeat while a teammate is working and expect confirmation.
+   Cancel and verify the teammate can finish.
+
 ### Agent Teams upgrade checks
 
 Run the following on the pin, then repeat using a disposable environment
@@ -2809,3 +2825,18 @@ environment. Keep shell execution disabled.
    and automatically approved execute using a controlled harmless command.
    Confirm that Windows commands run separately or use && and that declining
    an approval causes no side effect.
+
+## Lead planning and reusable documents
+
+1. In Chat, create a Goal and select Close. Enable teams. Check the Goal
+   button, help entries, completions and tools are absent. Disband and
+   verify the same Goal reopens. Enable teams again.
+2. Enter `/plan`. Verify the Lead-only and Rubric notices. Request a formal
+   Plan. Clear the draft and confirm the Goal survives after disbanding.
+3. Repeat and select Implement. Verify the Goal is replaced. Check the
+   exact assignment appears once in Lead's Inspector, including after reload.
+   Check Team Chat for a compact notice and no duplicate Plan request.
+4. Hold a teammate approval until Lead is idle. Verify there is no premature
+   completion badge or grader. Approve and check normal delivery to Lead.
+5. Disband, enable Rubrics and implement the same Plan from Chat. Interrupt
+   at approval, reopen and answer it. Verify a single write and grading run.

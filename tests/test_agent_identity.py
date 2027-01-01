@@ -194,10 +194,7 @@ class AgentIdentityTests(unittest.IsolatedAsyncioTestCase):
             title="Interview question",
             objective=objective,
             success_criteria="- One interview question is provided.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         ))
-        self.assertIsNotNone(await session.start_artifact("goal"))
         self.reply("First response.")
         self.reply("Revised response.")
         executing = asyncio.Event()
@@ -209,7 +206,7 @@ class AgentIdentityTests(unittest.IsolatedAsyncioTestCase):
                 await release.wait()
 
         self.on_request = pause_during_execution
-        task = asyncio.create_task(session.prompt("Execute the approved Goal."))
+        task = asyncio.create_task(session.implement_artifact("goal"))
         try:
             await asyncio.wait_for(executing.wait(), timeout=8)
             self.assertIsNotNone(session.steer("Use a question about childhood."))

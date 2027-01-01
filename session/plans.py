@@ -1,25 +1,11 @@
-"""One authoritative durable Plan and its execution lifecycle."""
+"""One authoritative durable Plan document."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any, TypedDict
 
-from session.values import valid_artifact
-
-PLAN_STATUSES = {
-    "proposed",
-    "active",
-    "paused",
-    "max_iterations_reached",
-    "completed",
-}
-RESUMABLE_PLAN_STATUSES = {
-    "proposed",
-    "active",
-    "paused",
-    "max_iterations_reached",
-}
+from session.values import update_artifact_event_status, valid_artifact
 
 
 class Plan(TypedDict):
@@ -40,16 +26,10 @@ class SuccessCriteria(TypedDict):
 
 
 class PlanArtifact(Plan):
-    """The exact retained Plan plus Success Criteria and lifecycle metadata."""
+    """The exact retained Plan plus Success Criteria and document metadata."""
 
     id: str
     success_criteria: str
-    status: str
-    rubric_enabled: bool
-    rubric_iterations: int
-    last_rubric_status: str
-    completion_source: str
-    attempts: int
     created_at: str
     updated_at: str
 
@@ -60,7 +40,6 @@ def normalize_current_plan(value: Any) -> dict[str, Any] | None:
         value,
         fields=PlanArtifact.__required_keys__,
         list_fields=("key_changes", "test_plan", "assumptions"),
-        statuses=PLAN_STATUSES,
     ):
         return dict(value)
     return None
@@ -76,8 +55,6 @@ def plan_artifact(
     test_plan: list[str],
     assumptions: list[str],
     success_criteria: str,
-    rubric_enabled: bool,
-    rubric_iterations: int,
 ) -> dict[str, Any]:
     """Create a complete proposed PlanArtifact."""
     now = now_iso()
@@ -91,12 +68,6 @@ def plan_artifact(
             "test_plan": test_plan,
             "assumptions": assumptions,
             "success_criteria": success_criteria,
-            "status": "proposed",
-            "rubric_enabled": rubric_enabled,
-            "rubric_iterations": rubric_iterations,
-            "last_rubric_status": "",
-            "completion_source": "",
-            "attempts": 0,
             "created_at": now,
             "updated_at": now,
         }
@@ -118,77 +89,20 @@ def replace_current_plan(record: dict[str, Any], value: dict[str, Any]) -> dict[
         raise ValueError("replacement Plan is incomplete")
     previous_plan = current_plan(record)
     if previous_plan is not None:
-        _set_plan_event_status(record, previous_plan["id"], "superseded")
+        update_artifact_event_status(record, "plan", previous_plan["id"], "superseded")
     previous_goal = record.get("current_goal")
     if isinstance(previous_goal, dict):
-        _set_goal_event_status(record, str(previous_goal.get("id") or ""), "superseded")
+        update_artifact_event_status(record, "goal", str(previous_goal.get("id") or ""), "superseded")
     record["current_goal"] = None
     record["current_plan"] = normalized
     return normalized
 
 
-def start_plan_attempt(record: dict[str, Any]) -> dict[str, Any] | None:
-    """Start or restart execution of the exact retained Plan."""
-    value = current_plan(record)
-    if value is None:
-        return None
-    value["status"] = "active"
-    value["last_rubric_status"] = ""
-    value["completion_source"] = ""
-    value["attempts"] += 1
-    value["updated_at"] = now_iso()
-    record["current_plan"] = value
-    _set_plan_event_status(record, value["id"], "active")
-    return value
-
-
-def finish_plan_attempt(
-    record: dict[str, Any],
-    *,
-    rubric_status: str = "",
-    outcome: str = "completed",
-) -> dict[str, Any] | None:
-    """Finish or pause the active Plan attempt from observable runtime state."""
-    value = current_plan(record)
-    if value is None or value["status"] != "active":
-        return value
-    status = compact_text(rubric_status)
-    if status:
-        value["last_rubric_status"] = status
-    if outcome != "completed":
-        value["status"] = "paused"
-    elif not value["rubric_enabled"]:
-        value["status"] = "completed"
-        value["completion_source"] = "agent-declared"
-    elif status == "satisfied":
-        value["status"] = "completed"
-        value["completion_source"] = "rubric-verified"
-    elif status == "max_iterations_reached":
-        value["status"] = "max_iterations_reached"
-    else:
-        value["status"] = "paused"
-    value["updated_at"] = now_iso()
-    record["current_plan"] = value
-    _set_plan_event_status(record, value["id"], value["status"])
-    return value
-
-
-def pause_current_plan(record: dict[str, Any]) -> dict[str, Any] | None:
-    """Leave an interrupted or failed active Plan resumable."""
-    value = current_plan(record)
-    if value is None:
-        return None
-    if value["status"] == "active":
-        value["status"] = "paused"
-        value["updated_at"] = now_iso()
-        record["current_plan"] = value
-        _set_plan_event_status(record, value["id"], "paused")
-    return value
-
-
 def clear_current_plan(record: dict[str, Any]) -> dict[str, Any] | None:
     """Remove only current_plan while retaining immutable transcript events."""
     value = current_plan(record)
+    if value is not None:
+        update_artifact_event_status(record, "plan", value["id"], "cleared")
     record["current_plan"] = None
     return value
 
@@ -213,26 +127,6 @@ def plan_artifact_text(value: dict[str, Any]) -> str:
         lines.extend(f"- {item}" for item in value.get(key, []))
     lines.extend(["", "Success Criteria:", str(value.get("success_criteria") or "")])
     return "\n".join(lines)
-
-
-def _set_plan_event_status(record: dict[str, Any], plan_id: str, status: str) -> None:
-    for event in record.get("events", []):
-        if not isinstance(event, dict):
-            continue
-        plan = event.get("plan")
-        if event.get("type") == "plan" and isinstance(plan, dict) and str(plan.get("id") or "") == plan_id:
-            event["status"] = status
-            return
-
-
-def _set_goal_event_status(record: dict[str, Any], goal_id: str, status: str) -> None:
-    for event in record.get("events", []):
-        if not isinstance(event, dict):
-            continue
-        goal = event.get("goal")
-        if event.get("type") == "goal" and isinstance(goal, dict) and str(goal.get("id") or "") == goal_id:
-            event["status"] = status
-            return
 
 
 def compact_text(value: Any) -> str:

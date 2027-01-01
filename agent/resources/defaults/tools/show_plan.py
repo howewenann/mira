@@ -16,7 +16,7 @@ SHOW_PLAN_INTERRUPT_TYPE = "show_plan"
         "current or previous Plan. Do not research, summarize, reproduce the Plan in "
         "prose, prepare a replacement, or finalize it first. 'Previous Plan' means "
         "the retained current_plan, not arbitrary historical plans. This tool only "
-        "displays the Plan and does not alter its status."
+        "displays the Plan without changing or executing it."
     ),
 )
 def show_plan() -> str:

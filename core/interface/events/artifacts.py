@@ -11,7 +11,6 @@ ArtifactType = Literal["goal", "plan"]
 ArtifactPhase = Literal[
     "proposed",
     "implement",
-    "active",
     "revise",
     "close",
     "clear",
@@ -24,8 +23,7 @@ class ArtifactEvent(EventIdentity):
     """MIRA-only formal Goal or retained Plan lifecycle notification.
 
     ``phase`` is ``proposed`` while awaiting review, ``implement`` when a
-    proposal is accepted and started, ``active`` when a retained artifact is
-    started directly, ``revise``/``close``/``clear`` for review or retained
+    proposal or retained document is submitted for execution, ``revise``/``close``/``clear`` for review or retained
     lifecycle decisions, and ``cancelled`` when its interrupted review ends.
     """
 

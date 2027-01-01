@@ -190,14 +190,12 @@ sequenceDiagram
 
 Preparation, revision, and immediate implementation can all belong to the same
 outer `turn_id`. A later explicit attempt starts a new operation. To implement
-retained work, `await session.start_artifact(kind)`, then submit the execution
-instruction with `prompt()`. To revise retained work, use
+retained work, call `await session.implement_artifact(kind)`. To revise retained work, use
 `begin_artifact_revision(kind, artifact, feedback)` before prompting. Read the
 retained artifact from `snapshot().current_plan` or `.current_goal`.
 `clear_artifact()` removes it. Closing presentation controls retains it.
-Only one formal artifact is current; consumers should confirm replacement of
-incomplete work before staging another. Core commits a replacement only after
-successful presentation. Proposal review and retained-artifact operations have
+Only one formal artifact is current. Implement or Close accepts a proposal
+and replaces the previous document. Proposal review and retained-artifact operations have
 different semantics; see the reference.
 
 ## Cancellation, opening, and recovery
@@ -342,7 +340,7 @@ all consumers.
 | Discover and recover saved work | `snapshot(...).pending`, `resume_pending`, `continue_incomplete` |
 | Act/Plan mode and formal Plan generation | `set_mode`, `prompt`; artifact events and review requests |
 | Explicit Goal generation | `create_goal`; native criteria and review pipeline |
-| Show, implement, revise, close, clear Plan/Goal | Snapshot current artifact, `start_artifact` then `prompt`, `revise_artifact`, `dismiss_artifact`, `clear_artifact` |
+| Show, implement, revise, close, clear Plan/Goal | Snapshot current artifact, `implement_artifact`, `revise_artifact`, `dismiss_artifact`, `clear_artifact` |
 | Rubric settings, verification, grading and results | `mira.settings` editors + `apply_settings`; prompt/Goal execution and Rubric events |
 | Live/historical Inspector, parent-tool navigation | `inspection`, `inspections(origin_event_id=...)`, incremental inspection RuntimeEvents |
 | Workflow catalog, arguments, execution, cancellation, history | `commands("workflow")`, `workflow_invocation`, `run_workflow`, `cancel`, snapshot and inspection queries |

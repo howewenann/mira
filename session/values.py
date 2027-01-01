@@ -4,24 +4,20 @@ from __future__ import annotations
 
 from typing import Any
 
-LIFECYCLE_FIELDS = {"rubric_enabled", "rubric_iterations", "attempts"}
-OPTIONAL_ARTIFACT_TEXT = {"last_rubric_status", "completion_source"}
-
 
 def valid_artifact(
     value: Any,
     *,
     fields: frozenset[str],
     list_fields: tuple[str, ...],
-    statuses: set[str],
 ) -> bool:
     """Validate the shared exact shape of a current Plan or Goal artifact."""
     if not isinstance(value, dict) or set(value) != fields:
         return False
-    text_fields = fields - set(list_fields) - LIFECYCLE_FIELDS
+    text_fields = fields - set(list_fields)
     if any(not isinstance(value[field], str) for field in text_fields):
         return False
-    if any(not value[field].strip() for field in text_fields - OPTIONAL_ARTIFACT_TEXT):
+    if any(not value[field].strip() for field in text_fields):
         return False
     if any(
         not isinstance(value[field], list)
@@ -30,15 +26,19 @@ def valid_artifact(
         for field in list_fields
     ):
         return False
-    iterations = value["rubric_iterations"]
-    attempts = value["attempts"]
-    return (
-        value["status"] in statuses
-        and isinstance(value["rubric_enabled"], bool)
-        and isinstance(iterations, int)
-        and not isinstance(iterations, bool)
-        and 1 <= iterations <= 20
-        and isinstance(attempts, int)
-        and not isinstance(attempts, bool)
-        and attempts >= 0
-    )
+    return True
+
+
+def update_artifact_event_status(
+    record: dict[str, Any],
+    kind: str,
+    artifact_id: str,
+    status: str,
+) -> None:
+    for event in record.get("events", ()):
+        if not isinstance(event, dict):
+            continue
+        value = event.get(kind)
+        if event.get("type") == kind and isinstance(value, dict) and str(value.get("id") or "") == artifact_id:
+            event["status"] = status
+            return

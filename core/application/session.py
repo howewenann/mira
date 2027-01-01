@@ -24,9 +24,10 @@ from core.execution.turns import plan_thread_id, run_user_turn
 from core.interface import Frontend, FrontendEmitter, SessionSnapshot
 from core.interface.events import RuntimeEvent
 from session.dashboard import ExecutionClock, ensure_dashboard, normalize_dashboard
-from session.goals import clear_current_goal, current_goal, pause_current_goal, start_goal_attempt
-from session.plans import clear_current_plan, current_plan, pause_current_plan, start_plan_attempt
+from session.goals import clear_current_goal, current_goal
+from session.plans import clear_current_plan, current_plan
 from session.recorder import SessionRecorder
+from session.values import update_artifact_event_status
 from session.subagent_runs import clear_runs
 
 if TYPE_CHECKING:
@@ -42,9 +43,9 @@ class MiraSession:
     """One MIRA application session over native agents and graph threads."""
 
     GRAPH_MODE_KEYS = (
-        "planning", "executing_plan", "executing_goal", "plan_revision",
+        "planning", "plan_revision",
         "goal_staging", "goal_revision", "plan_counter",
-        "plan_runs", "plan_thread_id", "rubric_enabled", "rubric_max_iterations",
+        "plan_runs", "plan_thread_id",
         "pending_artifact",
         "goal_context_thread_id",
         "mode_transition",
@@ -207,11 +208,6 @@ class MiraSession:
                 recovery["interrupted_tool"] = "tools" in state.next or needs_tool_repair(state)
             break
         self.recovery = recovery
-        if recovery is None and (
-            self.mode.get("executing_plan") or self.mode.get("executing_goal")
-        ):
-            self.pause_active_artifacts()
-            await self.persist_graph_state()
 
     async def persist_graph_state(self) -> None:
         """Commit one semantic transition before exposing it as successful."""
@@ -278,6 +274,8 @@ class MiraSession:
 
     async def prompt(self, text: str, **kwargs: Any) -> Any:
         """Execute one complete ACT/PLAN/Goal workflow through the MIRA API."""
+        if implementation := kwargs.get("implementation"):
+            self._require_artifact_access(implementation)
         if self.runtime_state == "closed":
             raise RuntimeError("MIRA session is closed")
         if self._transitioning or self.application._runtime_transition:
@@ -366,7 +364,6 @@ class MiraSession:
             turn_error = exc
             with suppress(Exception):
                 await self.restore_graph_state()
-            self.pause_active_artifacts()
             if self.recovery is None:
                 self.mode.update(goal_staging=None, goal_revision=None, plan_revision=None)
                 if self.mode.get("planning"):
@@ -491,7 +488,6 @@ class MiraSession:
 
     def _reconcile_abandoned_mode(self, thread_id: str) -> None:
         """Close only the formal review or mode handoff owned by the abandoned turn."""
-        from core.application.artifacts import update_artifact_event_status
 
         if (self.mode.get("mode_transition") or {}).get("thread_id") == thread_id:
             self.mode["mode_transition"] = None
@@ -647,8 +643,15 @@ class MiraSession:
         self._transitioning = False
         self._team.available()
 
+    def _require_artifact_access(self, kind: str) -> None:
+        if kind not in {"plan", "goal"}:
+            raise ValueError("Unknown artifact kind")
+        if kind == "goal" and self._team.delivery is not None:
+            raise RuntimeError("Goals are available only in Chat mode.")
+
     async def begin_goal(self, objective: str) -> None:
         """Stage an explicit Goal request on an isolated planning thread."""
+        self._require_artifact_access("goal")
         self._begin_transition()
         try:
             if self.mode.get("goal_staging"):
@@ -669,7 +672,6 @@ class MiraSession:
                 "success_criteria": "",
                 "stage": PLANNING_STAGE_GOAL_RESEARCH,
                 "thread_id": thread_id,
-                "replacement_confirmed": True,
             }
             await self.persist_graph_state()
         finally:
@@ -677,6 +679,7 @@ class MiraSession:
 
     async def begin_artifact_revision(self, kind: str, artifact: dict[str, Any], feedback: str) -> None:
         """Stage revision of the exact retained formal artifact."""
+        self._require_artifact_access(kind)
         self._begin_transition()
         try:
             await self._begin_artifact_revision(kind, artifact, feedback)
@@ -714,33 +717,31 @@ class MiraSession:
             "success_criteria": "",
             "stage": PLANNING_STAGE_GOAL_RESEARCH,
             "thread_id": thread_id,
-            "replacement_confirmed": True,
         }
         await self.persist_graph_state()
 
-    async def start_artifact(self, kind: str) -> dict[str, Any] | None:
-        """Start one explicit retained Goal/Plan execution attempt."""
+    async def implement_artifact(self, kind: str) -> Any:
+        """Run the retained document once, using this session's current policy."""
+        self._require_artifact_access(kind)
         self._begin_transition()
         try:
-            return deepcopy(await self._start_artifact(kind))
+            await self._prepare_implementation(kind)
         finally:
             self._end_transition()
+        request = "Implement the approved plan." if kind == "plan" else "Work toward the retained Goal."
+        return await self.prompt(request, record_user=False, implementation=kind)
 
-    async def _start_artifact(self, kind: str) -> dict[str, Any] | None:
-        if (current_plan(self.record) if kind == "plan" else current_goal(self.record)) is None:
-            return None
+    async def _prepare_implementation(self, kind: str) -> None:
+        started = current_plan(self.record) if kind == "plan" else current_goal(self.record)
+        if started is None:
+            raise RuntimeError(f"No current {kind.title()}.")
         if kind == "plan" and self.mode["planning"]:
             await synchronize_conversation(self.plan_agent, plan_thread_id(self.record), self.agent, self.id)
         if kind == "goal" and self.mode.get("goal_context_thread_id"):
             await synchronize_conversation(
                 self.plan_agent, str(self.mode["goal_context_thread_id"]), self.agent, self.id,
             )
-        started = start_plan_attempt(self.record) if kind == "plan" else start_goal_attempt(self.record)
-        self.mode[f"current_{kind}"] = started
-        if started is None:
-            return None
-        self.mode[f"executing_{kind}"] = True
-        self.mode[f"executing_{'goal' if kind == 'plan' else 'plan'}"] = False
+        update_artifact_event_status(self.record, kind, started["id"], "submitted")
         if self.mode["planning"]:
             self.mode["mode_transition"] = {"mode": "act"}
         self.mode["planning"] = False
@@ -748,11 +749,11 @@ class MiraSession:
             self.mode["planning_stage"] = None
         await self.persist_graph_state()
         self.store.save(self.record)
-        FrontendEmitter(self.frontend, session_id=self.id).artifact(kind, "active", started)
-        return started
+        FrontendEmitter(self.frontend, session_id=self.id).artifact(kind, "implement", started)
 
     async def clear_artifact(self, kind: str) -> dict[str, Any] | None:
         """Clear only the authoritative current artifact, retaining history."""
+        self._require_artifact_access(kind)
         self._begin_transition()
         try:
             return deepcopy(await self._clear_artifact(kind))
@@ -769,16 +770,6 @@ class MiraSession:
         if value is not None:
             FrontendEmitter(self.frontend, session_id=self.id).artifact(kind, "clear", value)
         return value
-
-    def pause_active_artifacts(self) -> None:
-        """Leave interrupted formal execution resumable in authoritative state."""
-        if self.mode.get("executing_goal"):
-            self.mode["current_goal"] = pause_current_goal(self.record)
-            self.mode["executing_goal"] = False
-        if self.mode.get("executing_plan"):
-            self.mode["current_plan"] = pause_current_plan(self.record)
-            self.mode["executing_plan"] = False
-        self.store.save(self.record)
 
     def snapshot(self, *, include_transcript: bool = True) -> SessionSnapshot:
         """Return the consumer projection of current authoritative state."""
@@ -815,15 +806,13 @@ class MiraSession:
                 for key, value in resources.items()
             },
             rubric={
-                "enabled": bool(self.mode.get("rubric_enabled")),
+                "enabled": bool(self.mode.get("rubric_enabled")) and self._team.delivery is None,
                 "max_iterations": int(self.mode.get("rubric_max_iterations") or 3),
             },
             mcp=mcp_state,
             pending=self.pending_recovery,
             execution={
                 "planning": bool(self.mode.get("planning")),
-                "executing_plan": bool(self.mode.get("executing_plan")),
-                "executing_goal": bool(self.mode.get("executing_goal")),
                 "planning_stage": self.mode.get("planning_stage"),
                 "goal_staging": bool(self.mode.get("goal_staging")),
                 "goal_revision": bool(self.mode.get("goal_revision")),
@@ -887,8 +876,8 @@ class MiraSession:
 
     async def dismiss_artifact(self, kind: str) -> None:
         """Retain formal work while marking its historical controls closed."""
-        from core.application.artifacts import update_artifact_event_status
 
+        self._require_artifact_access(kind)
         self._begin_transition()
         try:
             artifact = current_plan(self.record) if kind == "plan" else current_goal(self.record)

@@ -13,10 +13,8 @@ from session.context import build_resume_context, normalize_session
 from session.goals import (
     clear_current_goal,
     current_goal,
-    finish_goal_attempt,
     goal_artifact,
     replace_current_goal,
-    start_goal_attempt,
 )
 from session.plans import plan_artifact, replace_current_plan
 from session.store import SessionStore
@@ -26,14 +24,12 @@ from agent.resources.defaults.tools.prepare_goal import prepare_goal
 from agent.planning.tool_context import PlanningToolContext
 
 
-def artifact(*, rubric: bool = False, goal_id: str = "goal-1") -> dict:
+def artifact(*, goal_id: str = "goal-1") -> dict:
     return goal_artifact(
         goal_id=goal_id,
         title="Durable Goal",
         objective="Deliver the requested result.",
         success_criteria="- The requested result exists and is verified.",
-        rubric_enabled=rubric,
-        rubric_iterations=4,
     )
 
 
@@ -43,10 +39,10 @@ class Store:
 
 
 class CurrentGoalTests(unittest.TestCase):
-    def test_goal_has_only_title_objective_criteria_and_lifecycle(self) -> None:
+    def test_goal_has_only_title_objective_criteria_and_identity(self) -> None:
         value = artifact()
         self.assertEqual(value["title"], "Durable Goal")
-        self.assertEqual(value["status"], "proposed")
+        self.assertNotIn("status", value)
         self.assertNotIn("plan", value)
         self.assertNotIn("proposal_id", value)
         self.assertNotIn("original_objective", value)
@@ -58,8 +54,6 @@ class CurrentGoalTests(unittest.TestCase):
             title="Short Story",
             objective=polished,
             success_criteria="- story.md contains the requested story.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         )
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -74,25 +68,9 @@ class CurrentGoalTests(unittest.TestCase):
         self.assertNotIn("authoritative_request", loaded["current_goal"])
         self.assertNotIn("authoritative_objective", loaded["current_goal"])
 
-    def test_agent_declared_and_rubric_verified_completion(self) -> None:
-        plain = {"events": [], "current_goal": artifact()}
-        start_goal_attempt(plain)
-        self.assertEqual(finish_goal_attempt(plain)["completion_source"], "agent-declared")
-
-        graded = {"events": [], "current_goal": artifact(rubric=True)}
-        start_goal_attempt(graded)
-        self.assertEqual(
-            finish_goal_attempt(graded, rubric_status="satisfied")["completion_source"],
-            "rubric-verified",
-        )
-
-    def test_max_iterations_is_resumable_and_clear_keeps_events(self) -> None:
-        value = artifact(rubric=True)
+    def test_clear_keeps_events(self) -> None:
+        value = artifact()
         record = {"events": [{"type": "goal", "goal": value, "status": "proposed"}], "current_goal": value}
-        start_goal_attempt(record)
-        capped = finish_goal_attempt(record, rubric_status="max_iterations_reached")
-        self.assertEqual(capped["status"], "max_iterations_reached")
-        self.assertEqual(start_goal_attempt(record)["attempts"], 2)
         self.assertEqual(clear_current_goal(record)["id"], "goal-1")
         self.assertEqual(len(record["events"]), 1)
 
@@ -104,7 +82,7 @@ class CurrentGoalTests(unittest.TestCase):
             plan_id="plan-1", title="Plan", objective="Do it.",
             context_and_constraints="No constraints.", key_changes=["Do it."],
             test_plan=["Verify it."], assumptions=["None."],
-            success_criteria="- It is done.", rubric_enabled=False, rubric_iterations=3,
+            success_criteria="- It is done.",
         )
         replace_current_plan(record, plan)
         self.assertIsNone(record["current_goal"])
@@ -133,7 +111,6 @@ class CurrentGoalTests(unittest.TestCase):
             plan_id="plan-1", title="Plan", objective="Do it.",
             context_and_constraints="No constraints.", key_changes=["Do it."],
             test_plan=["Verify it."], assumptions=["None."], success_criteria="- Done.",
-            rubric_enabled=False, rubric_iterations=3,
         )
         record = SessionStore(Path(".")).new(session_id="s", workspace=Path("workspace"))
         record["current_plan"] = plan
@@ -190,9 +167,8 @@ class GoalExecutionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_explicit_attempt_injects_exact_criteria_and_completes_without_rubric(self) -> None:
         value = artifact()
-        value["status"] = "active"
         session = {"id": "session-1", "workspace": ".", "turns": 0, "events": [], "current_goal": value}
-        mode = {"planning": False, "executing_goal": True, "executing_plan": False, "rubric_enabled": False, "rubric_max_iterations": 3}
+        mode = {"planning": False, "rubric_enabled": False, "rubric_max_iterations": 3}
         captured = {}
 
         async def fake_run_turn(**kwargs):
@@ -202,13 +178,13 @@ class GoalExecutionTests(unittest.IsolatedAsyncioTestCase):
         with patch("tests.support.turns.run_turn", fake_run_turn):
             await run_user_turn(
                 agent=SimpleNamespace(), plan_agent=SimpleNamespace(), renderer=SimpleNamespace(),
-                store=Store(), session=session, mode=mode, text="Implement.", record_user=False,
+                store=Store(), session=session, mode=mode, text="Implement.", record_user=False, implementation="goal",
             )
 
         self.assertIsNone(captured["rubric"])
         self.assertIn(value["success_criteria"], captured["text"])
-        self.assertEqual(session["current_goal"]["status"], "completed")
-        self.assertEqual(session["current_goal"]["completion_source"], "agent-declared")
+        self.assertNotIn("status", session["current_goal"])
+        self.assertEqual(session["current_goal"], value)
 
 
 if __name__ == "__main__":

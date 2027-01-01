@@ -11,7 +11,7 @@ COMMAND_HELP_SECTIONS = (
         (
             ("/help", "show key bindings, autocomplete, usage notes, and commands"),
             ("/mira", "display a fresh MIRA splash"),
-            ("/session", "show conversation identity, mode, goals, plans, workspace, and turns"),
+            ("/session", "show conversation identity, mode, retained work, workspace, and turns"),
             ("/exit", "quit MIRA"),
             ("/quit", "quit MIRA (alias of /exit)"),
         ),
@@ -36,11 +36,9 @@ COMMAND_HELP_SECTIONS = (
             ("/workflows", "list launchable local Workflows and their inputs"),
             ("/plan [prompt]", "enter conversational read-only Plan mode, optionally sending a prompt"),
             ("/plan-show", "show the exact retained current Plan"),
-            ("/plan-resume", "resume an incomplete retained Plan in Act mode"),
             ("/plan-clear", "remove the retained current Plan without deleting history"),
             ("/goal <prompt>", "create a durable Objective + Success Criteria Goal"),
             ("/goal-show", "show the exact retained current Goal"),
-            ("/goal-resume", "resume an incomplete retained Goal in Act mode"),
             ("/goal-clear", "remove the retained current Goal without deleting history"),
             ("/act", "return to action mode"),
         ),
@@ -74,9 +72,16 @@ COMMAND_HELP_SECTIONS = (
 )
 
 
-def command_help_entries() -> Iterator[tuple[str, str]]:
+def command_help_sections(*, team: bool = False):
+    for section, entries in COMMAND_HELP_SECTIONS:
+        if team:
+            entries = tuple(item for item in entries if not item[0].startswith("/goal"))
+        yield section, entries
+
+
+def command_help_entries(*, team: bool = False) -> Iterator[tuple[str, str]]:
     """Yield command usage and descriptions in help-section order."""
-    for _section, commands in COMMAND_HELP_SECTIONS:
+    for _section, commands in command_help_sections(team=team):
         yield from commands
 
 
@@ -85,4 +90,4 @@ def command_insertion(usage: str) -> str:
     return usage.partition(" ")[0]
 
 
-__all__ = ["COMMAND_HELP_SECTIONS", "command_help_entries", "command_insertion"]
+__all__ = ["COMMAND_HELP_SECTIONS", "command_help_sections", "command_help_entries", "command_insertion"]

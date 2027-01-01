@@ -70,7 +70,9 @@ class TextualFrontend(RendererAdapter):
         result = super()._call(method, *args, **kwargs)
         if isinstance(event, (MessageEvent, ToolEvent)) and self.renderer.is_mounted:
             with suppress(NoMatches):
-                self.renderer.team_ui.execution_log.retain_frontend_event(event)
+                team = self.renderer.team_ui
+                log = team.conversation_log if isinstance(event, MessageEvent) and event.phase == "content" else team.execution_log
+                log.retain_frontend_event(event)
         return result
 
     async def request(self, request: FrontendRequest) -> Any:

@@ -326,35 +326,10 @@ class Renderer:
         return {"action": "close"}
 
     def render_current_plan(self, plan: dict[str, Any]) -> None:
-        """Render an exact retained Plan for the show_plan control tool."""
-        policy = (
-            "Automatic evaluation enabled."
-            if plan.get("rubric_enabled")
-            else "Automatic evaluation disabled."
-        )
-        details = [policy, f"Status: {plan.get('status') or 'proposed'}"]
-        if plan.get("last_rubric_status"):
-            details.append(
-                f"Last result: {str(plan['last_rubric_status']).replace('_', ' ')}"
-            )
-        if plan.get("completion_source"):
-            details.append(f"Completion: {plan['completion_source']}")
-        body = f"{plan_artifact_text(plan)}\n\n{' · '.join(details)}"
-        self.transcript.block("plan", body)
+        self.transcript.block("plan", plan_artifact_text(plan))
 
     def render_current_goal(self, goal: dict[str, Any]) -> None:
-        """Render an exact retained Goal for the show_goal control tool."""
-        policy = (
-            "Automatic evaluation enabled."
-            if goal.get("rubric_enabled")
-            else "Automatic evaluation disabled."
-        )
-        details = [policy, f"Status: {goal.get('status') or 'proposed'}"]
-        if goal.get("last_rubric_status"):
-            details.append(f"Last result: {str(goal['last_rubric_status']).replace('_', ' ')}")
-        if goal.get("completion_source"):
-            details.append(f"Completion: {goal['completion_source']}")
-        self.transcript.block("goal", f"{goal_artifact_text(goal)}\n\n{' · '.join(details)}")
+        self.transcript.block("goal", goal_artifact_text(goal))
 
     def truncate(self, value: Any) -> str:
         """Return a single-line string shortened to the configured display size."""

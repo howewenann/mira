@@ -346,26 +346,23 @@ class SqliteSessionTests(unittest.IsolatedAsyncioTestCase):
                 plan_id="plan-1", title="Test plan", objective="Build it",
                 context_and_constraints="Keep it small", key_changes=["One change"],
                 test_plan=["Run tests"], assumptions=["None"],
-                success_criteria="It works", rubric_enabled=True, rubric_iterations=2,
+                success_criteria="It works",
             )
             replace_current_plan(session.record, plan)
             await asyncio.wait_for(session.persist_graph_state(), timeout=5)
             first.store.save(session.record)
-            await session.start_artifact("plan")
             await self.stop(first)
 
-            second = await self.start(workspace)
+            second = await self.start(workspace, rubric=True)
             restored = await second.open_session("formal")
+            self.assertTrue(restored.mode["rubric_enabled"])
             self.assertEqual(restored.record["current_plan"]["key_changes"], ["One change"])
-            self.assertEqual(restored.record["current_plan"]["attempts"], 1)
-            self.assertEqual(restored.record["current_plan"]["status"], "paused")
-            restored.pause_active_artifacts()
-            await restored.persist_graph_state()
+            self.assertEqual(restored.record["current_plan"], plan)
             await restored.clear_artifact("plan")
             await restored.begin_goal("New objective")
             goal = goal_artifact(
                 goal_id="goal-1", title="Test goal", objective="New objective",
-                success_criteria="Done", rubric_enabled=False, rubric_iterations=3,
+                success_criteria="Done",
             )
             replace_current_goal(restored.record, goal)
             await restored.persist_graph_state()
@@ -375,6 +372,7 @@ class SqliteSessionTests(unittest.IsolatedAsyncioTestCase):
             third = await self.start(workspace)
             try:
                 reopened = await third.open_session("formal")
+                self.assertFalse(reopened.mode["rubric_enabled"])
                 self.assertIsNone(reopened.record["current_plan"])
                 self.assertEqual(reopened.record["current_goal"]["success_criteria"], "Done")
                 self.assertEqual(reopened.mode["goal_staging"]["thread_id"], "formal:plan:1")

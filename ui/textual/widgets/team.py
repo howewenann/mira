@@ -214,6 +214,9 @@ class TeamActivity(Static):
         self.update(f"{SPINNER_FRAMES[self._frame]} {names} {verb} {action}...")
 
 
+TEAM_PLAN_NOTICE = "Lead received the Plan for implementation."
+
+
 def split_team_history(events):
     """Keep ordinary turns in Chat across any number of enable/disband cycles."""
     public, private = [], []
@@ -221,9 +224,19 @@ def split_team_history(events):
     enabled = False
     for event in events:
         metadata = event.get("metadata", {})
+        if metadata.get("team_plan_implementation"):
+            private.append(event)
+            public.append({**event, "type": "info", "text": TEAM_PLAN_NOTICE, "metadata": {}})
+            continue
         if "team_mode" in metadata:
             enabled = metadata["team_mode"]
-        elif event["type"] not in {"user", "team_message"} and not metadata.get("team_member_id"):
+        elif (
+            event["type"] not in {"user", "team_message"}
+            and not (event.get("mode") == "planning" and event["type"] in {
+                "assistant", "plan", "steering", "steering_boundary",
+            })
+            and not metadata.get("team_member_id")
+        ):
             if enabled or event.get("turn_id") in team_turns or event.get("team_coordination"):
                 private.append(event)
                 continue

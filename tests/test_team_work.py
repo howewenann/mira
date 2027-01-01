@@ -17,7 +17,7 @@ from agent.teams.delivery import TeamDelivery
 from agent.teams.lifecycle import TeamBinding
 from agent.teams.middleware import TeamCommunicationMiddleware
 from agent.teams.registry import TeamRegistry
-from agent.teams.work import Mutation
+from agent.teams.work import Mutation, Shutdown
 from agent.teams.work_store import check_checkpoint, read_work
 from agent.teams.work_tools import LEAD_TOOLS, MEMBER_TOOLS, TOOLS
 from core.execution.recovery import RecoveryError
@@ -481,6 +481,31 @@ class RegistryTests(unittest.IsolatedAsyncioTestCase):
 class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
     start = start_scripted
 
+    async def test_settled_disband_only_requires_ack_for_requested_shutdown(self):
+        async def script(messages):
+            if not inputs(messages)[0].startswith("Your name is") and "hire" not in results(messages):
+                return answer("", recruit("Ada", "hire"))
+            return answer("NO_UPDATE")
+
+        app = await self.start(script)
+        main = await app.open_session()
+        await main.enable_team()
+        await bounded(main.prompt("Recruit Ada"))
+        local = main._team.local
+        ada = local.registry.resolve("Ada")
+        await bounded(local._threads[ada.thread_id].job)
+        self.assertFalse(main.team_disband_needs_confirmation())
+        shutdown = main._team.delivery.work.state.shutdown
+        for accepted in (None, False, True):
+            # Even a yes needs its delivery receipts before the exchange is settled.
+            shutdown[ada.id] = Shutdown(request_id="check", accepted=accepted)
+            self.assertTrue(main.team_disband_needs_confirmation())
+            with self.assertRaisesRegex(RuntimeError, "acknowledgement"):
+                await main.disband_team(confirmed=False)
+        shutdown.clear()
+        await main.disband_team(confirmed=False)
+        self.assertFalse(main.team_enabled)
+
     async def test_lead_reconciles_duplicate_qa_assignment_through_owner(self):
         async def script(messages):
             prompts, done = inputs(messages), results(messages)
@@ -519,6 +544,10 @@ class NativeWorkTests(unittest.IsolatedAsyncioTestCase):
         notice, = [e for e in main.record["events"] if "team_board" in e.get("metadata", {})]
         self.assertIn("2 of 2 complete", notice["text"])
         self.assertEqual([row["owner"] for row in notice["metadata"]["team_board"]], ["QA", "QA"])
+        self.assertFalse(delivery.work.state.shutdown)
+        self.assertFalse(main.team_disband_needs_confirmation())
+        await main.disband_team(confirmed=False)
+        self.assertFalse(main.team_enabled)
 
     async def test_unfinished_notice_waits_for_last_idle_teammate(self):
         release = asyncio.Event()

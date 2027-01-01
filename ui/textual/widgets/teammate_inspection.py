@@ -127,19 +127,12 @@ class TeammatePrompts(PromptInteractions):
         return await self.panel.ask_mcp_form("MCP Input", message, schema)
 
     async def show_plan(self, interrupt):
-        return await self._show_artifact("plan")
-
-    async def show_goal(self, interrupt):
-        return await self._show_artifact("goal")
-
-    async def _show_artifact(self, kind: str) -> str:
-        artifact = self.transcript.get(f"current_{kind}")
+        artifact = self.transcript.get("current_plan")
         if artifact is None:
-            message = f"No current {kind.title()}."
-            self.log.system_message(message)
-            return message
-        getattr(self.log, f"present_{kind}")(artifact, active=False, status=artifact["status"])
-        return f"Current {kind.title()} rendered."
+            self.log.system_message("No current Plan.")
+            return "No current Plan."
+        self.log.present_plan(artifact, active=False)
+        return "Current Plan rendered."
 
 
 class TeammateInspector:
@@ -275,7 +268,7 @@ class TeammateInspector:
                 self.panel = panel
                 self.worker = self.inspector.run_worker(
                     self._present_request(self._owner, pending, panel, {
-                        key: view.transcript.get(key) for key in ("current_plan", "current_goal")
+                        "current_plan": view.transcript.get("current_plan")
                     }),
                     name="teammate-interaction",
                 )

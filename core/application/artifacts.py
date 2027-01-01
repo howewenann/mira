@@ -5,8 +5,9 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from session.context import append_event
-from session.goals import goal_artifact, replace_current_goal, start_goal_attempt
-from session.plans import plan_artifact, replace_current_plan, start_plan_attempt
+from session.values import update_artifact_event_status
+from session.goals import goal_artifact, replace_current_goal
+from session.plans import plan_artifact, replace_current_plan
 
 ArtifactKind = Literal["goal", "plan"]
 
@@ -21,10 +22,6 @@ def prepare_artifact_review(
     raw_value = getattr(interrupt, "value", interrupt)
     raw = raw_value if isinstance(raw_value, dict) else {}
     artifact_id = next_artifact_id(kind, record, mode)
-    common = {
-        "rubric_enabled": bool(mode.get("rubric_enabled")),
-        "rubric_iterations": int(mode.get("rubric_max_iterations") or 3),
-    }
     if kind == "goal":
         objective = str(raw.get("objective") or "")
         criteria = str(raw.get("success_criteria") or "")
@@ -35,7 +32,6 @@ def prepare_artifact_review(
             title=compact_text(raw.get("title")) or "Goal",
             objective=objective,
             success_criteria=criteria,
-            **common,
         )
     else:
         objective = str(raw.get("objective") or "")
@@ -51,7 +47,6 @@ def prepare_artifact_review(
             test_plan=compact_items(raw.get("test_plan"), "Describe the tests or checks to create."),
             assumptions=compact_items(raw.get("assumptions"), "No additional assumptions."),
             success_criteria=criteria,
-            **common,
         )
     event = append_event(
         record,
@@ -77,6 +72,10 @@ def resolve_artifact_review(
     if action not in {"implement", "close", "revise", "clear"}:
         raise RuntimeError(f"unknown {kind} review action")
     artifact_id = str(artifact.get("id") or "")
+    if action in {"revise", "clear"}:
+        update_artifact_event_status(record, kind, artifact_id, "rejected" if action == "revise" else "cleared")
+        return {}
+
     previous_plan = record.get("current_plan") if isinstance(record.get("current_plan"), dict) else None
     previous_goal = record.get("current_goal") if isinstance(record.get("current_goal"), dict) else None
     detail = {
@@ -84,47 +83,26 @@ def resolve_artifact_review(
         "previous_goal_id": str((previous_goal or {}).get("id") or ""),
     }
 
-    if action in {"revise", "clear"}:
-        update_artifact_event_status(record, kind, artifact_id, "rejected" if action == "revise" else "cleared")
-        return detail
-
     if kind == "plan":
         accepted = replace_current_plan(record, artifact)
         mode["current_plan"] = accepted
         mode["current_goal"] = None
+        mode["goal_context_thread_id"] = None
     else:
         accepted = replace_current_goal(record, artifact)
         mode["current_goal"] = accepted
         mode["current_plan"] = None
 
     if action == "implement":
-        accepted = start_plan_attempt(record) if kind == "plan" else start_goal_attempt(record)
-        mode[f"executing_{kind}"] = True
-        mode[f"executing_{'goal' if kind == 'plan' else 'plan'}"] = False
         if mode["planning"]:
             mode["mode_transition"] = {"mode": "act"}
         mode["planning"] = False
-        update_artifact_event_status(record, kind, artifact_id, "active")
+        update_artifact_event_status(record, kind, artifact_id, "submitted")
     else:
         update_artifact_event_status(record, kind, artifact_id, "closed")
     mode["planning_stage"] = "plan_research"
     detail["accepted"] = accepted
     return detail
-
-
-def update_artifact_event_status(
-    record: dict[str, Any],
-    kind: ArtifactKind,
-    artifact_id: str,
-    status: str,
-) -> None:
-    for event in record.get("events", ()):
-        if not isinstance(event, dict):
-            continue
-        value = event.get(kind)
-        if event.get("type") == kind and isinstance(value, dict) and str(value.get("id") or "") == artifact_id:
-            event["status"] = status
-            return
 
 
 def next_artifact_id(kind: ArtifactKind, record: dict[str, Any], mode: dict[str, Any]) -> str:
@@ -156,5 +134,4 @@ __all__ = [
     "ArtifactKind",
     "prepare_artifact_review",
     "resolve_artifact_review",
-    "update_artifact_event_status",
 ]

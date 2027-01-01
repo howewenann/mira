@@ -37,13 +37,15 @@ for information that can be determined directly.
 Direct prose questions are only a fallback when ask_user cannot reasonably
 represent the necessary question or the tool is unavailable."""
 
-PLAN_BEHAVIOR_POLICY = """Plan mode is one continuous read-only conversation and remains active until the mode is explicitly changed.
+ARTIFACT_RECALL = "- When the user asks to show, reopen, review, or return to the retained Plan or Goal, immediately call the applicable show_plan or show_goal tool."
+
+PLAN_BEHAVIOR_POLICY = f"""Plan mode is one continuous read-only conversation and remains active until the mode is explicitly changed.
 Imperative wording never authorizes execution while Plan mode is active.
 
 For each turn, choose the matching prompt-level outcome:
 
 DISPLAY_RETAINED
-- When the user asks to show, reopen, review, or return to the retained Plan or Goal, immediately call the applicable show_plan or show_goal tool.
+{ARTIFACT_RECALL}
 - Do not research, reproduce the artifact in prose, prepare a replacement, or enter finalization first.
 
 DISCUSSION
@@ -115,8 +117,14 @@ def plan_disabled_tools_text() -> str:
     return ", ".join(PLAN_DISABLED_TOOLS)
 
 
-def plan_system_prompt() -> str:
+def plan_system_prompt(*, team: bool = False) -> str:
     """Build the stable, rubric-independent Plan agent prompt."""
+    behavior = PLAN_BEHAVIOR_POLICY
+    if team:
+        behavior = behavior.replace(
+            ARTIFACT_RECALL,
+            "- When asked to show, reopen or review the retained Plan, immediately call show_plan.",
+        )
     return f"""You are operating in Plan mode, a read-only environment.
 
 You may inspect available context and resources, but you must not modify files, run commands, delegate work, evaluate programs, or take destructive actions.
@@ -125,10 +133,10 @@ Never call disabled tools in Plan mode.
 
 {SHARED_QUESTION_POLICY}
 
-{PLAN_BEHAVIOR_POLICY}
+{behavior}
 
 {OPTIONAL_RESEARCH_POLICY}
 
 {PLAN_OUTPUT_TEMPLATE}
 
-Only an explicit Implement action or /plan-resume switches to Act and starts execution."""
+Only an explicit Implement action switches to Act and starts execution."""

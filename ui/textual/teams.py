@@ -79,6 +79,13 @@ class TeamUI:
         return self.lead.transcript if self.enabled else self.app.query_one("#chat-log", ChatLog)
 
     @property
+    def conversation_log(self) -> ChatLog:
+        """Lead replies directly in Chat during planning. Execution stays in the Inspector."""
+        if self.enabled and self.app.mode.get("planning"):
+            return self.app.query_one("#chat-log", ChatLog)
+        return self.execution_log
+
+    @property
     def subagents(self) -> SubagentsPanel:
         return self.lead.subagents if self.enabled else self.app.query_one(SubagentsPanel)
 
@@ -94,7 +101,7 @@ class TeamUI:
 
     async def interact(self, request, respond):
         """Keep the original foreground request alive independently of Inspector selection."""
-        if not self.enabled or not isinstance(request, (
+        if not self.enabled or self.app.mode.get("planning") or not isinstance(request, (
             ApprovalRequest, AskUserRequest, MCPElicitationRequest, ArtifactReviewRequest,
         )):
             return await respond(request)
@@ -156,6 +163,9 @@ class TeamUI:
 
     def address(self, event: PromptBox.Submitted, *, recipient: str = "", history: str = "") -> bool:
         prompt = event.prompt
+        if recipient and event.value.lstrip().startswith("/"):
+            self.app.notify("Use Chat for slash commands. Inspectors accept /continue and /recover.", severity="warning")
+            return True
         try:
             addressed, operation = self.app.core_session.route_team_prompt(
                 event.value, recipient=recipient, default_lead=True,
@@ -265,7 +275,10 @@ class TeamUI:
         if self.app.sidebar_kind == "team":
             self.app._sync_sidebar_heading()
         self.app.query_one(TeamActivity).reconcile(roster)
-        chat.team_enabled = enabled
+        if chat.team_enabled != enabled:
+            chat.set_team_mode(enabled)
+            self.app._refresh_startup_splash()
+            self.app._sync_artifact_button()
         recipients = self.app.core_session.team_recipient_names() if enabled else ()
         self.app.query_one(AutocompleteInput).set_team_members(recipients)
 

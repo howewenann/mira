@@ -79,10 +79,9 @@ Async operations must be awaited. Use one prompt at a time per session.
 | `await session.resume_pending()` | Redisplay a saved request and resume its checkpoint | Same outer identity; returns result or `None` if no pending request. |
 | `await session.continue_incomplete()` | Explicitly continue uncertain saved work | Side effects may repeat; returns result or `None`. |
 | `await session.begin_goal(objective)` | Stage explicit Goal preparation | Follow with `prompt(objective)`; requires Act and Plan agents. |
-| `await session.start_artifact(kind)` | Begin an explicit retained Plan/Goal attempt | Returns artifact mapping or `None`; follow with prompt to execute. |
+| `await session.implement_artifact(kind)` | Execute the retained Plan or Goal once | Returns the turn result. Requires a matching retained document. |
 | `await session.begin_artifact_revision(kind, artifact, feedback)` | Stage replacement of an exact retained artifact | Follow with a prompt; successful presentation commits replacement. |
 | `await session.clear_artifact(kind)` | Remove retained artifact | Returns removed mapping or `None`. |
-| `session.pause_active_artifacts()` | Mark interrupted formal work resumable | Synchronous; Core already uses it during interrupted turns. |
 | `await session.close()` | Release one conversation's live state and connection | Cancels/joins active prompt, saves duration, emits `closed`; inspection queries become empty. |
 | `await app.delete_session(session_id)` | Remove a saved conversation | Closes active projection first; returns bool. |
 | `await app.clear_sessions()` | Remove all saved conversations | Closes sessions first; returns count. |
@@ -250,15 +249,15 @@ await session.create_goal("Deliver the requested outcome")
 Owned frontends also use these public session operations for retained formal
 work:
 
-- `session.start_artifact("goal" | "plan")` starts or resumes the retained
-  artifact and returns its mapping, or `None` if none exists.
+- `session.implement_artifact(kind)` executes the retained document once.
+  Chat uses the current Rubric configuration. Agent Teams accepts only Plans
+  and gives Lead responsibility for verification.
 - `session.begin_artifact_revision(kind, artifact, feedback)` stages an exact
   replacement before the next prompt.
 - `session.clear_artifact("goal" | "plan")` clears only that retained artifact
   and returns the removed mapping, or `None`.
-- `session.pause_active_artifacts()` makes interrupted formal work resumable.
 
-The first three operations above are async and must be awaited. Only one
+Await each operation. Only one
 current Goal or Plan is authoritative at a time. `await session.revise_artifact(kind,
 feedback)` stages and executes a revision in one operation. `await
 session.dismiss_artifact(kind)` hides historical controls while retaining current
@@ -362,7 +361,7 @@ for the durable aggregate display.
 ### `ArtifactEvent`
 
 `artifact_type` is `goal` or `plan`. `phase` is one of `proposed`,
-`implement`, `active`, `revise`, `close`, `clear`, or `cancelled`. The event
+`implement`, `revise`, `close`, `clear`, or `cancelled`. The event
 includes `artifact`, `artifact_id`, and optional decision details. Durable
 completion/pause status is authoritative in `session.snapshot()`.
 

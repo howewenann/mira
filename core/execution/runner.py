@@ -878,7 +878,7 @@ async def run_turn(
                         stream_tool_calls_observed=stream_tool_calls_observed,
                     )
                 )
-            if include_rubric_state and isinstance(rubric, str) and rubric.strip():
+            if include_rubric_state and (rubric or resume_interrupts or resume_incomplete):
                 state = await completed_agent_state(agent, config)
                 result.rubric_status = str(state.get("_rubric_status") or "")
                 if not result.rubric_status and result.rubric_evaluations:

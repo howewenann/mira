@@ -857,25 +857,17 @@ portable or would add a second model judgment.
 
 ### Plan persistence and review
 
-When a Plan is current, `current_plan` stores its stable id, Plan fields,
-separate Success Criteria, status, rubric policy and cap, latest overall rubric
-result, completion source, attempts, and timestamps while `current_goal` is
-null. Supported
-statuses are `proposed`, `active`, `paused`, `max_iterations_reached`, and
-`completed`. Dedicated Plan events remain durable history, while their chat
-projection may be hidden after an explicit Close or Clear. A session-level
-LangGraph checkpoint owns the current artifact; JSON retains its visible copy.
-Session normalization requires the exact current `current_plan` fields and
-types. A populated malformed or retired Plan artifact rejects the session;
-retired Summary, generic-stage, and pre-staging transcript event shapes are
-not projected as Plan events.
+A session retains one reusable Plan or Goal. The document stores its stable
+identity, content, Success Criteria and timestamps. The semantic LangGraph
+checkpoint owns the document and JSON retains a visible copy. Session loading
+requires the exact current schema. Earlier lifecycle-bearing records are
+unsupported. Review events preserve history and control bubble visibility.
 
-The Plan bubble uses Plan colours for Plan content, rubric colours for Success
-Criteria, and muted text for automatic-evaluation policy and status. A newly
+A newly
 finalized Plan is provisional while its exact identity-bound review waiter is
 pending; rendering it does not replace durable current work. Implement and
 Close accept it and only then supersede the previous artifact. Implement starts
-the attempt and the same outer MIRA turn runs the separate ACT graph and rubric.
+the Act graph in the same outer turn using the current execution policy.
 Revise rejects the draft, runs another PLAN phase inside that same outer turn,
 and calls `SuccessCriteriaService.revise()`; approach-only feedback preserves
 criteria exactly. Clear rejects the draft and leaves any older retained formal
@@ -887,22 +879,25 @@ bubble rather than appending duplicates.
 
 `/plan-show` and the read-only `show_plan` control tool call the same renderer
 and make no Plan-generating model call. `/plan-clear` removes only
-`current_plan`. `/plan-resume` accepts every incomplete state, including a
-never-run `proposed` Plan, switches to Act, and continues immediately; completed
-Plans must be deliberately reopened and implemented again.
+`current_plan`.
 
-### Plan execution and completion
+### Plan and Goal execution
 
-Rubric-disabled successful attempts complete as `agent-declared`. Rubric-enabled
-attempts pass the exact Success Criteria to DeepAgents: `satisfied` completes as
-`rubric-verified`, `needs_revision` continues upstream iteration,
-`max_iterations_reached` remains resumable, and runtime, grader, or cancellation
-failures pause the Plan. Detailed evaluations remain separate rubric events.
+Each Implement authorizes one Act request containing the exact document.
+Ordinary follow-ups do not start another implementation. In Chat, current
+Rubric settings determine whether DeepAgents evaluates the Success Criteria
+and how many iterations are available. Grader results remain separate events.
+A fresh Implement starts a fresh evaluation. Native interrupt recovery and
+`/continue` use the in-flight graph checkpoint, including its original request
+and grading state. They never submit a second implementation.
 
-**Why:** This preserves safe conversational planning while making the final
-artifact exact, durable, criteria-led, and independently recallable after
-compaction or reload. Rubrics evaluate execution rather than changing what Plan
-MIRA constructs.
+With Agent Teams enabled, only Lead plans. Teammates stay in Act. Implement
+supplies the Plan and verification instructions as a private Lead request.
+The Inspector shows the request once and Chat gives a short notice. Ordinary
+team delivery, work items, steering and approvals continue unchanged. Lead
+verifies the integrated result and may delegate independent review. Automatic
+Rubric grading is disabled. A Lead turn can finish before teammates finish,
+so a turn result cannot establish completion of the document.
 
 **Where to check:** [agent/planning/policy.py](agent/planning/policy.py),
 [agent/planning/criteria.py](agent/planning/criteria.py), [agent/middleware/](agent/middleware/), [session/plans.py](session/plans.py),
@@ -971,32 +966,14 @@ evidence, unless that execution behavior is itself part of the required result.
 
 ### Formal artifact review and execution
 
-The durable `GoalArtifact` stores id, title, objective, Success Criteria,
-status, snapshotted rubric policy and cap, latest overall rubric result,
-completion source, attempts, and timestamps. Its statuses are `proposed`,
-`active`, `paused`, `max_iterations_reached`, and `completed`. Dedicated `goal`
-events preserve exact artifacts. Session normalization requires the exact
-current `current_goal` fields and types; a populated malformed or retired Goal
-artifact rejects the session. Retired proposal events are not projected as
-Goal events.
+The durable Goal stores its id, title, Objective, Success Criteria and
+timestamps. Its review actions share the Plan retention rules. The commands
+`/goal-show` and `show_goal` reuse the same renderer. Select Implement for
+each new attempt. Use `/goal-clear` to remove the retained Goal.
 
-`GoalBubble` shows Objective and Success Criteria with the same status-aware
-primary action, Revise, Close, and Clear controls as a Plan. Newly finalized
-Goals follow the same provisional review contract: only Implement or Close
-commits them, Revise creates another provisional draft in the same outer turn,
-and Clear discards them without disturbing older retained work. The primary
-action starts or restarts one explicit Act attempt. Later retained revisions use
-the read-only Goal pipeline and `SuccessCriteriaService.revise()` in a new turn.
-Close and Clear hide the resolved Goal bubble from live and replayed chat while
-retaining its event for audit; explicit recall remains duplicate-free by Goal
-identity.
-`/goal-show` and `show_goal` share the exact renderer, `/goal-resume` accepts
-incomplete states, and `/goal-clear` removes only the current Goal.
-Explicit Goal recall always reopens the retained artifact for review, including
-`paused`, `max_iterations_reached`, and `completed` Goals. Ordinary model-turn
-cleanup must not resolve that newly rendered bubble. Only the dedicated Goal
-execution path resolves its execution bubble after completion, pausing,
-cancellation, failure, or rubric exhaustion.
+Goals are available only in Chat. Enabling Agent Teams hides Goal commands,
+controls and tools while preserving the current Goal. Disbanding restores
+access unless the user accepted a replacement Plan in the meantime.
 
 MIRA replaces current formal work only after the new Plan or Goal is presented
 and explicitly accepted. Acceptance does not clear the old artifact early.
@@ -1004,11 +981,7 @@ Successful replacement marks the old transcript event `superseded`, clears the
 opposite current field, and stores the new artifact. Rejected, revised, cleared,
 failed, or cancelled provisional work never becomes current.
 
-Goal construction is identical with rubrics on or off. A non-rubric successful
-attempt completes as `agent-declared`. A rubric-enabled attempt passes exact
-Success Criteria to DeepAgents: `needs_revision` continues, `satisfied`
-completes as `rubric-verified`, and `max_iterations_reached` remains resumable.
-Runtime, grader, or cancellation failures pause the Goal.
+Goal construction is identical with Rubrics on or off.
 
 ### Rubric verification and streaming
 
@@ -1161,6 +1134,14 @@ private ID checks, restart preparation, disband eligibility and graph scope.
 [Construction](agent/teams/construction.py) applies role and fork restrictions
 at the factory's existing middleware positions. Tool visibility calls the
 team recovery guard before executing a tool, including a resumed tools node.
+
+In an enabled team, Chat runs local commands and carries Lead's own Plan
+conversation. Neither is team mail. Plan replies and review controls stay
+in Chat. The Lead Inspector owns reasoning, tools and waiting state in both
+modes, so a pending review pauses only Lead's activity indicator. Replay
+keeps the same split. Teammates retain Act permissions and can continue running.
+Starting a team requires Act so a rejected assignment cannot leave a newly
+enabled team behind. Inspectors reserve slash input for recovery commands.
 
 [Delivery](agent/teams/delivery.py) accepts a transport. The work registry uses
 committed membership and the same mail transaction for all transports.
@@ -1522,8 +1503,12 @@ call cannot request shutdown of a teammate awaiting user input. Automatic synthe
 that tool. Only the recipient sees `team_shutdown_respond` after an unanswered
 request reaches model input. Both tools stay registered for replay.
 Shutdown exchanges use directed mail. Unfinished ownership forces refusal.
-Graceful disband requires idle sessions, completed work, delivered replies
-and empty queues. Explicit forced disband retires the entire team and its
+Graceful disband requires idle sessions, completed work, delivered replies,
+empty queues and no outstanding interactions or recovery. A settled team can
+disband without a shutdown exchange. Once Lead requests shutdown from a
+member, that member must accept and both messages must be delivered for
+graceful disband. A refusal or unanswered request still requires confirmation.
+Explicit forced disband retires the entire team and its
 registry. It never deletes a single native teammate.
 
 ## Sessions and persistence
@@ -1627,8 +1612,8 @@ thread. Revising a Plan from Act first transfers Act into the persistent Plan
 thread; revising a Goal prefers its retained Goal context thread, then the
 current Plan or Act thread, and seeds a new Goal staging run. Implementing a
 newly accepted Plan or Goal copies the completed planning conversation into Act
-before the action phase. Resuming a retained Plan transfers Plan to Act when
-the session is in Plan mode; resuming a retained Goal transfers its saved Goal
+before the action phase. Implementing a retained Plan transfers Plan to Act when
+the session is in Plan mode; implementing a retained Goal transfers its saved Goal
 context thread when present.
 
 The *effective conversation* is the message sequence DeepAgents would present
@@ -2245,8 +2230,8 @@ a separate Loading state. Transcript bubbles are presentation-only and cannot
 stop the working clock or change lifecycle state. Error remains sticky until a
 real user-initiated recovery succeeds. If initial bootstrap fails, the prompt
 admits a small local recovery command set and `/reload-runtime` retries the full
-bootstrap path. A separate Goal/Plan button projects the retained artifact's
-canonical status and reopens its exact bubble; it is disabled while runtime work
+bootstrap path. A separate Goal/Plan button identifies the retained document
+and reopens its exact bubble; it is disabled while runtime work
 is busy. The badge and tool lifecycle text share muted semantic colors without
 recoloring the entire header.
 

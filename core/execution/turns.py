@@ -34,8 +34,8 @@ from core.execution.runner import TurnResult, run_turn, supported_kwargs
 from core.execution.steering import SteeringTurn
 from session.context import session_mcp_attachments, update_title
 from session.dashboard import apply_context_usage, apply_turn_usage, ensure_dashboard
-from session.goals import current_goal, finish_goal_attempt, goal_artifact_text
-from session.plans import current_plan, finish_plan_attempt, plan_artifact_text
+from session.goals import current_goal, goal_artifact_text
+from session.plans import current_plan, plan_artifact_text
 from session.recorder import SessionEventEmitter, SessionRecorder, poll_compactions
 from tracing.bootstrap import trace_user_turn
 
@@ -122,6 +122,7 @@ async def run_user_turn(
     text: str,
     display_text: str | None = None,
     record_user: bool = True,
+    implementation: str | None = None,
     model_name: str = "",
     context_limit_tokens: int | None = None,
     context_limit_source: str = "unknown",
@@ -341,7 +342,7 @@ async def run_user_turn(
                     rubric=rubric,
                     rubric_max_iterations=rubric_iterations,
                     include_rubric_state=(bool(mode.get("rubric_enabled")) or bool(rubric))
-                    and stage is None,
+                    and stage is None and not team_coordination,
                     planning_stage=stage,
                     planning_state=state,
                     planning_context=execution_context,
@@ -468,6 +469,8 @@ async def run_user_turn(
         if not isinstance(review, dict):
             break
         action = str(review.get("action") or "")
+        if action == "implement":
+            implementation = workflow
         if action == "implement" and synchronize_conversation is not None:
             await synchronize_conversation(plan_agent, thread_id, agent, str(session["id"]))
             artifact = review.get("artifact")
@@ -514,34 +517,39 @@ async def run_user_turn(
         isinstance(result.formal_review, dict)
         and result.formal_review.get("action") == "implement"
     ):
-        retained_plan = current_plan(session) if mode.get("executing_plan") else None
-        retained_goal = current_goal(session) if mode.get("executing_goal") and retained_plan is None else None
-        approved_rubric = (
-            str(retained_plan.get("success_criteria") or "")
-            if retained_plan and retained_plan.get("rubric_enabled")
-            else str(retained_goal.get("success_criteria") or "")
-            if retained_goal and retained_goal.get("rubric_enabled")
-            else None
+        retained_plan = current_plan(session) if implementation == "plan" else None
+        retained_goal = current_goal(session) if implementation == "goal" else None
+        document = retained_plan or retained_goal
+        rubric = rubric_override
+        if document and mode.get("rubric_enabled") and rubric is None:
+            rubric = document["success_criteria"]
+        instruction = text
+        if team_coordination and retained_plan:
+            instruction = (
+                "Coordinate implementation through the team. Verify the integrated result "
+                "against the approved Success Criteria before reporting completion. "
+                "Delegate independent review where appropriate. Address findings and "
+                "disclose any unmet criteria or unverified work."
+            )
+        request_text = action_request_text(
+            mode, instruction, retained_goal=retained_goal, retained_plan=retained_plan,
         )
-        action_text = action_request_text(
-            mode,
-            text,
-            retained_goal=retained_goal,
-            retained_plan=retained_plan,
-        )
-        request_text = action_text
+        if team_coordination and retained_plan:
+            assignment = SessionRecorder(session, store, "action", turn_id=emitter.turn_id)
+            metadata = {"team_plan_implementation": True}
+            event = assignment.user_message(request_text, metadata=metadata)
+            assignment.save()
+            emitter.user_message(
+                request_text, planning=False, metadata=metadata,
+                event_id=event["id"], created_at=event["created_at"],
+            )
         result = await run_phase(
             phase_agent=agent,
             request_text=request_text,
             thread_id=str(session["id"]),
             phase_mode="action",
-            rubric=rubric_override if rubric_override is not None else approved_rubric,
-            rubric_iterations=int(
-                (retained_goal or {}).get("rubric_iterations")
-                or (retained_plan or {}).get("rubric_iterations")
-                or mode.get("rubric_max_iterations")
-                or 3
-            ),
+            rubric=None if team_coordination else rubric,
+            rubric_iterations=int(mode.get("rubric_max_iterations") or 3),
             supplied_messages=prepared_messages if first_phase else None,
             phase_pinned_skills=pinned_skills if first_phase else None,
         )
@@ -558,14 +566,6 @@ async def run_user_turn(
             context_limit_tokens=context_limit_tokens,
             context_limit_source=context_limit_source,
         )
-    if mode.get("executing_goal"):
-        finish_goal_attempt(session, rubric_status=result.rubric_status)
-        mode["current_goal"] = current_goal(session)
-        mode["executing_goal"] = False
-    if mode.get("executing_plan"):
-        finish_plan_attempt(session, rubric_status=result.rubric_status)
-        mode["current_plan"] = current_plan(session)
-        mode["executing_plan"] = False
     store.save(session)
     return aggregate
 

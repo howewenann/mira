@@ -11,7 +11,7 @@ from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 
-from ui.textual.commands.help import COMMAND_HELP_SECTIONS
+from ui.textual.commands.help import command_help_sections
 
 from mira.api import CommandInfo
 from mira.settings import PLAN_DISABLED_TOOLS
@@ -34,13 +34,14 @@ async def handle_command(
         return False
 
     mode = mode if mode is not None else {"planning": False}
+    team = bool(getattr(getattr(renderer, "team_ui", None), "enabled", False))
 
     if text in {"/exit", "/quit"}:
         write_line(renderer, "bye", kind="muted")
         return True
 
     if text == "/help":
-        print_help(renderer, commands=commands)
+        print_help(renderer, commands=commands, team=team)
         return True
 
     if text == "/mira":
@@ -112,16 +113,6 @@ async def handle_command(
             write_line(renderer, "Plan clearing is unavailable in this interface.", kind="warning")
         return True
 
-    if text == "/plan-resume":
-        callback = getattr(renderer, "resume_plan", None)
-        if callable(callback):
-            outcome = callback()
-            if inspect.isawaitable(outcome):
-                await outcome
-        else:
-            write_line(renderer, "Plan resume is unavailable in this interface.", kind="warning")
-        return True
-
     if text == "/goal-show":
         callback = getattr(renderer, "show_goal", None)
         if callable(callback):
@@ -140,16 +131,6 @@ async def handle_command(
                 await outcome
         else:
             write_line(renderer, "Goal clearing is unavailable in this interface.", kind="warning")
-        return True
-
-    if text == "/goal-resume":
-        callback = getattr(renderer, "resume_goal", None)
-        if callable(callback):
-            outcome = callback()
-            if inspect.isawaitable(outcome):
-                await outcome
-        else:
-            write_line(renderer, "Goal resume is unavailable in this interface.", kind="warning")
         return True
 
     if text == "/act":
@@ -177,7 +158,7 @@ async def handle_command(
         return True
 
     if text == "/session":
-        write_line(renderer, session_summary_text(session, mode))
+        write_line(renderer, session_summary_text(session, mode, team=team))
         return True
 
     if text in {"/reload", "/reload-runtime"}:
@@ -216,12 +197,12 @@ async def handle_command(
     return True
 
 
-def print_help(renderer: Any, *, commands: Iterable[CommandInfo] = ()) -> None:
+def print_help(renderer: Any, *, team: bool = False, commands: Iterable[CommandInfo] = ()) -> None:
     """Print the compact interactive reference as one output block."""
-    write_renderable(renderer, help_report(commands=commands))
+    write_renderable(renderer, help_report(commands=commands, team=team))
 
 
-def session_summary_text(session: dict[str, Any], mode: dict[str, Any]) -> str:
+def session_summary_text(session: dict[str, Any], mode: dict[str, Any], *, team: bool = False) -> str:
     """Return session details as one command output block."""
     has_goal = session.get("current_goal") is not None
     has_plan = session.get("current_plan") is not None or bool(mode.get("current_plan"))
@@ -230,7 +211,7 @@ def session_summary_text(session: dict[str, Any], mode: dict[str, Any]) -> str:
             f"session: {session['id']}",
             f"title: {session.get('title', 'Untitled session')}",
             f"mode: {'planning' if mode['planning'] else 'action'}",
-            f"current goal: {'yes' if has_goal else 'no'}",
+            *([] if team else [f"current goal: {'yes' if has_goal else 'no'}"]),
             f"current plan: {'yes' if has_plan else 'no'}",
             f"workspace: {session['workspace']}",
             f"turns: {session['turns']}",
@@ -288,7 +269,7 @@ def usage_notes_table() -> Table:
     return table
 
 
-def help_report(*, commands: Iterable[CommandInfo] = ()) -> Group:
+def help_report(*, team: bool = False, commands: Iterable[CommandInfo] = ()) -> Group:
     """Build all help sections in their user-facing order."""
     return Group(
         key_bindings_table(),
@@ -297,16 +278,16 @@ def help_report(*, commands: Iterable[CommandInfo] = ()) -> Group:
         Text(""),
         usage_notes_table(),
         Text(""),
-        help_table(commands=commands),
+        help_table(commands=commands, team=team),
     )
 
 
-def help_table(*, commands: Iterable[CommandInfo] = ()) -> Table:
+def help_table(*, team: bool = False, commands: Iterable[CommandInfo] = ()) -> Table:
     """Build one Rich help table grouped by command purpose."""
     table = Table(title="Commands", title_style="bold cyan", expand=True)
     table.add_column("Command", style="cyan", no_wrap=True)
     table.add_column("Description")
-    for section, entries in COMMAND_HELP_SECTIONS:
+    for section, entries in command_help_sections(team=team):
         table.add_row(Text(section, style=HELP_SECTION_STYLE), "")
         for index, (command, description) in enumerate(entries):
             table.add_row(escape(command), escape(description), end_section=index == len(entries) - 1)
@@ -335,6 +316,9 @@ def print_resources(renderer: Any, title: str, items: list[dict[str, str]]) -> N
 
 def write_line(renderer: Any, text: str, *, kind: str = "system") -> None:
     """Write one command/status line through the current UI adapter."""
+    if hasattr(renderer, "command_message"):
+        renderer.command_message(text, kind=kind)
+        return
     if hasattr(renderer, "system_message"):
         renderer.system_message(text, kind=kind)
         return

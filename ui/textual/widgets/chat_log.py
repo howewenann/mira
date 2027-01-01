@@ -32,7 +32,6 @@ from ui.shared.rubric import (
     rubric_result_text,
 )
 from ui.shared.corrections import correction_text, correction_title
-GOAL_STATUSES = {"proposed", "active", "paused", "completed", "max_iterations_reached"}
 from ui.shared.terminal.names import generate_slug
 from ui.shared.terminal.spinners import SPINNER_FRAMES
 from ui.shared.terminal.colors import (
@@ -359,7 +358,7 @@ class ChatLog(VerticalScroll):
     def startup(self, *, model_name: str, session_id: str, workspace: str) -> None:
         """Show session metadata when the app opens."""
         self._startup_loading = False
-        text = splash_text(model_name=model_name, session_id=session_id, workspace=workspace)
+        text = splash_text(model_name=model_name, session_id=session_id, workspace=workspace, team=self.team_enabled)
         if self._startup_block is None:
             self._startup_block = self._add_block("mira", text, "message startup")
             return
@@ -369,7 +368,7 @@ class ChatLog(VerticalScroll):
 
     def append_splash(self, *, model_name: str, session_id: str, workspace: str) -> Static:
         """Append a fresh splash without changing the owned startup block."""
-        text = splash_text(model_name=model_name, session_id=session_id, workspace=workspace)
+        text = splash_text(model_name=model_name, session_id=session_id, workspace=workspace, team=self.team_enabled)
         block = self._add_block("mira", text, "message startup")
         return block
 
@@ -928,21 +927,10 @@ class ChatLog(VerticalScroll):
                 event_status = str(event.get("status") or "resolved")
                 if event_status in {"closed", "cleared"}:
                     continue
-                is_actionable = is_current and event_status not in {
-                    "cleared",
-                    "closed",
-                    "completed",
-                    "revision requested",
-                    "superseded",
-                }
                 self.present_plan(
                     retained if is_current else event_plan,
-                    active=is_actionable,
-                    status=(
-                        str(retained.get("status") or "proposed")
-                        if is_current
-                        else event_status
-                    ),
+                    active=is_current and event_status == "proposed",
+                    status=event_status,
                     created_at=created_at,
                 )
             elif event_type == "goal":
@@ -952,13 +940,10 @@ class ChatLog(VerticalScroll):
                 event_status = str(event.get("status") or "resolved")
                 if event_status in {"closed", "cleared"}:
                     continue
-                is_actionable = is_current and event_status not in {
-                    "cleared", "closed", "revision requested", "superseded"
-                }
                 self.present_goal(
                     retained_goal if is_current else event_goal,
-                    active=is_actionable,
-                    status=str(retained_goal.get("status") or "proposed") if is_current else event_status,
+                    active=is_current and event_status == "proposed" and not self.team_enabled,
+                    status=event_status,
                     created_at=created_at,
                 )
             elif event_type == "rubric":
@@ -1631,6 +1616,17 @@ class ChatLog(VerticalScroll):
         block["duration_ms"] = duration_ms
         self._update_subagent(subagent, created_at=created_at)
 
+    def set_team_mode(self, enabled: bool) -> None:
+        """Refresh visible review actions when execution policy changes."""
+        self.team_enabled = enabled
+        if enabled:
+            for goal_id in list(self._goal_widgets):
+                if self._goal_widgets[goal_id].active:
+                    self.dismiss_goal(goal_id)
+        for bubble in self._plan_widgets.values():
+            if bubble.active:
+                bubble.set_team_mode(enabled)
+
     def present_plan(
         self,
         plan: dict[str, Any],
@@ -1643,7 +1639,7 @@ class ChatLog(VerticalScroll):
         self.finish_main()
         plan_id = str(plan.get("id") or "")
         self.dismiss_plan(plan_id)
-        bubble = PlanBubble(plan, active=active, status=status)
+        bubble = PlanBubble(plan, active=active, status=status, team=self.team_enabled)
         if timestamp := timestamp_text(created_at):
             bubble.border_subtitle = escape(timestamp)
         self._mount_activity(bubble, "Plans", lambda: ActivityLabel(
@@ -2923,16 +2919,6 @@ class AssistantBubble(Vertical):
             self._copy_button.label = "Copy"
 
 
-def artifact_primary_label(status: str) -> str:
-    """Return the shared primary action for a retained Goal or Plan."""
-    normalized = str(status or "").strip().lower()
-    if normalized == "proposed":
-        return "Implement"
-    if normalized == "completed":
-        return "Run again"
-    return "Resume"
-
-
 class PlanActionButton(Button):
     """Compact plan control with shortcuts matching its visible label."""
 
@@ -2972,20 +2958,21 @@ class PlanActionButton(Button):
 class PlanBubble(Vertical):
     """Structured plan transcript block with optional action buttons."""
 
-    def __init__(self, plan: dict[str, Any], *, active: bool, status: str = "pending") -> None:
+    def __init__(self, plan: dict[str, Any], *, active: bool, status: str = "pending", team: bool = False) -> None:
         super().__init__(classes="message plan")
+        self.team = team
         self.plan = plan
         self.status = status
         self.active = active
         self._last_action_id = f"plan-implement-{self.plan_id}"
-        self.border_title = "plan" if status == "pending" else f"plan - {status}"
+        self.border_title = "plan" if status in {"pending", "proposed", "submitted"} else f"plan - {status}"
 
     def compose(self) -> Any:
         yield Static(self._render_plan(), classes="plan-body")
         if self.active:
             with Horizontal(classes="plan-actions"):
                 yield PlanActionButton(
-                    artifact_primary_label(str(self.plan.get("status") or self.status)),
+                    "Implement",
                     id=f"plan-implement-{self.plan_id}",
                     classes="plan-action",
                     compact=True,
@@ -3039,12 +3026,17 @@ class PlanBubble(Vertical):
         """Disable actions and update the displayed status."""
         self.status = status
         self.active = False
-        self.border_title = f"plan - {status}"
+        self.border_title = "plan" if status == "submitted" else f"plan - {status}"
         for button in self.query(Button):
             button.disabled = True
             button.display = False
         body = self.query_one(".plan-body", Static)
         body.update(self._render_plan())
+
+    def set_team_mode(self, enabled: bool) -> None:
+        self.team = enabled
+        if self.is_mounted:
+            self.query_one(".plan-body", Static).update(self._render_plan())
 
     def _render_plan(self) -> Text:
         text = Text()
@@ -3076,26 +3068,12 @@ class PlanBubble(Vertical):
             text.append("Success Criteria\n", style=f"bold {RUBRIC_HEADER_COLOR}")
             text.append(criteria, style=RUBRIC_BODY_COLOR)
             text.append("\n\n")
-        if self.plan.get("rubric_enabled"):
-            iterations = int(self.plan.get("rubric_iterations") or 3)
-            policy = (
-                "Automatic evaluation enabled. Success Criteria will be evaluated "
-                f"after implementation, up to {iterations} iterations."
-            )
-        else:
-            policy = (
-                "Automatic evaluation disabled. Success Criteria will guide "
-                "implementation but will not be automatically evaluated."
-            )
-        last_result = str(self.plan.get("last_rubric_status") or "").strip()
-        actual_status = str(self.plan.get("status") or self.status or "proposed")
-        completion = str(self.plan.get("completion_source") or "").strip()
-        details = [policy, f"Status: {actual_status}"]
-        if last_result:
-            details.append(f"Last result: {last_result.replace('_', ' ')}")
-        if completion:
-            details.append(f"Completion: {completion}")
-        text.append(" · ".join(details), style="dim #9AA0A6")
+        policy = (
+            "Automatic Rubric evaluation is disabled for Agent Teams. Lead verifies "
+            "implementation against the approved Success Criteria."
+            if self.team else "Automatic evaluation follows the Rubric settings when you select Implement."
+        )
+        text.append(policy, style="dim #9AA0A6")
         return text
 
 
@@ -3128,17 +3106,15 @@ class GoalActionButton(Button):
 
 
 class GoalBubble(Vertical):
-    """Criteria-only Goal with lifecycle status and review actions."""
+    """Criteria-only Goal with review actions."""
 
     def __init__(self, value: dict[str, Any], *, active: bool, status: str = "proposed") -> None:
         super().__init__(classes="message goal")
         self.value = dict(value)
         self.status = status
-        if status in GOAL_STATUSES:
-            self.value["status"] = status
         self.active = active
         self._last_action_id = f"goal-implement-{self.goal_id}"
-        self.border_title = "goal" if status == "proposed" else f"goal - {status}"
+        self.border_title = "goal" if status in {"pending", "proposed", "submitted"} else f"goal - {status}"
 
     @property
     def goal_id(self) -> str:
@@ -3149,7 +3125,7 @@ class GoalBubble(Vertical):
         if self.active:
             with Horizontal(classes="goal-actions"):
                 for action, label in (
-                    ("implement", artifact_primary_label(str(self.value.get("status") or self.status))),
+                    ("implement", "Implement"),
                     ("revise", "Revise"),
                     ("close", "Close"),
                     ("clear", "Clear"),
@@ -3188,10 +3164,8 @@ class GoalBubble(Vertical):
 
     def resolve(self, status: str) -> None:
         self.status = status
-        if status in GOAL_STATUSES:
-            self.value["status"] = status
         self.active = False
-        self.border_title = f"goal - {status}"
+        self.border_title = "goal" if status == "submitted" else f"goal - {status}"
         for button in self.query(Button):
             button.disabled = True
             button.display = False
@@ -3207,14 +3181,5 @@ class GoalBubble(Vertical):
         text.append("\n\nSuccess Criteria\n", style=f"bold {RUBRIC_HEADER_COLOR}")
         text.append(str(self.value.get("success_criteria") or ""), style=RUBRIC_BODY_COLOR)
         text.append("\n\n")
-        if self.value.get("rubric_enabled"):
-            policy = f"Automatic evaluation enabled, up to {int(self.value.get('rubric_iterations') or 3)} iterations."
-        else:
-            policy = "Automatic evaluation disabled; completion is agent-declared."
-        details = [policy, f"Status: {self.value.get('status') or self.status or 'proposed'}"]
-        if self.value.get("last_rubric_status"):
-            details.append(f"Last result: {str(self.value['last_rubric_status']).replace('_', ' ')}")
-        if self.value.get("completion_source"):
-            details.append(f"Completion: {self.value['completion_source']}")
-        text.append(" · ".join(details), style="dim #9AA0A6")
+        text.append("Automatic evaluation follows the Rubric settings when you select Implement.", style="dim #9AA0A6")
         return text

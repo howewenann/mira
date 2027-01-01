@@ -29,12 +29,10 @@ from session.context import build_resume_context, normalize_session
 from session.plans import (
     clear_current_plan,
     current_plan,
-    finish_plan_attempt,
     plan_artifact,
     replace_current_plan,
-    start_plan_attempt,
 )
-from session.goals import goal_artifact, replace_current_goal, start_goal_attempt
+from session.goals import goal_artifact, replace_current_goal
 from session.store import SessionStore
 from core.execution.turns import plan_command_prompt, plan_thread_id
 from tests.support.turns import run_user_turn
@@ -46,7 +44,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from core.execution.runner import TurnResult
 
 
-def artifact(*, rubric: bool = False) -> dict:
+def artifact() -> dict:
     return plan_artifact(
         plan_id="plan-1",
         title="Durable Plan",
@@ -56,8 +54,6 @@ def artifact(*, rubric: bool = False) -> dict:
         test_plan=["Check the observable result against the request."],
         assumptions=["No additional assumptions."],
         success_criteria="- The requested result is complete and verified.",
-        rubric_enabled=rubric,
-        rubric_iterations=4,
     )
 
 
@@ -124,38 +120,17 @@ class CurrentPlanTests(unittest.TestCase):
         self.assertEqual([tool["name"] for tool in goal_final.tools], ["finalize_goal"])
         self.assertEqual(goal_final.tool_choice, "required")
 
-    def test_current_plan_replaces_starts_completes_restarts_and_clears(self) -> None:
+    def test_current_plan_replaces_and_clears(self) -> None:
         record = {"events": []}
         first = replace_current_plan(record, artifact())
-        self.assertEqual(first["status"], "proposed")
-        active = start_plan_attempt(record)
-        self.assertEqual(active["status"], "active")
-        self.assertEqual(active["attempts"], 1)
-        completed = finish_plan_attempt(record)
-        self.assertEqual(completed["status"], "completed")
-        self.assertEqual(completed["completion_source"], "agent-declared")
-        restarted = start_plan_attempt(record)
-        self.assertEqual(restarted["status"], "active")
-        self.assertEqual(restarted["attempts"], 2)
-        replacement = artifact(rubric=True)
+        self.assertNotIn("status", first)
+        self.assertNotIn("rubric_enabled", first)
+        replacement = artifact()
         replacement["id"] = "plan-2"
         replace_current_plan(record, replacement)
         self.assertEqual(current_plan(record)["id"], "plan-2")
         self.assertEqual(clear_current_plan(record)["id"], "plan-2")
         self.assertIsNone(current_plan(record))
-
-    def test_rubric_completion_requires_satisfied_and_preserves_max_iterations(self) -> None:
-        record = {"events": [], "current_plan": artifact(rubric=True)}
-        start_plan_attempt(record)
-        paused = finish_plan_attempt(record, rubric_status="needs_revision")
-        self.assertEqual(paused["status"], "paused")
-        start_plan_attempt(record)
-        capped = finish_plan_attempt(record, rubric_status="max_iterations_reached")
-        self.assertEqual(capped["status"], "max_iterations_reached")
-        start_plan_attempt(record)
-        completed = finish_plan_attempt(record, rubric_status="satisfied")
-        self.assertEqual(completed["status"], "completed")
-        self.assertEqual(completed["completion_source"], "rubric-verified")
 
     def test_current_plan_persists_and_is_authoritative_resume_context(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -186,7 +161,6 @@ class CurrentPlanTests(unittest.TestCase):
     def test_old_plan_field_names_are_not_accepted(self) -> None:
         value = artifact()
         value["criteria"] = value.pop("success_criteria")
-        value.pop("rubric_enabled")
         value["automatic_evaluation"] = True
 
         record = SessionStore(Path(".")).new(session_id="old", workspace=Path("workspace"))
@@ -418,8 +392,7 @@ class CriteriaFirstPipelineTests(unittest.IsolatedAsyncioTestCase):
             def save(self, record):
                 return None
 
-        value = artifact(rubric=True)
-        value["status"] = "active"
+        value = artifact()
         session = {
             "id": "session-1",
             "workspace": ".",
@@ -429,7 +402,6 @@ class CriteriaFirstPipelineTests(unittest.IsolatedAsyncioTestCase):
         }
         mode = {
             "planning": False,
-            "executing_plan": True,
             "rubric_enabled": True,
             "rubric_max_iterations": 4,
         }
@@ -447,7 +419,7 @@ class CriteriaFirstPipelineTests(unittest.IsolatedAsyncioTestCase):
                 store=Store(),
                 session=session,
                 mode=mode,
-                text="Implement the approved Plan.",
+                text="Implement the approved Plan.", implementation="plan",
                 record_user=False,
             )
 
@@ -458,11 +430,8 @@ class CriteriaFirstPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured["rubric_max_iterations"], 4)
         self.assertIn("Title: Durable Plan", captured["text"])
         self.assertIn("Success Criteria:", captured["text"])
-        self.assertEqual(session["current_plan"]["status"], "completed")
-        self.assertEqual(
-            session["current_plan"]["completion_source"],
-            "rubric-verified",
-        )
+        self.assertNotIn("status", session["current_plan"])
+        self.assertEqual(session["current_plan"], value)
 
 
 class SingleTurnWorkflowTests(unittest.IsolatedAsyncioTestCase):
@@ -485,12 +454,10 @@ class SingleTurnWorkflowTests(unittest.IsolatedAsyncioTestCase):
             "plan_thread_id": "session-1:plan",
             "rubric_enabled": True,
             "rubric_max_iterations": 4,
-            "executing_plan": False,
-            "executing_goal": False,
         }
-        first = artifact(rubric=True)
+        first = artifact()
         first["id"] = "plan-b"
-        final = artifact(rubric=True)
+        final = artifact()
         final["id"] = "plan-c"
         final["success_criteria"] = "- Exact revised criterion.\n- Focused checks pass."
         calls: list[dict] = []
@@ -507,10 +474,8 @@ class SingleTurnWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 )
             if len(calls) == 2:
                 replace_current_plan(session, final)
-                start_plan_attempt(session)
                 mode.update(
                     planning=False,
-                    executing_plan=True,
                     current_plan=session["current_plan"],
                 )
                 return TurnResult(
@@ -536,7 +501,7 @@ class SingleTurnWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(final["success_criteria"], calls[2]["text"])
         self.assertEqual(session["turns"], 1)
         self.assertEqual(len([event for event in session["events"] if event.get("type") == "user"]), 1)
-        self.assertEqual(session["current_plan"]["status"], "completed")
+        self.assertNotIn("status", session["current_plan"])
 
     async def test_close_ends_same_outer_turn_without_act(self) -> None:
         class Store:
@@ -557,8 +522,6 @@ class SingleTurnWorkflowTests(unittest.IsolatedAsyncioTestCase):
             "plan_thread_id": "session-close:plan",
             "rubric_enabled": False,
             "rubric_max_iterations": 3,
-            "executing_plan": False,
-            "executing_goal": False,
         }
         accepted = artifact()
         calls: list[dict] = []
@@ -609,8 +572,6 @@ class SingleTurnWorkflowTests(unittest.IsolatedAsyncioTestCase):
             "plan_thread_id": "session-clear:plan",
             "rubric_enabled": False,
             "rubric_max_iterations": 3,
-            "executing_plan": False,
-            "executing_goal": False,
         }
         calls: list[dict] = []
 
@@ -639,7 +600,7 @@ class SingleTurnWorkflowTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(calls), 2)
         self.assertEqual(session["current_plan"]["id"], "plan-a")
-        self.assertEqual(session["current_plan"]["status"], "proposed")
+        self.assertNotIn("status", session["current_plan"])
         self.assertEqual(session["turns"], 1)
 
     async def test_clear_without_previous_artifact_ends_without_act(self) -> None:
@@ -661,8 +622,6 @@ class SingleTurnWorkflowTests(unittest.IsolatedAsyncioTestCase):
             "plan_thread_id": "session-empty-clear:plan",
             "rubric_enabled": False,
             "rubric_max_iterations": 3,
-            "executing_plan": False,
-            "executing_goal": False,
         }
         calls: list[dict] = []
 
@@ -712,8 +671,6 @@ class SingleTurnWorkflowTests(unittest.IsolatedAsyncioTestCase):
             },
             "rubric_enabled": True,
             "rubric_max_iterations": 3,
-            "executing_plan": False,
-            "executing_goal": False,
         }
         drafts = [
             goal_artifact(
@@ -721,8 +678,6 @@ class SingleTurnWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 title=f"Goal {index}",
                 objective="Deliver the outcome.",
                 success_criteria=f"- Exact criteria {index}.",
-                rubric_enabled=True,
-                rubric_iterations=3,
             )
             for index in range(1, 4)
         ]
@@ -740,9 +695,7 @@ class SingleTurnWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 )
             if len(calls) == 3:
                 replace_current_goal(session, drafts[2])
-                start_goal_attempt(session)
                 mode.update(
-                    executing_goal=True,
                     current_goal=session["current_goal"],
                 )
                 return TurnResult(
@@ -764,7 +717,7 @@ class SingleTurnWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 4)
         self.assertEqual(calls[3]["rubric"], drafts[2]["success_criteria"])
         self.assertEqual(session["turns"], 1)
-        self.assertEqual(session["current_goal"]["status"], "completed")
+        self.assertNotIn("status", session["current_goal"])
 
 
 if __name__ == "__main__":

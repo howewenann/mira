@@ -4351,8 +4351,6 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 title="Narrow Goal",
                 objective="Keep status visible.",
                 success_criteria="- Status remains visible.",
-                rubric_enabled=False,
-                rubric_iterations=3,
             )
             app.core_session.record["current_goal"] = goal
             app.core_session.mode["current_goal"] = goal
@@ -4685,7 +4683,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
 
                 value = plan_artifact(plan_id="revise", title="Revise It", objective="Revise the work.",
                     context_and_constraints="Preserve behavior.", key_changes=["Revise."], test_plan=["Check."], assumptions=["None."],
-                    success_criteria="- Done", rubric_enabled=False, rubric_iterations=1)
+                    success_criteria="- Done")
                 app.core_session.record["current_plan"] = value
                 with patch("core.application.session.synchronize_conversation", AsyncMock()):
                     await app._run_turn_for_plan_revision(value, "more tests")
@@ -5030,7 +5028,6 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
         goal = goal_artifact(
             goal_id="goal-1", title="Ranked search", objective="Add ranked search.",
             success_criteria="- Results are ranked.\n- Focused tests pass.",
-            rubric_enabled=True, rubric_iterations=3,
         )
 
         async with app.run_test(size=(100, 35)) as pilot:
@@ -5195,8 +5192,6 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             title="One Goal",
             objective="Keep one Goal bubble.",
             success_criteria="- One Goal bubble is visible.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         )
         plan = plan_artifact(
             plan_id="plan-one",
@@ -5207,8 +5202,6 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             test_plan=["Count visible bubbles."],
             assumptions=["Identity is stable."],
             success_criteria="- One Plan bubble is visible.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         )
 
         async with app.run_test(size=(100, 35)) as pilot:
@@ -5229,8 +5222,6 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             title="Cleared Goal",
             objective="Hide this Goal.",
             success_criteria="- The Goal is hidden.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         )
         plan = plan_artifact(
             plan_id="plan-closed",
@@ -5241,8 +5232,6 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             test_plan=["Replay the session."],
             assumptions=["The event remains durable."],
             success_criteria="- The Plan is hidden.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         )
 
         async with app.run_test(size=(100, 35)) as pilot:
@@ -5958,7 +5947,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Goal generation cancelled", rendered)
     async def test_current_goal_clear_preserves_event(self) -> None:
         app = make_app()
-        value = goal_artifact(goal_id="goal-1", title="Report", objective="Write a report.", success_criteria="- The report exists.", rubric_enabled=False, rubric_iterations=3)
+        value = goal_artifact(goal_id="goal-1", title="Report", objective="Write a report.", success_criteria="- The report exists.")
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             app.core_session.record["current_goal"] = value
@@ -5970,7 +5959,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             artifact_button = app.query_one("#artifact-status-button", Button)
             self.assertTrue(artifact_button.display)
-            self.assertEqual(artifact_button.label.plain, "Goal Draft")
+            self.assertEqual(artifact_button.label.plain, "Goal")
             await app._handle_goal_action("clear", "goal-1")
             await pilot.pause()
             self.assertEqual(len(list(app.query_one(ChatLog).query(".goal"))), 0)
@@ -5979,9 +5968,9 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(event.get("type") == "goal" for event in app.core_session.record["events"]))
         self.assertFalse(artifact_button.display)
 
-    async def test_goal_close_retains_lifecycle_and_current_goal(self) -> None:
+    async def test_goal_close_retains_current_goal(self) -> None:
         app = make_app()
-        value = goal_artifact(goal_id="goal-1", title="Work", objective="Do work.", success_criteria="- Work is done.", rubric_enabled=False, rubric_iterations=3)
+        value = goal_artifact(goal_id="goal-1", title="Work", objective="Do work.", success_criteria="- Work is done.")
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             app.core_session.record["current_goal"] = value
@@ -5993,11 +5982,11 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             await app._handle_goal_action("close", "goal-1")
             await pilot.pause()
             self.assertEqual(app.core_session.record["current_goal"]["id"], "goal-1")
-            self.assertEqual(app.core_session.record["current_goal"]["status"], "proposed")
+            self.assertNotIn("status", app.core_session.record["current_goal"])
             self.assertEqual(len(list(app.query_one(ChatLog).query(".goal"))), 0)
             artifact_button = app.query_one("#artifact-status-button", Button)
             self.assertTrue(artifact_button.display)
-            self.assertEqual(artifact_button.label.plain, "Goal Draft")
+            self.assertEqual(artifact_button.label.plain, "Goal")
 
             with patch.object(app, "show_goal", wraps=app.show_goal) as show_goal:
                 await pilot.click("#artifact-status-button")
@@ -6010,7 +5999,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(len(list(app.query_one(ChatLog).query(".goal"))), 1)
 
-    async def test_artifact_header_and_primary_actions_follow_canonical_status(self) -> None:
+    async def test_artifact_header_and_primary_actions_are_reusable(self) -> None:
         """The retained control and bubble wording should share the durable status."""
         app = make_app()
         goal = goal_artifact(
@@ -6018,8 +6007,6 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             title="Status Goal",
             objective="Exercise every status.",
             success_criteria="- Every status is visible.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         )
         plan = plan_artifact(
             plan_id="plan-status",
@@ -6030,62 +6017,49 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             test_plan=["Check every label."],
             assumptions=["The artifact is retained."],
             success_criteria="- Every status is visible.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         )
-        expected = {
-            "proposed": ("Draft", "Implement"),
-            "active": ("Active", "Resume"),
-            "paused": ("Paused", "Resume"),
-            "max_iterations_reached": ("Limit", "Resume"),
-            "completed": ("Done", "Run again"),
-        }
-
         async with app.run_test(size=(100, 35)) as pilot:
             await pilot.pause()
             button = app.query_one("#artifact-status-button", Button)
             chat = app.query_one(ChatLog)
             self.assertFalse(button.display)
 
-            for status, (suffix, primary) in expected.items():
-                goal["status"] = status
-                app.core_session.record["current_goal"] = goal
-                app.core_session.record["current_plan"] = None
-                app.core_session.mode["current_goal"] = goal
-                app.core_session.mode["current_plan"] = None
-                app._refresh_session_view()
-                app._sync_artifact_button()
-                app._set_status(state="ready")
-                chat.present_goal(goal, active=True, status=status)
-                await pilot.pause()
+            app.core_session.record["current_goal"] = goal
+            app.core_session.record["current_plan"] = None
+            app.core_session.mode["current_goal"] = goal
+            app.core_session.mode["current_plan"] = None
+            app._refresh_session_view()
+            app._sync_artifact_button()
+            app._set_status(state="ready")
+            chat.present_goal(goal, active=True)
+            await pilot.pause()
 
-                self.assertEqual(button.label.plain, f"Goal {suffix}")
-                self.assertTrue(button.has_class("goal-artifact"))
-                self.assertIn("MIRA | ACT |", renderable_plain(app.query_one(StatusBar)))
-                self.assertNotIn("Goal Ready", renderable_plain(app.query_one(StatusBar)))
-                bubble = list(chat.query(".goal"))[-1]
-                self.assertEqual(
-                    bubble.query_one(f"#goal-implement-{goal['id']}", Button).label.plain,
-                    primary,
-                )
+            self.assertEqual(button.label.plain, "Goal")
+            self.assertTrue(button.has_class("goal-artifact"))
+            self.assertIn("MIRA | ACT |", renderable_plain(app.query_one(StatusBar)))
+            self.assertNotIn("Goal Ready", renderable_plain(app.query_one(StatusBar)))
+            bubble = list(chat.query(".goal"))[-1]
+            self.assertEqual(
+                bubble.query_one(f"#goal-implement-{goal['id']}", Button).label.plain,
+                "Implement",
+            )
 
-            plan["status"] = "completed"
             app.core_session.record["current_goal"] = None
             app.core_session.record["current_plan"] = plan
             app.core_session.mode["current_goal"] = None
             app.core_session.mode["current_plan"] = plan
             app._refresh_session_view()
             app._sync_artifact_button()
-            chat.present_plan(plan, active=True, status="completed")
+            chat.present_plan(plan, active=True)
             await pilot.pause()
 
-            self.assertEqual(button.label.plain, "Plan Done")
+            self.assertEqual(button.label.plain, "Plan")
             self.assertTrue(button.has_class("plan-artifact"))
             self.assertEqual(
                 list(chat.query(".plan"))[-1].query_one(
                     f"#plan-implement-{plan['id']}", Button
                 ).label.plain,
-                "Run again",
+                "Implement",
             )
 
             app.busy = True
@@ -6107,8 +6081,6 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             title="Goal colour",
             objective="Check the Goal control.",
             success_criteria="- The Goal control is readable.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         )
         plan = plan_artifact(
             plan_id="plan-colour",
@@ -6119,8 +6091,6 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             test_plan=["Check computed styles."],
             assumptions=["The header uses MIRA's dark palette."],
             success_criteria="- The Plan control is readable.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         )
 
         async with app.run_test(size=(140, 35)) as pilot:
@@ -6175,91 +6145,47 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(mcp.styles.background, mcp_surface)
             self.assertEqual(mcp.styles.color, mcp_text)
 
-    async def test_natural_language_goal_recall_matches_direct_show_for_retained_statuses(self) -> None:
-        for status in ("paused", "max_iterations_reached", "completed"):
-            with self.subTest(status=status):
-                app = make_app()
-                value = goal_artifact(
-                    goal_id=f"goal-{status}",
-                    title="Retained Goal",
-                    objective="Complete the retained work.",
-                    success_criteria="- The retained work is complete.",
-                    rubric_enabled=status == "max_iterations_reached",
-                    rubric_iterations=3,
-                )
-                value["status"] = status
-
-                async def show_retained_goal(**_kwargs: Any) -> None:
-                    await app.show_goal()
-
-                with (
-                    patch("core.application.session.run_user_turn", side_effect=show_retained_goal),
-                ):
-                    async with app.run_test(size=(100, 35)) as pilot:
-                        await pilot.pause()
-                        app.core_session.record["current_goal"] = value
-                        app.core_session.mode["current_goal"] = value
-                        await app.show_goal()
-                        await pilot.pause()
-                        direct = list(app.query_one(ChatLog).query(".goal"))[-1]
-                        direct_actions = list(direct.query(".goal-action"))
-                        direct_actionable = all(
-                            not button.disabled and button.display for button in direct_actions
-                        )
-
-                        await app._run_turn("Show, reopen, and review the retained Goal.")
-                        await pilot.pause()
-                        natural = list(app.query_one(ChatLog).query(".goal"))[-1]
-                        natural_actions = list(natural.query(".goal-action"))
-
-                        self.assertEqual(len(direct_actions), 4)
-                        self.assertEqual(len(natural_actions), 4)
-                        self.assertTrue(direct_actionable)
-                        self.assertTrue(
-                            all(not button.disabled and button.display for button in natural_actions)
-                        )
-                        self.assertEqual(str(natural.border_title), f"goal - {status}")
-
-    async def test_finished_goal_attempt_resolves_only_its_execution_bubble(self) -> None:
+    async def test_natural_language_goal_recall_matches_direct_show(self) -> None:
         app = make_app()
         value = goal_artifact(
             goal_id="goal-1",
             title="Retained Goal",
             objective="Complete the retained work.",
             success_criteria="- The retained work is complete.",
-            rubric_enabled=True,
-            rubric_iterations=3,
         )
-        value["status"] = "active"
 
-        async def finish_paused(**_kwargs: Any) -> None:
-            paused = dict(app.core_session.record["current_goal"])
-            paused["status"] = "paused"
-            app.core_session.record["current_goal"] = paused
-            app.core_session.mode["current_goal"] = paused
-            app.core_session.mode["executing_goal"] = False
+        async def show_retained_goal(**_kwargs: Any) -> None:
+            await app.show_goal()
 
         with (
-            patch("core.application.session.run_user_turn", side_effect=finish_paused),
+            patch("core.application.session.run_user_turn", side_effect=show_retained_goal),
         ):
             async with app.run_test(size=(100, 35)) as pilot:
                 await pilot.pause()
                 app.core_session.record["current_goal"] = value
                 app.core_session.mode["current_goal"] = value
-                app.core_session.mode["executing_goal"] = True
-                chat = app.query_one(ChatLog)
-                chat.present_goal(value, active=True, status="active")
+                await app.show_goal()
                 await pilot.pause()
+                direct = list(app.query_one(ChatLog).query(".goal"))[-1]
+                direct_actions = list(direct.query(".goal-action"))
+                direct_actionable = all(
+                    not button.disabled and button.display for button in direct_actions
+                )
 
-                await app._run_turn_for_goal(value)
+                await app._run_turn("Show, reopen, and review the retained Goal.")
                 await pilot.pause()
+                natural = list(app.query_one(ChatLog).query(".goal"))[-1]
+                natural_actions = list(natural.query(".goal-action"))
 
-                execution = list(chat.query(".goal"))[-1]
-                actions = list(execution.query(".goal-action"))
-                self.assertEqual(str(execution.border_title), "goal - paused")
-                self.assertTrue(all(button.disabled and not button.display for button in actions))
+                self.assertEqual(len(direct_actions), 4)
+                self.assertEqual(len(natural_actions), 4)
+                self.assertTrue(direct_actionable)
+                self.assertTrue(
+                    all(not button.disabled and button.display for button in natural_actions)
+                )
+                self.assertEqual(str(natural.border_title), "goal")
 
-    async def test_goal_command_declining_incomplete_plan_replacement_preserves_plan(self) -> None:
+    async def test_goal_command_keeps_plan_until_acceptance(self) -> None:
         app = make_app()
         plan = plan_artifact(
             plan_id="plan-1",
@@ -6270,71 +6196,19 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             test_plan=["Verify it."],
             assumptions=["No additional assumptions."],
             success_criteria="- It remains current.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         )
         app._prompt_choice = AsyncMock(return_value="keep")
 
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
             app.core_session.record["current_plan"] = plan
-            with patch("core.application.session.run_user_turn", new_callable=AsyncMock) as run:
+            with patch.object(app.core_session, "create_goal", new_callable=AsyncMock) as create:
                 await app._run_goal_command("Create a replacement Goal.")
+                create.assert_awaited_once_with("Create a replacement Goal.")
 
-        run.assert_not_awaited()
+        app._prompt_choice.assert_not_awaited()
         self.assertEqual(app.core_session.record["current_plan"]["id"], "plan-1")
         self.assertIsNone(app.core_session.record.get("current_goal"))
-
-    async def test_formal_replacement_dialog_uses_current_artifact_for_all_combinations(self) -> None:
-        plan = plan_artifact(
-            plan_id="plan-1",
-            title="Existing Plan",
-            objective="Keep the Plan.",
-            context_and_constraints="None.",
-            key_changes=["Keep it."],
-            test_plan=["Verify it."],
-            assumptions=["None."],
-            success_criteria="- The Plan remains current.",
-            rubric_enabled=False,
-            rubric_iterations=3,
-        )
-        goal = goal_artifact(
-            goal_id="goal-1",
-            title="Existing Goal",
-            objective="Keep the Goal.",
-            success_criteria="- The Goal remains current.",
-            rubric_enabled=False,
-            rubric_iterations=3,
-        )
-
-        for current_kind, current_value in (("Plan", plan), ("Goal", goal)):
-            for new_kind in ("Plan", "Goal"):
-                for answer, expected in (("replace", True), ("keep", False)):
-                    with self.subTest(current=current_kind, new=new_kind, answer=answer):
-                        app = make_app()
-                        app.core_session.record["current_plan"] = current_value if current_kind == "Plan" else None
-                        app.core_session.record["current_goal"] = current_value if current_kind == "Goal" else None
-                        app._prompt_choice = AsyncMock(return_value=answer)
-
-                        accepted = await app._confirm_formal_replacement(new_kind)
-
-                        self.assertIs(accepted, expected)
-                        app._prompt_choice.assert_awaited_once_with(
-                            f"Replace Current {current_kind}?",
-                            (
-                                f"A current {current_kind} is still incomplete.\n\n"
-                                f"If the new {new_kind} is successfully created, it will replace "
-                                f"the current {current_kind}."
-                            ),
-                            [
-                                ("replace", f"Replace Current {current_kind}"),
-                                ("keep", f"Keep Current {current_kind}"),
-                            ],
-                            vertical=True,
-                        )
-                        self.assertIs(app.core_session.record[f"current_{current_kind.lower()}"], current_value)
-                        other_kind = "goal" if current_kind == "Plan" else "plan"
-                        self.assertIsNone(app.core_session.record[f"current_{other_kind}"])
 
     async def test_show_goal_mismatch_directs_to_current_plan(self) -> None:
         app = make_app()
@@ -6347,8 +6221,6 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             test_plan=["Check it."],
             assumptions=["No additional assumptions."],
             success_criteria="- Complete.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         )
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.pause()
@@ -8316,6 +8188,19 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
         run.assert_awaited_once()
         self.assertFalse(app.core_session.mode["planning"])
 
+    async def test_team_assignment_rejected_before_activation_in_plan(self) -> None:
+        app = make_app()
+        with patch("core.application.session.synchronize_conversation", new_callable=AsyncMock):
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                prompt = app.query_one("#prompt", PromptBox)
+                await app.submit_prompt(PromptBox.Submitted(prompt, "/plan"))
+                with patch.object(app, "notify") as notify:
+                    await app.submit_prompt(PromptBox.Submitted(prompt, "/team research this"))
+                    self.assertIn("/act", notify.call_args.args[0])
+                self.assertFalse(app.core_session.team_enabled)
+                self.assertTrue(app.core_session.mode["planning"])
+
     async def test_plan_prompt_suffix_enters_mode_and_uses_normal_turn_path(self) -> None:
         app = make_app()
         captured: dict[str, Any] = {}
@@ -9263,8 +9148,6 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 test_plan=["Verify."],
                 assumptions=["None."],
                 success_criteria="- Reviewed.",
-                rubric_enabled=False,
-                rubric_iterations=3,
             )
             focused.focus()
             review = asyncio.create_task(app.review_artifact("plan", {}, artifact))
@@ -10754,7 +10637,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(planning_response_status_max_retries(load_settings(workspace)), 5)
                 self.assertEqual(len(rebuilds), 1)
 
-    async def test_rubric_setting_change_keeps_goal_snapshot(self) -> None:
+    async def test_rubric_setting_change_leaves_goal_unchanged(self) -> None:
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             workspace = Path(directory)
             app = make_app(workspace=workspace, config={"settings": load_settings(workspace)})
@@ -10762,7 +10645,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
             async with app.run_test(size=(100, 30)) as pilot:
                 await pilot.pause()
                 runtime_rebuild = mock_runtime_reconstruction(self, app.application, AsyncMock())
-                goal = goal_artifact(goal_id="goal-1", title="Search", objective="Add search.", success_criteria="- Search works.", rubric_enabled=False, rubric_iterations=3)
+                goal = goal_artifact(goal_id="goal-1", title="Search", objective="Add search.", success_criteria="- Search works.")
                 app.core_session.record["current_goal"] = goal
                 app.core_session.mode["current_goal"] = goal
                 await pilot.pause()
@@ -10772,7 +10655,7 @@ class TextualAppTests(unittest.IsolatedAsyncioTestCase):
 
                 self.assertTrue(ok)
                 self.assertEqual(app.core_session.record["current_goal"]["id"], "goal-1")
-                self.assertFalse(app.core_session.record["current_goal"]["rubric_enabled"])
+                self.assertNotIn("rubric_enabled", app.core_session.record["current_goal"])
                 runtime_rebuild.assert_awaited_once()
 
     async def test_tool_section_headers_match_system_spacing(self) -> None:
@@ -15658,14 +15541,14 @@ def workflow(mira):
             test_plan=["Verify A."],
             assumptions=["None."],
             success_criteria="- A remains current.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         )
         async with app.run_test(size=(100, 30)) as pilot:
             app.core_session.record["current_plan"] = previous
             app.core_session.record.setdefault("events", []).append(
                 {"type": "plan", "plan": previous, "status": "proposed"}
             )
+            await app.show_plan()
+            await pilot.pause()
             app.busy = True
             task = start_artifact_review(app, "plan", final_plan_interrupt("Plan B"))
             await wait_until(lambda: app._pending_artifact_review is not None)
@@ -15673,7 +15556,9 @@ def workflow(mira):
             await app._handle_plan_action("clear", provisional_id)
             self.assertEqual((await asyncio.wait_for(task, timeout=2))["action"], "clear")
             await pilot.pause()
-            self.assertEqual(len(list(app.query_one(ChatLog).query(".plan"))), 0)
+            visible, = app.query_one(ChatLog).query(".plan")
+            self.assertEqual(visible.plan_id, "plan-a")
+            self.assertTrue(visible.active)
 
         self.assertEqual(current_plan(app.core_session.record)["id"], "plan-a")
         previous_event = next(event for event in app.core_session.record["events"] if event.get("plan", {}).get("id") == "plan-a")
@@ -15686,8 +15571,6 @@ def workflow(mira):
             title="Goal A",
             objective="Keep A.",
             success_criteria="- A remains current.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         )
         async with app.run_test(size=(100, 30)) as pilot:
             app.core_session.record["current_goal"] = previous

@@ -25,7 +25,7 @@ from session.plans import plan_artifact, replace_current_plan
 from tests.support.scripted import answer, inputs, results, start_scripted, state
 from tests.test_agent_teams import recruit
 from tests.test_team_communication import ManualTimer, bounded, send
-from tests.test_textual_app import renderable_plain, wait_until
+from tests.test_textual_app import final_plan_interrupt, renderable_plain, start_artifact_review, wait_until
 from ui.shared.interrupts import ASK_USER_OPEN_OPTION
 from ui.textual.adapter import TextualFrontend
 from ui.textual.app import MiraApp
@@ -62,6 +62,178 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
 
     async def until(self, predicate):
         await wait_until(predicate, timeout=15)
+
+    async def test_lead_planning_and_local_commands_stay_in_chat(self):
+        seen = []
+
+        async def script(messages):
+            seen.extend(inputs(messages))
+            if "survey" not in results(messages):
+                return AIMessage(content=[{"type": "reasoning", "reasoning": "Private survey"}],
+                                 tool_calls=[{"name": "ls", "id": "survey", "args": {"path": "/"}}])
+            return answer("Research reply")
+
+        app, main = await self.launch(script)
+        async with app.run_test(size=(124, 40)) as pilot:
+            await self.submit(app, pilot, "/team")
+            await self.until(lambda: main.team_enabled)
+            board = list(main.team_snapshot()["board"])
+            for command in ("/help", "/tools", "/unknown-local", "/goal-show", "/plan-show"):
+                await self.submit(app, pilot, command)
+            log = app.query_one("#chat-log", ChatLog)
+            await self.until(lambda: len(log.query(".command")) == 2)
+            self.assertFalse(app.team_ui.lead.transcript.query(".command"))
+            await self.submit(app, pilot, "/plan")
+            await self.until(lambda: main.mode.get("planning"))
+            self.assertEqual(app._mode_label(), "PLAN (Lead only)")
+            await self.submit(app, pilot, "Research this")
+            await self.until(lambda: seen and not app.busy)
+            await pilot.pause()
+            visible = " ".join(renderable_plain(child) for child in log.children)
+            self.assertIn("unknown command: /unknown-local", visible)
+            self.assertIn("Goals are available only in Chat mode.", visible)
+            self.assertIn("Automatic Rubric evaluation is disabled", visible)
+            self.assertIn("no current Plan", visible)
+            self.assertIn("Teammates remain in Act", visible)
+            self.assertIn("Research reply", visible)
+            for restored in (False, True):
+                if restored:
+                    await main.close()
+                    main = await app.application.open_session(main.id)
+                    app._activate_core_session(main)
+                    await pilot.pause()
+                private = app.team_ui.lead.transcript
+                self.assertFalse(log._tool_blocks or self.reasoning(log))
+                self.assertIn("Private survey", self.reasoning(private))
+                self.assertTrue(any(block["name"] == "ls" for block in private._tool_blocks.values()))
+                self.assertFalse(private.query(".assistant"))
+                self.assertTrue(any("Research reply" in renderable_plain(w) for w in log.query(".assistant")))
+            await self.submit(app, pilot, "/act")
+            await self.until(lambda: not main.mode.get("planning"))
+            self.assertEqual(list(main.team_snapshot()["board"]), board)
+
+    async def test_team_plan_implementation_is_one_private_lead_assignment(self):
+        seen = []
+
+        async def script(messages):
+            seen.extend(inputs(messages))
+            return answer("Verified.")
+
+        app, main = await self.launch(script)
+        async with app.run_test(size=(124, 40)) as pilot:
+            await self.until(lambda: app.ready)
+            plan = replace_current_plan(main.record, plan_artifact(
+                plan_id="plan-1", title="Validate", objective="Review the input",
+                context_and_constraints="Scope", key_changes=["Validate input"],
+                test_plan=["Check results"], assumptions=["None"], success_criteria="Reject booleans.",
+            ))
+            await main.persist_graph_state()
+            await self.submit(app, pilot, "/team")
+            await self.until(lambda: main.team_enabled)
+            main.mode["rubric_enabled"] = True
+            await self.submit(app, pilot, "/plan-show")
+            chat = app.query_one("#chat-log", ChatLog)
+            await self.until(lambda: plan["id"] in chat._plan_widgets)
+            self.assertIn("Automatic Rubric evaluation is disabled", chat._plan_widgets[plan["id"]]._render_plan().plain)
+            await app._handle_plan_action("implement", plan["id"])
+            await self.until(lambda: seen and not app.busy)
+            self.assertIn("Reject booleans.", seen[-1])
+            self.assertIn("Verify the integrated result", seen[-1])
+            self.assertNotIn("show_goal", self.model.tool_names[main.id])
+            self.assertFalse(any(e["type"] == "rubric" for e in main.record["events"]))
+            self.assertEqual(main.record["current_plan"], plan)
+            for restored in (False, True):
+                if restored:
+                    await main.close()
+                    main = await app.application.open_session(main.id)
+                    app._activate_core_session(main)
+                await pilot.pause()
+                assignments = [e for e in main.record["events"] if e.get("metadata", {}).get("team_plan_implementation")]
+                self.assertEqual(len(assignments), 1)
+                self.assertNotIn("Execute the exact retained Plan", main.record["title"])
+                self.assertTrue(any("Lead received the Plan" in renderable_plain(w) for w in chat.children))
+                self.assertNotIn("Verify the integrated result", repr(main.team_snapshot()["board"]))
+                private = app.team_ui.lead.transcript
+                self.assertEqual(sum("Verify the integrated result" in renderable_plain(w) for w in private.query(".user")), 1)
+                self.assertFalse(any("Verify the integrated result" in renderable_plain(w) for w in chat.query(".user")))
+
+    async def test_goal_is_hidden_until_disband(self):
+        async def script(messages):
+            raise AssertionError("Goal controls must not start a model turn")
+
+        app, main = await self.launch(script)
+        async with app.run_test(size=(124, 40)) as pilot:
+            await self.until(lambda: app.ready)
+            goal = replace_current_goal(main.record, goal_artifact(
+                goal_id="goal-1", title="Retained", objective="Keep me", success_criteria="Unchanged",
+            ))
+            await main.persist_graph_state()
+            await self.submit(app, pilot, "/goal-show")
+            chat = app.query_one("#chat-log", ChatLog)
+            await self.until(lambda: bool(chat._goal_widgets))
+            await self.submit(app, pilot, "/team")
+            await self.until(lambda: main.team_enabled and not app.team_ui.toggling)
+            self.assertFalse(chat._goal_widgets)
+            self.assertFalse(app.query_one("#artifact-status-button", Button).display)
+            for operation in (main.create_goal("Replace"), main.clear_artifact("goal"), main.implement_artifact("goal")):
+                with self.assertRaisesRegex(RuntimeError, "only in Chat"):
+                    await operation
+            await self.submit(app, pilot, "/goal-clear")
+            await self.submit(app, pilot, "/team")
+            await self.until(lambda: not main.team_enabled and not app.team_ui.toggling)
+            self.assertEqual(main.record["current_goal"], goal)
+            await self.submit(app, pilot, "/goal-show")
+            await self.until(lambda: goal["id"] in chat._goal_widgets)
+
+    async def test_team_plan_review_pauses_lead_activity_in_chat(self):
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def script(messages):
+            started.set()
+            await release.wait()
+            return answer("Done")
+
+        app, main = await self.launch(script)
+        async with app.run_test(size=(124, 40)) as pilot:
+            await self.submit(app, pilot, "/team")
+            await self.until(lambda: main.team_enabled)
+            await self.submit(app, pilot, "/plan inspect")
+            await self.until(started.is_set)
+            activity = app.query_one(TeamActivity)
+            await self.until(lambda: "Lead" in activity.running)
+            try:
+                review = start_artifact_review(app, "plan", final_plan_interrupt())
+                await self.until(lambda: app._pending_artifact_review is not None)
+                plan_id = app._pending_artifact_review.artifact["id"]
+                self.assertIn(plan_id, app.query_one("#chat-log", ChatLog)._plan_widgets)
+                self.assertFalse(app.team_ui.lead.transcript._plan_widgets)
+                self.assertNotIn("Lead", activity.running)
+                await app._handle_plan_action("close", plan_id)
+                await bounded(review)
+                self.assertIn("Lead", activity.running)
+            finally:
+                release.set()
+            await self.until(lambda: not app.busy)
+
+    async def test_inspector_commands_do_not_become_team_messages(self):
+        async def script(messages):
+            if not inputs(messages)[0].startswith("Your name is") and "hire" not in results(messages):
+                return answer("", recruit("Alice", "hire"))
+            return answer("NO_UPDATE")
+
+        app, main = await self.launch(script)
+        async with app.run_test(size=(144, 44)) as pilot:
+            await self.submit(app, pilot, "/team Hire")
+            await self.until(lambda: main.team_enabled and main.team_snapshot()["members"]
+                             and not app.busy and main.team_snapshot()["members"][0]["status"] == "idle")
+            board = list(main.team_snapshot()["board"])
+            for target in ("Lead", main.team_snapshot()["members"][0]["id"]):
+                inspector = await self.open_member(app, pilot, target)
+                with patch.object(app, "notify") as notify:
+                    await self.submit_inspector(inspector, pilot, "/plan investigate")
+                    self.assertIn("Use Chat", notify.call_args.args[0])
+                self.assertEqual(inspector.query_one("#inspector-steer", PromptBox).value, "/plan investigate")
+                self.assertEqual(list(main.team_snapshot()["board"]), board)
 
     async def test_enable_from_sidebar_and_submit_to_existing_team(self):
         async def script(messages):
@@ -132,11 +304,10 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             app._activate_core_session(owner)
             prompt.value = "@LEAD @DEV"
             await self.until(lambda: {item.kind for item in completion.items} >= {"team", "file"})
+            self.assertFalse(owner.team_disband_needs_confirmation())
             await self.submit(app, pilot, "/team")
-            await self.until(lambda: app.query_one(PromptPanel).active)
-            self.assertTrue(owner.team_enabled)
-            await pilot.press("d")
             await self.until(lambda: not owner.team_enabled)
+            self.assertFalse(app.query_one(PromptPanel).active)
             app.action_focus_prompt()
             prompt.value = "@DEV"
             await self.until(lambda: any(item.kind == "file" for item in completion.items))
@@ -972,15 +1143,13 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_private_artifact_display_uses_the_owning_session(self):
         release_display = asyncio.Event()
-        seeded_titles = {"Developer": "Private validation Plan", "Reviewer": "Private review Goal"}
-        artifact_tools = {"Developer": "show_plan", "Reviewer": "show_goal"}
+        seeded_titles = {"Developer": "Private validation Plan", "Reviewer": "Private review Plan"}
 
         async def script(messages):
             prompt = inputs(messages)[0]
             if prompt.startswith("Your name is "):
-                name = prompt.splitlines()[0].removeprefix("Your name is ").removesuffix(".")
                 await release_display.wait()
-                return answer("", {"name": artifact_tools[name], "id": "show", "args": {}})
+                return answer("", {"name": "show_plan", "id": "show", "args": {}})
             if "hire-dev" not in results(messages):
                 return answer("", recruit("Developer", "hire-dev"), recruit("Reviewer", "hire-reviewer"))
             return answer("Lead is ready.")
@@ -993,34 +1162,29 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             await self.until(lambda: not app.busy and len(main._team.local.recruited_members()) == 2)
             members = {member.name: member for member in main._team.local.recruited_members()}
             developer, reviewer = (main._team.local.session(members[name]) for name in ("Developer", "Reviewer"))
-            common = {"objective": "Validate input", "success_criteria": "Reject boolean values.",
-                      "rubric_enabled": False, "rubric_iterations": 3}
-            replace_current_plan(developer.record, plan_artifact(
-                plan_id="plan-1", title=seeded_titles["Developer"], context_and_constraints="Scope",
-                key_changes=["Validate"], test_plan=["Try a boolean"], assumptions=["None"], **common,
-            ))
-            replace_current_goal(reviewer.record, goal_artifact(
-                goal_id="goal-1", title=seeded_titles["Reviewer"], **common,
-            ))
-            for child in (developer, reviewer):
+            for child, name in ((developer, "Developer"), (reviewer, "Reviewer")):
+                replace_current_plan(child.record, plan_artifact(
+                    plan_id="plan-1", title=seeded_titles[name], context_and_constraints="Scope",
+                    key_changes=["Validate"], test_plan=["Try a boolean"], assumptions=["None"],
+                    objective="Validate input", success_criteria="Reject boolean values.",
+                ))
                 child.store.save(child.record)
                 names = self.model.tool_names[child.id]
-                self.assertTrue({"show_plan", "show_goal"} <= names)
-                self.assertTrue(names.isdisjoint({"prepare_plan", "prepare_goal", "finalize_plan", "finalize_goal"}))
+                self.assertIn("show_plan", names)
+                self.assertTrue(names.isdisjoint({"show_goal", "prepare_plan", "prepare_goal", "finalize_plan", "finalize_goal"}))
 
             inspector = await self.open_member(app, pilot, members["Developer"].id)
             release_display.set()
-            for name, child, kind in (("Developer", developer, "Plan"), ("Reviewer", reviewer, "Goal")):
+            for name, child in (("Developer", developer), ("Reviewer", reviewer)):
                 if name == "Reviewer":
                     await self.open_member(app, pilot, members[name].id)
                 await bounded(main._team.local._threads[members[name].thread_id].job)
                 log = inspector.query_one(ChatLog)
-                widgets = log._plan_widgets if kind == "Plan" else log._goal_widgets
-                bubble, = widgets.values()
-                self.assertEqual((bubble.plan if kind == "Plan" else bubble.value)["title"], seeded_titles[name])
+                bubble, = log._plan_widgets.values()
+                self.assertEqual(bubble.plan["title"], seeded_titles[name])
                 self.assertFalse(bubble.active)
                 self.assertFalse(bubble.query(Button))
-                self.assertTrue(any(event.get("call_id") == "show" and event.get("output") == f"Current {kind} rendered."
+                self.assertTrue(any(event.get("call_id") == "show" and event.get("output") == "Current Plan rendered."
                                     for event in child.record["events"]))
                 self.assertIsNone(inspector.team_view.panel)
 
@@ -1643,11 +1807,10 @@ class TeamChatroomTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(prompts.count("Ordinary NO_UPDATE"), 1)
             self.assertEqual(prompts.count(single), 1)
             self.assertEqual(len(model_calls), calls_before_switch)
+            self.assertFalse(reopened.team_disband_needs_confirmation())
             await self.submit(app, pilot, "/team")
-            await self.until(lambda: app.query_one(PromptPanel).active)
-            self.assertTrue(reopened.team_enabled)
-            await pilot.press("d")
             await self.until(lambda: not reopened.team_enabled)
+            self.assertFalse(app.query_one(PromptPanel).active)
             self.assertEqual(len(self.bubbles(app)), 8)
             await self.submit(app, pilot, "Continue alone")
             await self.until(lambda: not app.busy and len(model_calls) == calls_before_switch + 1)

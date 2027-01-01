@@ -213,19 +213,21 @@
   of rubric settings. Keep exactly one durable session `current_plan`; do not
   route Plan construction through `prepare_goal` or activate a Goal.
 - `show_plan` and `/plan-show` must reuse the exact Plan bubble renderer.
-  Implement and `/plan-resume` execute the retained Plan in Act; Revise replaces
-  it; Close only hides controls; `/plan-clear` alone removes it.
+  In teams only Lead plans. Implement sends Lead the Plan for ordinary team
+  execution and verification. Keep automatic Rubric evaluation off in teams.
 - Formal Goals always use `prepare_goal` -> `SuccessCriteriaService` -> forced
   `finalize_goal`, regardless of rubric settings. A Goal contains only its exact
   Objective and Success Criteria; never generate or persist a hidden Plan.
 - Keep exactly one current formal artifact: `current_plan` or `current_goal`,
-  never both. Confirm replacement of incomplete formal work and do not replace
-  it until the new artifact is successfully presented.
+  never both. Only Close or Implement accepts a new proposal. Clear on a
+  proposal discards it. Clear on a retained artifact removes it.
 - Persist only the current Plan and Goal schemas. Do not migrate retired
   `active_goal`, proposal-event, generic stage, pre-staging payload, or
   nested-message checkpoint shapes.
 - `show_goal` and `/goal-show` must reuse the exact Goal bubble renderer.
-  Implement and `/goal-resume` execute the retained Goal only for that explicit
-  attempt; Revise replaces it; Close only hides controls; `/goal-clear` removes it.
+  Hide Goal functionality in teams and preserve any retained Goal until replaced.
+- Implement runs the document once using current mode and Rubric settings.
+  Keep grading results separate from the document. Preserve native checkpoint
+  recovery independently of explicit new attempts.
 - When fixing execute or HITL issues, compare real behavior in both modes and
   prefer restoring DeepAgents normal flow over reimplementing tool execution.

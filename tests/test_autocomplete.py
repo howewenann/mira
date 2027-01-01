@@ -12,7 +12,6 @@ from typing import Any
 from agent.mcp.models import MCPResource, PromptArgument, PromptSpec
 from mira.api import CommandInfo
 from ui.textual.commands.help import COMMAND_HELP_SECTIONS, command_help_entries
-from ui.textual.commands.dispatcher import COMMAND_HELP_SECTIONS as REPL_COMMAND_HELP_SECTIONS
 from ui.textual.widgets.autocomplete_input import (
     CompletionItem,
     _completion_row,
@@ -38,7 +37,7 @@ class TreeBackend:
 
 class AutocompleteModelTests(unittest.TestCase):
     def test_help_and_autocomplete_share_one_command_registry(self) -> None:
-        self.assertIs(REPL_COMMAND_HELP_SECTIONS, COMMAND_HELP_SECTIONS)
+        self.assertEqual(list(command_help_entries()), [item for _, entries in COMMAND_HELP_SECTIONS for item in entries])
 
     def test_commands_come_from_help_source_and_are_alphabetical(self) -> None:
         help_entries = dict(command_help_entries())
@@ -49,6 +48,7 @@ class AutocompleteModelTests(unittest.TestCase):
             self.assertEqual(item.description, help_entries[item.display])
 
     def test_command_insertion_is_always_the_exact_command_token(self) -> None:
+        self.assertFalse(command_items("goal", team=True))
         self.assertEqual(next(item for item in command_items("goal") if item.display == "/goal <prompt>").insertion, "/goal")
         self.assertEqual(next(item for item in command_items("plan") if item.display == "/plan [prompt]").insertion, "/plan")
         self.assertEqual(command_items("help")[0].insertion, "/help")

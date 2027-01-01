@@ -353,7 +353,7 @@ def user_prompts(record: dict[str, Any]) -> list[str]:
     """History previews only. Team references must never become graph messages."""
     prompts = []
     for event in record.get("events", ()):
-        if event.get("type") == "user":
+        if event.get("type") == "user" and not event.get("metadata", {}).get("team_plan_implementation"):
             prompt = event.get("text")
         else:
             prompt = (event.get("metadata") or {}).get("human_preview")
@@ -503,16 +503,14 @@ def build_resume_context(
             parts.append(f"Evicted conversation archive: {latest['file_path']}")
     if retained_plan:
         parts.append("Authoritative current Plan:")
-        parts.append(
-            f"Status: {retained_plan['status']}\n{plan_artifact_text(retained_plan)}"
-        )
+        parts.append(plan_artifact_text(retained_plan))
     if retained_goal and not exclude_current_goal:
         parts.append("Authoritative current Goal:")
-        parts.append(f"Status: {retained_goal['status']}\n{goal_artifact_text(retained_goal)}")
+        parts.append(goal_artifact_text(retained_goal))
     if historical_goals:
         parts.append("Historical Goals (not authoritative):")
         for value in historical_goals:
-            parts.append(f"{value['id']} ({value.get('event_status') or value['status']})\n{goal_artifact_text(value)}")
+            parts.append(f"{value['id']} ({value.get('event_status') or 'previous'})\n{goal_artifact_text(value)}")
     if messages:
         parts.append("Recent visible transcript:")
         for message in messages:

@@ -59,7 +59,7 @@ from ui.textual.widgets import (
     MCPPanelScreen,
 )
 from ui.textual.widgets.subagent_panel import SubagentSelected
-from ui.textual.widgets.team import TeamActivity, TeamRoster, TeammateSelected
+from ui.textual.widgets.team import TEAM_PLAN_NOTICE, TeamActivity, TeamRoster, TeammateSelected
 from ui.textual.widgets.rubric_bubble import RubricInspectionSelected
 from ui.textual.widgets.tool_bubble import SubagentHistoryAnchor
 from ui.textual.widgets.workflow_bubble import (
@@ -99,13 +99,6 @@ STARTUP_RECOVERY_COMMANDS = {
     "/reload-runtime",
     "/exit",
     "/quit",
-}
-ARTIFACT_STATUS_LABELS = {
-    "proposed": "Draft",
-    "active": "Active",
-    "paused": "Paused",
-    "max_iterations_reached": "Limit",
-    "completed": "Done",
 }
 OPERATIONAL_STATES = {"starting", "ready", "running", "cancelling", "error"}
 DESTRUCTIVE_CONFIRM_HINT = "Press O to confirm, C or Esc to cancel."
@@ -377,6 +370,12 @@ class MiraApp(PromptInteractions, App[None]):
             if self.busy or event.running or self.team_ui.toggling:
                 self._notify_busy_action("using that command")
                 return
+            if text[6:].lstrip().startswith("/"):
+                self.notify("Enter slash commands directly in Chat, without /team.", severity="warning")
+                return
+            if self.mode.get("planning"):
+                self.notify("Use /act before sending a team assignment.", severity="warning")
+                return
             owner = self.core_session
             if not owner.team_enabled:
                 await self.team_ui.toggle(enable_only=True)
@@ -389,6 +388,7 @@ class MiraApp(PromptInteractions, App[None]):
             self.run_worker(self.team_ui.toggle, name="team-toggle")
             return
         if (self.team_ui.enabled and self.core_session is not None and not text.startswith("/")
+                and not self.mode.get("planning")
                 and self.team_ui.address(event)):
             return
         if self.busy or event.running:
@@ -410,7 +410,7 @@ class MiraApp(PromptInteractions, App[None]):
         if not self.ready and not (
             self.status_state == "error" and text in STARTUP_RECOVERY_COMMANDS
         ):
-            self.system_message(
+            self.command_message(
                 "MIRA has not finished starting. Use /settings, /models, /issues, "
                 "/runtime, or /reload-runtime to recover.",
                 kind="warning",
@@ -458,11 +458,11 @@ class MiraApp(PromptInteractions, App[None]):
             try:
                 resolved = self.application.workflow_invocation(text)
             except ValueError as error:
-                self.system_message(str(error), kind="warning")
+                self.command_message(str(error), kind="warning")
                 self.action_focus_prompt()
                 return
             if resolved is None:
-                self.system_message("unknown workflow command", kind="warning")
+                self.command_message("unknown workflow command", kind="warning")
                 self.action_focus_prompt()
                 return
             spec, inputs = resolved
@@ -531,7 +531,7 @@ class MiraApp(PromptInteractions, App[None]):
             try:
                 prepared = await self.application.prepare_input(text)
             except ValueError as error:
-                self.system_message(str(error), kind="warning")
+                self.command_message(str(error), kind="warning")
                 self.action_focus_prompt()
                 return
 
@@ -541,6 +541,14 @@ class MiraApp(PromptInteractions, App[None]):
             return
         if plan_prompt is not None:
             await handle_command("/plan", self, self.session, self.model_name, self.mode)
+            self._refresh_session_view()
+            if self.team_ui.enabled:
+                self.command_message(
+                    "Plan mode \u00b7 Lead only. Teammates remain in Act mode. "
+                    "Automatic Rubric evaluation is disabled for Agent Teams. "
+                    "Lead verifies implementation against the approved Success Criteria.",
+                    kind="info",
+                )
             if not plan_prompt:
                 self._set_ready_unless_error()
                 self.action_focus_prompt()
@@ -549,6 +557,10 @@ class MiraApp(PromptInteractions, App[None]):
             # Plan-mode message. Quoting inside the suffix is preserved.
             text = plan_prompt
 
+        if self.team_ui.enabled and text.partition(" ")[0] in {"/goal", "/goal-show", "/goal-clear"}:
+            self.command_message("Goals are available only in Chat mode.", kind="info")
+            self.action_focus_prompt()
+            return
         if text == "/goal-show":
             await self.show_goal()
             self.action_focus_prompt()
@@ -559,14 +571,10 @@ class MiraApp(PromptInteractions, App[None]):
             self.action_focus_prompt()
             return
 
-        if text == "/goal-resume":
-            await self.resume_goal()
-            return
-
         if text == "/goal" or text.startswith("/goal "):
             objective = text.removeprefix("/goal").strip()
             if not objective:
-                self.system_message("usage: /goal <prompt>", kind="muted")
+                self.command_message("usage: /goal <prompt>", kind="muted")
                 self.action_focus_prompt()
                 return
             if not self._model_agents_available():
@@ -669,8 +677,6 @@ class MiraApp(PromptInteractions, App[None]):
         await self._run_operation(abandon(), source="tui.recover", error_label="recovery failed")
 
     async def _run_operation(self, operation: Awaitable[Any], *, source: str = "tui.turn", error_label: str = "error") -> None:
-        previous_goal = self.session.get("current_goal") or {}
-        previous_goal_state = (previous_goal.get("id"), previous_goal.get("status"))
         try:
             await operation
             self._set_status(state="ready")
@@ -691,9 +697,6 @@ class MiraApp(PromptInteractions, App[None]):
             self._refresh_session_view()
             self._warn_pending_recovery()
             self._refresh_sessions()
-            goal = self.session.get("current_goal") or {}
-            if (goal.get("id"), goal.get("status")) != previous_goal_state:
-                self._resolve_goal_attempt_status()
             self.turn_worker = None
             self.busy = False
             self.finish_turn()
@@ -1105,7 +1108,7 @@ class MiraApp(PromptInteractions, App[None]):
             return
 
         if action == "close":
-            self.execution_log.dismiss_plan(plan_id)
+            self.query_one("#chat-log", ChatLog).dismiss_plan(plan_id)
             await self.core_session.dismiss_artifact("plan")
             self.system_message(f"closed plan \"{plan_title(plan)}\"", kind="muted")
             self.action_focus_prompt()
@@ -1139,35 +1142,25 @@ class MiraApp(PromptInteractions, App[None]):
             return
 
         if action == "implement":
-            started = await self.core_session.start_artifact("plan")
-            if started is None:
-                self.system_message("no current Plan", kind="muted")
-                return
-            self.system_message(f"implementing plan \"{plan_title(plan)}\"", kind="status")
             self.busy = True
             self._main_stream_active = False
             self._set_status(state="running")
             self.query_one("#prompt", PromptBox).disabled = True
             self.turn_worker = self.run_worker(
-                self._run_turn_for_plan(plan),
+                self._run_operation(self.core_session.implement_artifact("plan"), source="tui.plan_turn"),
                 name="plan-implementation",
                 exclusive=True,
             )
 
     async def _run_goal_command(self, objective: str) -> None:
-        if not await self._confirm_formal_replacement("Goal"):
-            self.system_message("kept the current formal work", kind="muted")
-            self.busy = False
-            self.turn_worker = None
-            self.query_one("#prompt", PromptBox).disabled = False
-            self.action_focus_prompt()
-            return
         await self._run_operation(self.core_session.create_goal(objective), source="tui.goal")
 
     async def _handle_goal_action(self, action: str, goal_id: str) -> None:
         """Resolve an action from the current Goal bubble."""
         self._refresh_session_view()
         pending = self._pending_artifact_review
+        if self.team_ui.enabled:
+            return
         if pending is not None and pending.matches("goal", goal_id):
             await self._handle_pending_artifact_action(pending, action)
             return
@@ -1213,17 +1206,12 @@ class MiraApp(PromptInteractions, App[None]):
             return
 
         if action == "implement":
-            started = await self.core_session.start_artifact("goal")
-            if started is None:
-                self.system_message("no current Goal", kind="muted")
-                return
-            self.system_message(f'implementing Goal "{goal_title(started)}"', kind="status")
             self.busy = True
             self._main_stream_active = False
             self._set_status(state="running")
             self.query_one("#prompt", PromptBox).disabled = True
             self.turn_worker = self.run_worker(
-                self._run_turn_for_goal(started),
+                self._run_operation(self.core_session.implement_artifact("goal"), source="tui.goal_turn"),
                 name="goal-implementation",
                 exclusive=True,
             )
@@ -1259,11 +1247,12 @@ class MiraApp(PromptInteractions, App[None]):
                 return
             values["feedback"] = feedback
         if action == "implement":
-            self.execution_log.begin_artifact_implementation(
+            self.team_ui.conversation_log.begin_artifact_implementation(
                 review.kind,
                 str(artifact.get("id") or ""),
             )
-            self.system_message(f'implementing {review.kind} "{title}"', kind="status")
+            if not self.team_ui.enabled:
+                self.system_message(f'implementing {review.kind} "{title}"', kind="status")
         review.resolve(action, **values)
 
     async def review_artifact(
@@ -1285,7 +1274,7 @@ class MiraApp(PromptInteractions, App[None]):
     ) -> dict[str, Any]:
         """Present one serialized artifact review in the foreground."""
         del interrupt
-        if not self.team_ui.enabled:
+        if not self.team_ui.enabled or self.mode.get("planning"):
             self.query_one(Workspace).activate("chat")
         self.waiting_finished()
         self.mode["planning_stage"] = (
@@ -1309,7 +1298,9 @@ class MiraApp(PromptInteractions, App[None]):
         # slot, which is why their transition was stable.
         self._sync_header_control_visibility()
         if kind == "plan":
-            self.execution_log.present_plan(
+            if self.session.get("current_goal"):
+                self.command_message("Close or Implement replaces the retained Goal. Clear keeps it.", kind="info")
+            self.team_ui.conversation_log.present_plan(
                 artifact,
                 active=True,
                 status="proposed",
@@ -1339,30 +1330,27 @@ class MiraApp(PromptInteractions, App[None]):
         decision = dict(event.decision or {})
         previous_plan_id = str(decision.get("previous_plan_id") or "")
         previous_goal_id = str(decision.get("previous_goal_id") or "")
-        if previous_plan_id and previous_plan_id != artifact_id:
-            self.execution_log.resolve_plan(previous_plan_id, "superseded")
-        if previous_goal_id and previous_goal_id != artifact_id:
-            self.execution_log.resolve_goal(previous_goal_id, "superseded")
+        logs = [self.query_one("#chat-log", ChatLog)]
+        if self.team_ui.enabled:
+            logs.append(self.team_ui.lead.transcript)
+        for log in logs:
+            if previous_plan_id and previous_plan_id != artifact_id:
+                log.resolve_plan(previous_plan_id, "superseded")
+            if previous_goal_id and previous_goal_id != artifact_id:
+                log.resolve_goal(previous_goal_id, "superseded")
         if event.phase == "proposed":
             return
-        if event.artifact_type == "plan":
-            if event.phase in {"clear", "close"}:
-                self.execution_log.dismiss_plan(artifact_id)
+        status = {"revise": "rejected", "implement": "submitted"}.get(event.phase, event.phase)
+        for log in logs:
+            if event.artifact_type == "plan":
+                if event.phase in {"clear", "close"}:
+                    log.dismiss_plan(artifact_id)
+                else:
+                    log.resolve_plan(artifact_id, status)
+            elif event.phase in {"clear", "close"}:
+                log.dismiss_goal(artifact_id)
             else:
-                status = {"revise": "rejected", "implement": "active"}.get(
-                    event.phase,
-                    event.phase,
-                )
-                self.execution_log.resolve_plan(artifact_id, status)
-        else:
-            if event.phase in {"clear", "close"}:
-                self.execution_log.dismiss_goal(artifact_id)
-            else:
-                status = {"revise": "rejected", "implement": "active"}.get(
-                    event.phase,
-                    event.phase,
-                )
-                self.execution_log.resolve_goal(artifact_id, status)
+                log.resolve_goal(artifact_id, status)
         self._sync_artifact_button()
 
     async def _run_turn_for_goal(self, value: dict[str, Any]) -> None:
@@ -1378,16 +1366,6 @@ class MiraApp(PromptInteractions, App[None]):
 
     async def _run_turn_for_plan_revision(self, plan: dict[str, Any], feedback: str) -> None:
         await self._run_operation(self.core_session.revise_artifact("plan", feedback), source="tui.plan_revision")
-
-    def _resolve_goal_attempt_status(self) -> None:
-        """Reflect a finished Goal attempt in its execution bubble."""
-        value = self.session.get("current_goal")
-        if value is None or value.get("status") in {"proposed", "active"}:
-            return
-        self.execution_log.resolve_goal(
-            str(value.get("id") or ""),
-            str(value.get("status") or "completed"),
-        )
 
     def action_interrupt_or_quit(self) -> None:
         """Confirm before cancelling a turn or quitting the app."""
@@ -1542,7 +1520,11 @@ class MiraApp(PromptInteractions, App[None]):
     ) -> None:
         """Write a submitted user message to the chat log."""
         self.trace.user_message(text, planning=planning)
-        self.query_one(ChatLog).timestamped_user_message(
+        log = self.query_one(ChatLog)
+        if frontend_event and frontend_event.metadata.get("team_plan_implementation"):
+            self.command_message(TEAM_PLAN_NOTICE, kind="muted")
+            log = self.team_ui.lead.transcript
+        log.timestamped_user_message(
             text, planning=planning, created_at=created_at, frontend_event=frontend_event,
         )
 
@@ -1553,7 +1535,7 @@ class MiraApp(PromptInteractions, App[None]):
 
     def steering_message(self, event: MessageEvent) -> None:
         if event.session_id == str(self.session.get("id") or ""):
-            block = self.execution_log.steering_message(
+            block = self.team_ui.conversation_log.steering_message(
                 event.message_id, event.text, event.steering_status, created_at=event.created_at,
                 cancel=self._steering_cancel_action(event.message_id) if event.steering_status == "pending" else None,
             )
@@ -1565,12 +1547,12 @@ class MiraApp(PromptInteractions, App[None]):
         inspection_id = event.detail["inspection_id"]
         if inspection_id and self.query_one(Inspector).inspection_id != inspection_id:
             return
-        log = self.query_one("#inspector-log", ChatLog) if inspection_id else self.team_ui.execution_log
+        log = self.query_one("#inspector-log", ChatLog) if inspection_id else self.team_ui.conversation_log
         log.steering_handoff(event.detail["message_ids"])
 
     def steering_boundary(self, event: MessageEvent) -> None:
         if event.session_id == str(self.session.get("id") or ""):
-            self.execution_log.steering_boundary(event.message_id, tuple(event.metadata["notices"]))
+            self.team_ui.conversation_log.steering_boundary(event.message_id, tuple(event.metadata["notices"]))
 
     def _steer_inspection(self, inspection_id: str, text: str) -> str | None:
         return self.core_session.steer(text, inspection_id=inspection_id) if self.core_session else None
@@ -1581,83 +1563,63 @@ class MiraApp(PromptInteractions, App[None]):
             return partial(session.cancel_steering, message_id, inspection_id=inspection_id)
         return None
 
+    def command_message(self, text: str, *, kind: str = "system") -> None:
+        """Show local command feedback without sending it to the team."""
+        self.trace.system_message(text, kind=kind)
+        self.query_one("#chat-log", ChatLog).system_message(text, kind=kind)
+
     def command_output(self, renderable: Any) -> None:
         """Write command output to the chat log."""
         self.trace.command_output(renderable)
         self.waiting_finished()
-        self.execution_log.command_output(renderable)
+        self.query_one("#chat-log", ChatLog).command_output(renderable)
 
     async def show_plan(self, interrupt: Any = None) -> str:  # noqa: ARG002
         """Render the exact current Plan without invoking or paraphrasing through a model."""
         self._refresh_session_view()
+        feedback = self.system_message if interrupt is not None else self.command_message
         value = self.session.get("current_plan")
         if value is None:
-            if self.session.get("current_goal") is not None:
+            if not self.team_ui.enabled and self.session.get("current_goal") is not None:
                 message = "There is no current Plan. The current formal work is a Goal.\nUse /goal-show to display it."
-                self.system_message(message, kind="info")
+                feedback(message, kind="info")
                 return message
-            self.system_message("no current Plan", kind="muted")
+            feedback("no current Plan", kind="muted")
             return "No current Plan."
         self.mode["current_plan"] = value
-        self.execution_log.present_plan(value, active=True, status=value["status"])
+        log = self.team_ui.conversation_log if interrupt is not None else self.query_one("#chat-log", ChatLog)
+        log.present_plan(value, active=True)
         return "Current Plan rendered."
 
     async def clear_plan(self) -> None:
         """Clear current_plan without deleting historical transcript events."""
         value = await self.core_session.clear_artifact("plan")
         if value is None:
-            if self.session.get("current_goal") is not None:
-                self.system_message("There is no current Plan. Use /goal-clear to clear the current Goal.", kind="info")
+            if not self.team_ui.enabled and self.session.get("current_goal") is not None:
+                self.command_message("There is no current Plan. Use /goal-clear to clear the current Goal.", kind="info")
                 return
-            self.system_message("no current Plan", kind="muted")
+            self.command_message("no current Plan", kind="muted")
             return
         self._sync_artifact_button()
-        self.system_message(f'cleared current Plan "{plan_title(value)}"', kind="muted")
-
-    async def resume_plan(self) -> None:
-        """Resume any incomplete current Plan immediately in Act mode."""
-        if not self._model_agents_available():
-            return
-        value = self.session.get("current_plan")
-        if value is None:
-            self.system_message("no current Plan", kind="muted")
-            return
-        if value["status"] == "completed":
-            self.system_message(
-                "the current Plan is completed; use /plan-show or ask MIRA to show/run it again",
-                kind="info",
-            )
-            return
-        if value["status"] not in {"proposed", "active", "paused", "max_iterations_reached"}:
-            self.system_message("the current Plan is not resumable", kind="warning")
-            return
-        started = await self.core_session.start_artifact("plan")
-        if started is None:
-            return
-        self.system_message(f'resuming Plan "{plan_title(started)}"', kind="status")
-        self.busy = True
-        self._main_stream_active = False
-        self._set_status(state="running")
-        self.query_one("#prompt", PromptBox).disabled = True
-        self.turn_worker = self.run_worker(
-            self._run_turn_for_plan(started),
-            name="plan-resume",
-            exclusive=True,
-        )
+        self.command_message(f'cleared current Plan "{plan_title(value)}"', kind="muted")
 
     async def show_goal(self, interrupt: Any = None) -> str:  # noqa: ARG002
         """Render the exact current Goal without a model call."""
+        if self.team_ui.enabled:
+            return "Goals are available only in Chat mode."
         self._refresh_session_view()
+        feedback = self.system_message if interrupt is not None else self.command_message
         value = self.session.get("current_goal")
         if value is None:
             if self.session.get("current_plan") is not None:
                 message = "There is no current Goal. The current formal work is a Plan.\nUse /plan-show to display it."
-                self.system_message(message, kind="info")
+                feedback(message, kind="info")
                 return message
-            self.system_message("no current Goal", kind="muted")
+            feedback("no current Goal", kind="muted")
             return "No current Goal."
         self.mode["current_goal"] = value
-        self.execution_log.present_goal(value, active=True, status=value["status"])
+        log = self.team_ui.conversation_log if interrupt is not None else self.query_one("#chat-log", ChatLog)
+        log.present_goal(value, active=True)
         return "Current Goal rendered."
 
     async def clear_goal(self) -> None:
@@ -1665,70 +1627,12 @@ class MiraApp(PromptInteractions, App[None]):
         value = await self.core_session.clear_artifact("goal")
         if value is None:
             if self.session.get("current_plan") is not None:
-                self.system_message("There is no current Goal. Use /plan-clear to clear the current Plan.", kind="info")
+                self.command_message("There is no current Goal. Use /plan-clear to clear the current Plan.", kind="info")
                 return
-            self.system_message("no current Goal", kind="muted")
+            self.command_message("no current Goal", kind="muted")
             return
         self._sync_artifact_button()
-        self.system_message(f'cleared current Goal "{goal_title(value)}"', kind="muted")
-
-    async def resume_goal(self) -> None:
-        """Resume any incomplete current Goal immediately in Act mode."""
-        if not self._model_agents_available():
-            return
-        value = self.session.get("current_goal")
-        if value is None:
-            if self.session.get("current_plan") is not None:
-                self.system_message("There is no current Goal. Use /plan-resume to resume the current Plan.", kind="info")
-                return
-            self.system_message("no current Goal", kind="muted")
-            return
-        if value["status"] == "completed":
-            self.system_message(
-                "This Goal is already completed.\nUse /goal-show to reopen it and select Implement to run it again.",
-                kind="info",
-            )
-            return
-        if value["status"] not in {"proposed", "active", "paused", "max_iterations_reached"}:
-            self.system_message("the current Goal is not resumable", kind="warning")
-            return
-        started = await self.core_session.start_artifact("goal")
-        if started is None:
-            return
-        self.system_message(f'resuming Goal "{goal_title(started)}"', kind="status")
-        self.busy = True
-        self._main_stream_active = False
-        self._set_status(state="running")
-        self.query_one("#prompt", PromptBox).disabled = True
-        self.turn_worker = self.run_worker(
-            self._run_turn_for_goal(started),
-            name="goal-resume",
-            exclusive=True,
-        )
-
-    async def _confirm_formal_replacement(self, new_kind: str) -> bool:
-        """Confirm replacement of one incomplete current Plan or Goal."""
-        self._refresh_session_view()
-        plan = self.session.get("current_plan")
-        goal = self.session.get("current_goal")
-        current_kind = "Plan" if plan is not None else "Goal" if goal is not None else ""
-        current = plan or goal
-        if current is None or current.get("status") == "completed":
-            return True
-        answer = await self._prompt_choice(
-            f"Replace Current {current_kind}?",
-            (
-                f"A current {current_kind} is still incomplete.\n\n"
-                f"If the new {new_kind} is successfully created, it will replace "
-                f"the current {current_kind}."
-            ),
-            [
-                ("replace", f"Replace Current {current_kind}"),
-                ("keep", f"Keep Current {current_kind}"),
-            ],
-            vertical=True,
-        )
-        return answer == "replace"
+        self.command_message(f'cleared current Goal "{goal_title(value)}"', kind="muted")
 
     def compaction_started(self) -> None:
         """Show that DeepAgents is compacting conversation context."""
@@ -2181,11 +2085,13 @@ class MiraApp(PromptInteractions, App[None]):
         self.trace.assistant_delta(delta)
         self.waiting_finished()
         self._mark_main_stream_active()
-        self.execution_log.text_delta(delta, created_at=created_at)
+        self.team_ui.conversation_log.text_delta(delta, created_at=created_at)
 
     def model_stream_finished(self) -> None:
         """Re-arm waiting UI after streamed model text/reasoning goes quiet."""
         self.execution_log.finish_stream_phase()
+        if self.team_ui.conversation_log is not self.execution_log:
+            self.team_ui.conversation_log.finish_stream_phase()
         self._finish_main_stream_activity()
         self._rearm_waiting_if_busy()
 
@@ -3003,6 +2909,8 @@ class MiraApp(PromptInteractions, App[None]):
         self._finish_main_stream_activity()
         self.waiting_finished()
         self.execution_log.finish_main()
+        if self.team_ui.conversation_log is not self.execution_log:
+            self.team_ui.conversation_log.finish_main()
 
     def finish_turn(self, *, cancelled: bool = False, tool_status: str = "cancelled") -> None:
         """Close live turn widgets without clearing visible transcript history."""
@@ -3012,6 +2920,8 @@ class MiraApp(PromptInteractions, App[None]):
         self.waiting_finished()
         self._waiting_label = "working..."
         self.execution_log.finish_turn(cancelled=cancelled, tool_status=tool_status)
+        if self.team_ui.enabled:
+            self.query_one("#chat-log", ChatLog).finish_main()
         if cancelled:
             self.team_ui.subagents.cancel_running()
             self._subagent_live_active = False
@@ -3542,7 +3452,7 @@ class MiraApp(PromptInteractions, App[None]):
             return
         if self.session.get("current_plan") is not None:
             await self.show_plan()
-        elif self.session.get("current_goal") is not None:
+        elif not self.team_ui.enabled and self.session.get("current_goal") is not None:
             await self.show_goal()
         self.action_focus_prompt()
 
@@ -3553,7 +3463,7 @@ class MiraApp(PromptInteractions, App[None]):
         except NoMatches:
             return
         plan = self.session.get("current_plan")
-        goal = self.session.get("current_goal")
+        goal = None if self.team_ui.enabled else self.session.get("current_goal")
         artifact = plan or goal
         if artifact is None:
             button.disabled = True
@@ -3561,8 +3471,7 @@ class MiraApp(PromptInteractions, App[None]):
             self._sync_header_control_visibility()
             return
         kind = "Plan" if plan is not None else "Goal"
-        state = ARTIFACT_STATUS_LABELS.get(str(artifact.get("status") or ""), "Draft")
-        button.label = f"{kind} {state}"
+        button.label = kind
         button.disabled = self.busy
         button.set_class(plan is not None, "plan-artifact")
         button.set_class(goal is not None, "goal-artifact")
@@ -3643,7 +3552,7 @@ class MiraApp(PromptInteractions, App[None]):
             controls = (
                 (
                     self.query_one("#artifact-status-button", Button),
-                    self.session.get("current_plan") is not None or self.session.get("current_goal") is not None,
+                    self.session.get("current_plan") is not None or (not self.team_ui.enabled and self.session.get("current_goal") is not None),
                 ),
                 (
                     self.query_one("#mcp-status-button", Button),
@@ -3852,6 +3761,8 @@ class MiraApp(PromptInteractions, App[None]):
 
     def _mode_label(self) -> str:
         """Return the compact mode label shown in the status line."""
+        if self.mode.get("planning") and self.team_ui.enabled:
+            return "PLAN (Lead only)"
         return "PLAN" if self.mode.get("planning") else "ACT"
 
     def _record_prompt_history(self, text: str) -> None:

@@ -18,10 +18,8 @@ from session.dashboard import apply_context_usage, apply_turn_usage, ensure_dash
 from session.goals import (
     clear_current_goal,
     current_goal,
-    finish_goal_attempt,
     goal_artifact,
     replace_current_goal,
-    start_goal_attempt,
 )
 from session.plans import plan_artifact
 from session.recorder import SessionEventEmitter
@@ -503,8 +501,6 @@ class SessionContextTests(unittest.IsolatedAsyncioTestCase):
                     title="Search",
                     objective="Build search.",
                     success_criteria="- Search works.",
-                    rubric_enabled=False,
-                    rubric_iterations=3,
                 ),
             )
             store.save(record)
@@ -513,26 +509,19 @@ class SessionContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored["current_goal"]["objective"], "Build search.")
         self.assertEqual(restored["current_goal"]["success_criteria"], "- Search works.")
         self.assertNotIn("plan", restored["current_goal"])
-        self.assertEqual(restored["current_goal"]["status"], "proposed")
+        self.assertNotIn("status", restored["current_goal"])
 
-    def test_current_goal_status_transitions_preserve_history(self) -> None:
+    def test_clearing_current_goal_preserves_history(self) -> None:
         record = {
             "events": [
                 {"type": "goal", "goal": {"id": "goal-1"}, "status": "proposed"}
             ]
         }
-        value = goal_artifact(goal_id="goal-1", title="Report", objective="Write report.", success_criteria="- Report exists.", rubric_enabled=True, rubric_iterations=2)
+        value = goal_artifact(goal_id="goal-1", title="Report", objective="Write report.", success_criteria="- Report exists.")
         replace_current_goal(record, value)
-        start_goal_attempt(record)
-        capped = finish_goal_attempt(record, rubric_status="max_iterations_reached")
-        self.assertEqual(capped["status"], "max_iterations_reached")
-        start_goal_attempt(record)
-        completed = finish_goal_attempt(record, rubric_status="satisfied")
-        self.assertEqual(completed["status"], "completed")
-        self.assertEqual(completed["completion_source"], "rubric-verified")
-        self.assertEqual(record["events"][0]["status"], "completed")
         self.assertEqual(clear_current_goal(record)["id"], "goal-1")
         self.assertIsNone(current_goal(record))
+        self.assertEqual(len(record["events"]), 1)
 
     def test_new_current_goal_supersedes_previous_goal(self) -> None:
         record = {
@@ -540,15 +529,15 @@ class SessionContextTests(unittest.IsolatedAsyncioTestCase):
                 {"type": "goal", "goal": {"id": "goal-1"}, "status": "proposed"},
             ]
         }
-        first = goal_artifact(goal_id="goal-1", title="Work", objective="Do work.", success_criteria="- Work is done.", rubric_enabled=False, rubric_iterations=3)
+        first = goal_artifact(goal_id="goal-1", title="Work", objective="Do work.", success_criteria="- Work is done.")
         replace_current_goal(record, first)
-        second = goal_artifact(goal_id="goal-2", title="More work", objective="Do more work.", success_criteria="- More work is done.", rubric_enabled=False, rubric_iterations=3)
+        second = goal_artifact(goal_id="goal-2", title="More work", objective="Do more work.", success_criteria="- More work is done.")
         replace_current_goal(record, second)
         self.assertEqual(record["events"][0]["status"], "superseded")
         self.assertEqual(record["current_goal"]["id"], "goal-2")
 
     def test_action_resume_context_can_exclude_duplicate_current_goal(self) -> None:
-        goal = goal_artifact(goal_id="goal-1", title="Search", objective="Build search.", success_criteria="- Search works.", rubric_enabled=True, rubric_iterations=3)
+        goal = goal_artifact(goal_id="goal-1", title="Search", objective="Build search.", success_criteria="- Search works.")
         record = {"current_goal": goal, "events": [{"id": 1, "type": "goal", "goal": goal, "status": "proposed"}]}
 
         planning_context = context.build_resume_context(record)
@@ -1357,8 +1346,6 @@ class SessionContextTests(unittest.IsolatedAsyncioTestCase):
             test_plan=["Verify the observable result."],
             assumptions=["No additional assumptions."],
             success_criteria="- The result is complete.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         )
         record = {"events": [], "current_plan": retained}
         renderer = TerminalFallback()
@@ -1378,8 +1365,6 @@ class SessionContextTests(unittest.IsolatedAsyncioTestCase):
             title="Exact Goal",
             objective="Deliver the result.",
             success_criteria="- The result is complete.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         )
         plan = plan_artifact(
             plan_id="plan-1",
@@ -1390,8 +1375,6 @@ class SessionContextTests(unittest.IsolatedAsyncioTestCase):
             test_plan=["Verify the result."],
             assumptions=["No additional assumptions."],
             success_criteria="- The result is complete.",
-            rubric_enabled=False,
-            rubric_iterations=3,
         )
         goal_recording = SessionEventEmitter(
             object(), SessionRecorder({"events": [], "current_goal": goal}, Store(), "action")
@@ -1497,8 +1480,6 @@ class SessionContextTests(unittest.IsolatedAsyncioTestCase):
                         test_plan=["Three."],
                         assumptions=["Four."],
                         success_criteria="- The requested outcome is complete.",
-                        rubric_enabled=False,
-                        rubric_iterations=3,
                     ),
                 },
             ]

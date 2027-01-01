@@ -16,7 +16,7 @@ the destructive-history set handled directly by the app.
 | --- | --- |
 | General | `/help`, `/mira`, `/session`, `/exit`, `/quit` |
 | Inspection | `/context-report`, `/runtime`, `/tools`, `/memories`, `/skills`, `/subagents`, `/issues`, `/prompts`, `/mcp` |
-| Workflow and modes | `/workflows`, `/plan [prompt]`, `/plan-show`, `/plan-resume`, `/plan-clear`, `/goal <prompt>`, `/goal-show`, `/goal-resume`, `/goal-clear`, `/act` |
+| Workflow and modes | `/workflows`, `/plan [prompt]`, `/plan-show`, `/plan-clear`, `/goal <prompt>`, `/goal-show`, `/goal-clear`, `/act` |
 | Configuration | `/settings`, `/models`, `/reload`, `/reload-runtime` |
 | Chat, recovery and cleanup | `/continue`, `/compact`, `/new-chat`, `/clear`, `/clear-chat`, `/clear-all-chats`, `/clear-uploads`, `/clear-all-uploads`, `/clear-errors`, `/clear-prompts` |
 

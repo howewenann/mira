@@ -352,7 +352,7 @@ class ConversationHandoffTests(unittest.IsolatedAsyncioTestCase):
                     for action in (
                         session.set_mode("plan"), session.begin_goal("Goal"),
                         session.begin_artifact_revision("goal", {"objective": "Goal"}, "revise"),
-                        session.start_artifact("plan"), session.clear_artifact("plan"),
+                        session.implement_artifact("plan"), session.clear_artifact("plan"),
                         session.prompt("second"),
                     ):
                         with self.assertRaisesRegex(RuntimeError, "active"):
@@ -482,9 +482,7 @@ class ConversationHandoffTests(unittest.IsolatedAsyncioTestCase):
                     await session.prompt("Goal request: finish the feature")
                 self.assertEqual(len(frontend.requests), 1)
                 self.assertEqual(frontend.requests[0].artifact_type, "goal")
-                self.assertEqual(session.record["current_goal"]["attempts"], 1)
-                self.assertEqual(session.record["current_goal"]["status"], "completed")
-                self.assertFalse(session.mode["executing_goal"])
+                self.assertNotIn("status", session.record["current_goal"])
                 act = await session.agent.aget_state(config(session.id))
                 self.assertTrue(any("prepare_goal" in str(message.content) for message in act.values["messages"]))
                 call_ids = {
@@ -516,7 +514,6 @@ class ConversationHandoffTests(unittest.IsolatedAsyncioTestCase):
                     after = await session.agent.aget_state(config(session.id))
                     self.assertEqual(content(after.values["messages"]), content(before.values["messages"]))
                     self.assertIsNone(session.mode["goal_staging"])
-                    self.assertFalse(session.mode["executing_goal"])
                     self.assertEqual(len(frontend.requests), 1)
                     if action == "close":
                         self.assertIsNotNone(session.record["current_goal"])
@@ -594,7 +591,7 @@ class ConversationHandoffTests(unittest.IsolatedAsyncioTestCase):
                     await session.prompt("Make the revised Goal clearer")
                 self.assertEqual(len(frontend.requests), 3)
                 self.assertNotEqual(session.record["current_goal"]["id"], original["id"])
-                self.assertEqual(session.record["current_goal"]["status"], "proposed")
+                self.assertNotIn("status", session.record["current_goal"])
                 self.assertTrue(any(
                     event.get("type") == "goal" and event.get("goal", {}).get("id") == original["id"]
                     and event.get("status") == "superseded"
@@ -622,13 +619,11 @@ class ConversationHandoffTests(unittest.IsolatedAsyncioTestCase):
             try:
                 resumed = await second.open_session("retained-goal")
                 self.assertEqual(resumed.mode["goal_context_thread_id"], "retained-goal:plan:1")
-                started = await resumed.start_artifact("goal")
-                self.assertEqual(started["attempts"], 1)
+                await resumed.implement_artifact("goal")
                 source = await resumed.plan_agent.aget_state(config("retained-goal:plan:1"))
                 target = await resumed.agent.aget_state(config(resumed.id))
-                self.assertEqual(content(target.values["messages"]), content(source.values["messages"]))
-                await resumed.prompt("Implement the retained Goal")
-                self.assertEqual(resumed.record["current_goal"]["status"], "completed")
+                self.assertEqual(content(target.values["messages"][:-2]), content(source.values["messages"]))
+                self.assertNotIn("status", resumed.record["current_goal"])
             finally:
                 await self.stop(second)
 
@@ -655,8 +650,7 @@ class ConversationHandoffTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(resumed.recovery)
                 await resumed.resume_pending()
                 self.assertEqual(len(approved.requests), 1)
-                self.assertEqual(resumed.record["current_goal"]["attempts"], 1)
-                self.assertEqual(resumed.record["current_goal"]["status"], "completed")
+                self.assertNotIn("status", resumed.record["current_goal"])
                 self.assertIsNone(resumed.recovery)
             finally:
                 await self.stop(second)
@@ -675,8 +669,7 @@ class ConversationHandoffTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(frontend.requests), 1)
                 self.assertEqual(frontend.requests[0].artifact_type, "plan")
                 self.assertFalse(session.mode["planning"])
-                self.assertEqual(session.record["current_plan"]["attempts"], 1)
-                self.assertEqual(session.record["current_plan"]["status"], "completed")
+                self.assertNotIn("status", session.record["current_plan"])
                 act = await session.agent.aget_state(config(session.id))
                 called_tools = {
                     call["name"] for message in act.values["messages"] if isinstance(message, AIMessage)

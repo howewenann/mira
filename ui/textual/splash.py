@@ -21,14 +21,14 @@ from mira.branding import (
 HINTS = "Hints: /help commands | /goal outcome goal | /plan plan safely | /act action mode | Ctrl+C copy | Alt+Q cancel/quit"
 
 
-def splash_text(*, model_name: str, session_id: str, workspace: str | Path) -> Text:
+def splash_text(*, model_name: str, session_id: str, workspace: str | Path, team: bool = False) -> Text:
     """Build the Rich text used for the Textual startup splash."""
     text = branded_header()
     append_label(text, "session", session_id)
     append_label(text, "model", model_name)
     append_label(text, "workspace", workspace)
     text.append("\n")
-    text.append(HINTS, style=MIRA_HINT)
+    text.append(HINTS.replace("/goal outcome goal", "/team disband team") if team else HINTS, style=MIRA_HINT)
     return text
 
 

@@ -39,6 +39,7 @@ from agent.planning.policy import (
     PLAN_DENIED_FS_OPERATIONS,
     PLAN_DISABLED_TOOLS,
     PREPARE_GOAL_TOOL,
+    SHOW_GOAL_TOOL,
     PREPARE_PLAN_TOOL,
     SHARED_QUESTION_POLICY,
     plan_system_prompt,
@@ -124,7 +125,7 @@ def build_agent(
         interrupt_on=SETTINGS_INTERRUPTS,
         excluded_tools=ACTION_EXCLUDED_TOOLS,
         enable_execute_backend=tool_enabled(config, EXECUTE_TOOL),
-        enable_rubric=rubric_enabled(config),
+        enable_rubric=rubric_enabled(config) and not (team and team.delivery),
         mcp_manager=mcp_manager,
         planning=False,
         resources=resources,
@@ -150,7 +151,7 @@ def build_plan_agent(
         checkpointer=checkpointer,
         metadata=metadata,
         permissions=_plan_permissions(),
-        system_prompt=PLAN_SYSTEM_PROMPT,
+        system_prompt=plan_system_prompt(team=True) if team and team.delivery else PLAN_SYSTEM_PROMPT,
         interrupt_on=SETTINGS_INTERRUPTS,
         excluded_tools=PLAN_EXCLUDED_TOOLS,
         enable_execute_backend=False,
@@ -253,6 +254,9 @@ def _build_agent(
         and (not planning or _local_tool_available_in_plan(config, local_metadata, tool_name(tool)))
     ]
     tools.extend(mcp_tools)
+    if team and team.delivery:
+        goal_tools = {PREPARE_GOAL_TOOL, FINALIZE_GOAL_TOOL, SHOW_GOAL_TOOL}
+        tools = [tool for tool in tools if tool_name(tool) not in goal_tools]
     team_build = TeamConstruction(team, planning=planning)
     if team_build.teammate:
         tools = [tool for tool in tools if tool_name(tool) not in excluded_tools]
