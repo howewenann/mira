@@ -68,6 +68,7 @@ class TeamBinding:
             options["approval_guard"] = lambda action: self.delivery.writes.check(owner, action, reserve=True)
             if self.lead:
                 options["team_coordination"] = True
+                options["on_plan_implementation"] = lambda: self.lead.start_explicit_action(LEAD)
         elif self.suppressed_inputs:
             options["on_steering_ready"] = self._suppress_retired_inputs
         return automatic

@@ -15530,6 +15530,18 @@ def workflow(mira):
             await pilot.pause()
             self.assertEqual(len(list(app.query_one(ChatLog).query(".plan"))), 0)
 
+    async def test_superseding_unmounted_plan_preserves_updated_presentation(self) -> None:
+        app = make_app()
+        async with app.run_test() as pilot:
+            chat = app.query_one("#chat-log", ChatLog)
+            chat.present_plan({"id": "plan-1", "title": "Previous"}, active=True)
+            await pilot.pause()
+            bubble = chat._plan_widgets["plan-1"]
+            await bubble.remove()
+            chat.resolve_plan("plan-1", "superseded")
+            self.assertFalse(bubble.active)
+            self.assertEqual(bubble.status, "superseded")
+
     async def test_pending_plan_clear_preserves_previous_retained_plan(self) -> None:
         app = make_app()
         previous = plan_artifact(

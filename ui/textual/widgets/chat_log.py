@@ -3030,8 +3030,9 @@ class PlanBubble(Vertical):
         for button in self.query(Button):
             button.disabled = True
             button.display = False
-        body = self.query_one(".plan-body", Static)
-        body.update(self._render_plan())
+        # A restored transcript may still track a Plan that isn't mounted.
+        for body in self.query(".plan-body").results(Static):
+            body.update(self._render_plan())
 
     def set_team_mode(self, enabled: bool) -> None:
         self.team = enabled

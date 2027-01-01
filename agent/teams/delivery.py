@@ -397,18 +397,24 @@ class TeamDelivery:
             return
         key = session._team.member.id if session._team.member else LEAD
         explicit = not automatic and not (session.mode.get("planning") or session.mode.get("goal_staging"))
-        if explicit:
-            self._armed = True
-            self._explicit_turns.add(key)
         if session is self.main:
             self._pending_synthesis = None
             self._main_execution = {"turn_id": session.mode["turn_id"], "status": "running"}
             self.save()
-            if explicit:
-                self._main_stopped = False
-                self._review_available = True
-                for member in self.registry.members:
-                    self._dispatch(member.id, explicit=True)
+        if explicit:
+            self.start_explicit_action(key)
+
+    def start_explicit_action(self, key: str) -> None:
+        """Enable delivery for a user assignment, including an inline Plan handoff."""
+        if self._closed:
+            return
+        self._armed = True
+        self._explicit_turns.add(key)
+        if key == LEAD:
+            self._main_stopped = False
+            self._review_available = True
+            for member in self.registry.members:
+                self._dispatch(member.id, explicit=True)
 
     def main_stopping(self) -> None:
         self._main_stopped = True

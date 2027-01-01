@@ -2840,3 +2840,10 @@ environment. Keep shell execution disabled.
    completion badge or grader. Approve and check normal delivery to Lead.
 5. Disband, enable Rubrics and implement the same Plan from Chat. Interrupt
    at approval, reopen and answer it. Verify a single write and grading run.
+6. Reopen an idle team with a retained Plan. Without sending a team message,
+   enter `/plan` and request a new Plan delegating a file check to an existing
+   teammate. With the Inspector closed, select Revise. Enter feedback in Chat,
+   then Close the revised Plan. Verify it replaces the old Plan without errors.
+7. Repeat with Implement. Verify the teammate runs without another message.
+   Repeat after restarting during review and restoring it with `/continue`
+   in Lead's Inspector. Check that no work starts before Implement.

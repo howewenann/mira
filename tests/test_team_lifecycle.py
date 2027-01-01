@@ -20,11 +20,13 @@ from agent.teams.registry import TEAM_MEMBER
 from agent.teams.work_tools import TOOLS as WORK_TOOLS
 from agent.teams.sessions import _TeammateFrontend
 from config.settings import set_tool_enabled
+from core.execution.runner import TurnResult
 from core.interface.events import RuntimeEvent
 from core.interface.requests import AskUserRequest
 from mira import MiraApplication
 from tests.support.scripted import Frontend, ScriptedModel, answer, inputs, results, start_scripted, state
 from tests.test_agent_teams import NATIVE_TOOLS, recruit
+from tests.test_current_plan import artifact
 from tests.test_team_communication import ManualTimer, bounded, send
 
 
@@ -379,6 +381,37 @@ class TeamLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await bounded(recovery)).final_text, "Recovered Lead")
         await main.disband_team()
         self.assertFalse(main.team_snapshot()["enabled"])
+
+    async def test_first_inline_implementation_after_restart_delivers_to_restored_member(self):
+        received = asyncio.Event()
+
+        async def script(messages):
+            prompts = inputs(messages)
+            if prompts[0].startswith("Your name is Ada"):
+                if "Check the new Plan" in prompts[-1]:
+                    received.set()
+                return answer("WAITING")
+            return answer("Scheduled") if "hire" in results(messages) else answer("", recruit("Ada", "hire"))
+
+        app = await self.start(script)
+        main = await app._open_team_session()
+        await bounded(main.prompt("Hire"))
+        ada, = main._team.local.recruited_members()
+        await bounded(main._team.local._threads[ada.thread_id].job)
+        app = await self.restart(app)
+        main = await app.open_session(main.id)
+        delivery = main._team.delivery
+        await main.set_mode("plan")
+
+        async def run_phase(**kwargs):
+            if kwargs["planning_stage"]:
+                self.assertFalse(delivery._armed)
+                return TurnResult(formal_review={"action": "implement", "artifact": artifact()})
+            delivery.send(None, main.mode["turn_id"], "Ada", "Check the new Plan")
+            return TurnResult()
+
+        await bounded(main.prompt("Plan then implement", turn_runner=run_phase))
+        await bounded(received.wait())
 
     async def test_restart_restores_history_board_and_native_associations(self):
         seen = []

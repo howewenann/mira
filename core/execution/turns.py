@@ -140,6 +140,7 @@ async def run_user_turn(
     inspections: LiveInspectionStore | None = None,
     steering: SteeringTurn | None = None,
     on_steering_ready: Callable[[SteeringRouter], None] | None = None,
+    on_plan_implementation: Callable[[], None] | None = None,
     team_coordination: bool = False,
 ) -> TurnResult:
     """Run one submitted MIRA interaction across all immediate native phases."""
@@ -492,6 +493,8 @@ async def run_user_turn(
                 workflow, "implement", detail.get("accepted") or artifact, {**review, **detail},
                 **recorder.frontend_identity(artifact_event),
             )
+            if workflow == "plan" and on_plan_implementation is not None:
+                on_plan_implementation()
         elif action == "close" and workflow == "goal":
             mode["goal_context_thread_id"] = thread_id
             if persist_graph_state is not None:

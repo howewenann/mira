@@ -2976,8 +2976,6 @@ class MiraApp(PromptInteractions, App[None]):
     ) -> str | None:
         """Show a text prompt in the main window."""
         if foreground_owned:
-            if self.team_ui.enabled:
-                return await self.team_ui.lead.panel.ask_text(title, message)
             return await self._wait_for_prompt_panel(
                 lambda: self.query_one("#prompt-panel", PromptPanel).ask_text(title, message)
             )
